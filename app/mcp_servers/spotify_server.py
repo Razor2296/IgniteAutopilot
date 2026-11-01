@@ -162,9 +162,33 @@ class SpotifyAuth:
         save_json(token_path(), token)
         return token
 
+    async def probe_client(self) -> None:
+        """Ask the token endpoint about the Client ID before opening the browser (raises ToolError if invalid).
+
+        A dummy authorization code returns `invalid_grant` for a real app and `invalid_client`
+        for an unknown Client ID, so the user is not left waiting on a dead login page.
+        """
+        try:
+            async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SECONDS) as client:
+                response = await client.post(TOKEN_URL, data={
+                    "grant_type": "authorization_code", "code": "autopilot-probe", "redirect_uri": self.redirect_uri,
+                    "client_id": self.client_id, "code_verifier": "x" * 43,
+                })
+            error = response.json().get("error", "") if response.content else ""
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.warning("Spotify client probe skipped: %s", exc)
+            return
+        if error == "invalid_client":
+            logger.error("Spotify rejected the configured Client ID")
+            raise ToolError(
+                "Spotify dice que el Client ID no es válido. Copia el 'Client ID' de tu app en developer.spotify.com/dashboard "
+                "(Settings → Basic Information) y guárdalo como SPOTIFY-CLIENT-ID en el Key Vault de Autopilot."
+            )
+
     async def login(self) -> dict[str, Any]:
         """Run the browser PKCE flow and store the tokens."""
         self._require_client()
+        await self.probe_client()
         verifier, challenge = pkce_pair()
         state = secrets.token_urlsafe(16)
         url = authorize_url(self.client_id, self.redirect_uri, challenge, state)

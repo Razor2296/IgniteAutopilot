@@ -106,6 +106,25 @@ async def test_api_falls_back_when_new_endpoint_is_404(spotify_env, monkeypatch)
     assert calls == ["/v1/playlists/p1/items", "/v1/playlists/p1/tracks"]
 
 
+@pytest.mark.parametrize(("error", "should_raise"), [("invalid_client", True), ("invalid_grant", False)])
+@pytest.mark.asyncio
+async def test_probe_detects_invalid_client(spotify_env, monkeypatch, error, should_raise):
+    """`invalid_client` stops the login with a clear message; `invalid_grant` means the app exists."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """Answer the probe like Spotify's token endpoint."""
+        return httpx.Response(400, json={"error": error})
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(spotify_server.httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw))
+    if should_raise:
+        with pytest.raises(spotify_server.ToolError) as info:
+            await spotify_server.auth.probe_client()
+        assert "Client ID" in str(info.value)
+    else:
+        await spotify_server.auth.probe_client()
+
+
 def test_tool_risks_follow_owner_policy():
     """Reads and own-account writes run alone; removals need approval."""
     assert resolve_risk(spotify_server.READ) is Risk.READ

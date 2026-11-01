@@ -36,7 +36,7 @@
     ];
     const SERVER_PHRASES = {
         workspace: 'Trabajando en tus archivos…', system: 'Revisando tu equipo…', email: 'Consultando tu Gmail…',
-        memory: 'Buscando en tu memoria…', spotify: 'Hablando con Spotify…',
+        memory: 'Buscando en tu memoria…', spotify: 'Hablando con Spotify (si se abrió el navegador, autoriza tu cuenta)…',
     };
     const PHRASE_ROTATE_MS = 2400;
     const MAX_RECORD_MS = 5 * 60 * 1000;
@@ -284,7 +284,7 @@
         }
         if (!state.phraseTimer) {
             state.phraseTimer = setInterval(() => {
-                if (!state.phrases.length) return;
+                if (!state.phrases.length || state.toolPhrase) return;
                 state.phraseIndex = Math.min(state.phraseIndex + 1, state.phrases.length - 1);
                 setTypingPhrase(state.phrases[state.phraseIndex]);
             }, PHRASE_ROTATE_MS);
@@ -655,6 +655,7 @@
         if (run.voice && run.lastText && run.threadId === state.threadId) speak(run.lastText);
         state.run = null;
         state.phrases = [];
+        state.toolPhrase = '';
         savePrefs();
         updateHeaderStatus();
         refreshThreads();
@@ -668,7 +669,8 @@
             case 'tool_call': {
                 appendStep(data, false);
                 const server = data.server || String(data.name || '').split('__')[0];
-                if (!data.needs_approval) showTyping(SERVER_PHRASES[server] || `Usando ${server}…`);
+                state.toolPhrase = SERVER_PHRASES[server] || `Usando ${server}…`;
+                if (!data.needs_approval) showTyping(state.toolPhrase);
                 break;
             }
             case 'approval_required': run.waiting = true; updateHeaderStatus(); appendApproval(run.id, data); break;
@@ -680,7 +682,7 @@
                 showTyping();
                 break;
             }
-            case 'tool_result': finishStep(state.stepNodes[data.call_id], data.status, data.output); showTyping(); break;
+            case 'tool_result': state.toolPhrase = ''; finishStep(state.stepNodes[data.call_id], data.status, data.output); showTyping(); break;
             case 'error': appendError(data.text); break;
             case 'done': removeTyping(); break;
             default: break;
