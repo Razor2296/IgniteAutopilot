@@ -12,7 +12,7 @@ Everything it can touch goes through **MCP**. The brain is **Claude**. The windo
 
 The launcher starts the local engine (`127.0.0.1:8765`) in the background if it is not running, then opens the window. The engine keeps watching and notifying when the window is closed.
 
-Requirements: Python 3.11, `pip install -r requirements.txt` in `.venv`, and an Azure CLI session (`az login`) with access to Key Vault `kvigniteautopilot`.
+Requirements: Python 3.11 x64 and an Azure CLI session (`az login`) with access to Key Vault `kvigniteautopilot`. On first run the script creates the venv in `%LOCALAPPDATA%\IgniteAutopilot\venv` and installs `requirements.txt`. The venv must stay outside OneDrive: .NET Framework will not load pythonnet's DLL from a OneDrive folder, and the window would not open.
 
 ## What is connected
 
@@ -34,8 +34,9 @@ Requirements: Python 3.11, `pip install -r requirements.txt` in `.venv`, and an 
 ## Tests
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest
-.\.venv\Scripts\python.exe -m ruff check app
+$py = "$env:LOCALAPPDATA\IgniteAutopilot\venv\Scripts\python.exe"
+& $py -m pytest
+& $py -m ruff check app
 ```
 
 Project skills: `.agents/skills/autopilot-core` (architecture) and `.agents/skills/autopilot-coding` (rules).
