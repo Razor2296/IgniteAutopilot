@@ -1,0 +1,184 @@
+"""Ignite Autopilot desktop window (pywebview) and its bridge to the local engine.
+
+The engine runs as its own background process so watchers and notifications keep
+working when the window is closed. The bridge keeps the engine token in Python;
+the page never sees it.
+"""
+
+import os
+import subprocess
+import sys
+import time
+import webbrowser
+from pathlib import Path
+from typing import Any
+
+import requests
+import webview
+
+APP_DIR = Path(__file__).resolve().parent
+"""The `app/` folder (engine package, frontend)."""
+sys.path.insert(0, str(APP_DIR))
+
+from engine.logging_setup import configure_logging, data_dir, get_logger  # noqa: E402
+from engine.settings import get_settings  # noqa: E402
+
+logger = get_logger("launcher")
+
+ENGINE_START_TIMEOUT_SECONDS = 60
+"""How long the window waits for a freshly started engine."""
+
+REQUEST_TIMEOUT_SECONDS = 40
+"""HTTP timeout for bridge calls (long-poll included)."""
+
+WINDOW_SIZE = (1320, 840)
+"""Initial window size."""
+
+WINDOW_MIN_SIZE = (960, 620)
+"""Smallest window size."""
+
+
+def engine_url(path: str) -> str:
+    """Return the full URL of an engine endpoint."""
+    settings = get_settings()
+    return f"http://{settings.host}:{settings.port}{path}"
+
+
+def engine_alive() -> bool:
+    """True when the engine answers /health."""
+    try:
+        return requests.get(engine_url("/health"), timeout=2).ok
+    except requests.RequestException:
+        return False
+
+
+def start_engine() -> bool:
+    """Start the engine detached (no console) and wait until it is healthy."""
+    if engine_alive():
+        return True
+    python = Path(sys.executable)
+    pythonw = python.with_name("pythonw.exe")
+    command = [str(pythonw if pythonw.exists() else python), "-m", "engine.server"]
+    flags = 0x00000008 | 0x00000200 | 0x08000000 if os.name == "nt" else 0  # DETACHED | NEW_GROUP | NO_WINDOW
+    try:
+        subprocess.Popen(command, cwd=APP_DIR, creationflags=flags, close_fds=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+    except OSError as exc:
+        logger.error("Engine could not start: %s", exc)
+        return False
+    deadline = time.monotonic() + ENGINE_START_TIMEOUT_SECONDS
+    while time.monotonic() < deadline:
+        if engine_alive():
+            logger.info("Engine started")
+            return True
+        time.sleep(0.5)
+    logger.error("Engine did not become healthy in %ss", ENGINE_START_TIMEOUT_SECONDS)
+    return False
+
+
+class DesktopBridge:
+    """Methods exposed to the page as `window.pywebview.api.*`."""
+
+    def __init__(self) -> None:
+        """Prepare the HTTP session; the token is read lazily."""
+        self._session = requests.Session()
+        self._token = ""
+
+    def _headers(self) -> dict[str, str]:
+        """Return the auth header, reading the token file when needed."""
+        if not self._token:
+            try:
+                self._token = (data_dir() / "engine_token").read_text(encoding="utf-8").strip()
+            except OSError as exc:
+                logger.error("Engine token unreadable: %s", exc)
+        return {"X-Autopilot-Token": self._token}
+
+    def _call(self, method: str, path: str, payload: dict | None = None, params: dict | None = None) -> Any:
+        """Call the engine and return JSON, or {'error': ...} for the page to display."""
+        try:
+            response = self._session.request(method, engine_url(path), json=payload, params=params,
+                                             headers=self._headers(), timeout=REQUEST_TIMEOUT_SECONDS)
+        except requests.RequestException as exc:
+            logger.warning("Engine call %s %s failed: %s", method, path, exc)
+            return {"error": "El motor de Autopilot no responde. Reintentando…", "offline": True}
+        if response.status_code == 401:
+            self._token = ""
+        if not response.ok:
+            try:
+                detail = response.json().get("detail", response.text)
+            except ValueError:
+                detail = response.text
+            return {"error": str(detail)[:300], "status": response.status_code}
+        return response.json()
+
+    def status(self) -> Any:
+        """Return engine status (servers, watchers, profile)."""
+        return self._call("GET", "/api/status")
+
+    def threads(self) -> Any:
+        """Return the thread list."""
+        return self._call("GET", "/api/threads")
+
+    def thread(self, thread_id: str) -> Any:
+        """Return one thread's transcript."""
+        return self._call("GET", f"/api/threads/{thread_id}")
+
+    def delete_thread(self, thread_id: str) -> Any:
+        """Delete a thread."""
+        return self._call("DELETE", f"/api/threads/{thread_id}")
+
+    def start_run(self, payload: dict) -> Any:
+        """Start a run from the composer payload."""
+        return self._call("POST", "/api/runs", payload=payload)
+
+    def events(self, run_id: str, after: int) -> Any:
+        """Long-poll run events."""
+        return self._call("GET", f"/api/runs/{run_id}/events", params={"after": int(after)})
+
+    def decide(self, run_id: str, call_id: str, approved: bool) -> Any:
+        """Approve or deny a pending tool call."""
+        return self._call("POST", f"/api/runs/{run_id}/approvals/{call_id}", payload={"approved": bool(approved)})
+
+    def cancel(self, run_id: str) -> Any:
+        """Cancel a run."""
+        return self._call("POST", f"/api/runs/{run_id}/cancel")
+
+    def activity(self) -> Any:
+        """Return the activity log."""
+        return self._call("GET", "/api/activity", params={"limit": 100})
+
+    def ensure_engine(self) -> bool:
+        """Start the engine if it stopped (called by the page when offline)."""
+        return start_engine()
+
+    def pick_folder(self) -> str:
+        """Open a folder picker and return the chosen path ('' when cancelled)."""
+        window = webview.windows[0] if webview.windows else None
+        if window is None:
+            return ""
+        result = window.create_file_dialog(webview.FileDialog.FOLDER)
+        return result[0] if result else ""
+
+    def open_external(self, url: str) -> bool:
+        """Open an http(s) link in the default browser."""
+        if not str(url).lower().startswith(("http://", "https://")):
+            logger.warning("Blocked non-http link: %s", str(url)[:80])
+            return False
+        return webbrowser.open(url)
+
+
+def main() -> None:
+    """Start the engine (if needed) and open the window."""
+    configure_logging()
+    if not start_engine():
+        logger.error("Opening the window without engine; the page will retry")
+    bridge = DesktopBridge()
+    webview.create_window(
+        "Ignite Autopilot", str(APP_DIR / "frontend" / "index.html"), js_api=bridge,
+        width=WINDOW_SIZE[0], height=WINDOW_SIZE[1], min_size=WINDOW_MIN_SIZE, background_color="#161717",
+    )
+    webview.start(debug=os.getenv("AUTOPILOT_DEBUG") == "1")
+
+
+if __name__ == "__main__":
+    main()

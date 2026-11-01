@@ -1,0 +1,47 @@
+:root {
+    /* WhatsApp dark (same palette as Ignite Chat) */
+    --bg: #161717;
+    --rail-bg: #1d1f1f;
+    --sidebar-bg: #161717;
+    --main-bg: #0b141a;
+    --panel-bg: #1d1f1f;
+    --text: #e9edef;
+    --muted: #8b8c8c;
+    --border: rgba(255, 255, 255, 0.07);
+    --hover: rgba(255, 255, 255, 0.06);
+    --active: rgba(255, 255, 255, 0.10);
+    --accent: #00a884;
+    --accent-soft: rgba(0, 168, 132, 0.16);
+    --user-bubble: #144d37;
+    --ai-bubble: #202c33;
+    --tool-card: #1a2329;
+    --composer-bg: #202c33;
+    --tick-read: #53bdeb;
+    --danger: #f15c6d;
+    --warn: #e9a23b;
+    --shadow: 0 1px 0.5px rgba(0, 0, 0, .13);
+    --code-bg: #111b21;
+    --radius-bubble: 8px;
+    --font: "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif;
+}
+
+body.light {
+    --bg: #ffffff;
+    --rail-bg: #f7f5f3;
+    --sidebar-bg: #ffffff;
+    --main-bg: #efeae2;
+    --panel-bg: #ffffff;
+    --text: #111b21;
+    --muted: #667781;
+    --border: #e9edef;
+    --hover: #f5f6f6;
+    --active: rgba(11, 20, 26, 0.08);
+    --accent: #008069;
+    --accent-soft: rgba(0, 128, 105, 0.12);
+    --user-bubble: #d9fdd3;
+    --ai-bubble: #ffffff;
+    --tool-card: #f7f8fa;
+    --composer-bg: #ffffff;
+    --shadow: 0 1px 0.5px rgba(11, 20, 26, .13);
+    --code-bg: #f6f8fa;
+}

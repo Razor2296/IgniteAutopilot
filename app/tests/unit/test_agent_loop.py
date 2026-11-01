@@ -1,0 +1,179 @@
+"""Agent loop with a scripted fake Claude and a fake MCP host (no network, no subprocess)."""
+
+import asyncio
+import copy
+import logging
+from types import SimpleNamespace
+
+import pytest
+
+from engine.agent import AgentRunner, trim_history
+from engine.runs import Run, ThreadStore
+from engine.schemas import EventType, Risk, RunRequest, RunState, ToolInfo
+
+logger = logging.getLogger(__name__)
+
+
+class Block(SimpleNamespace):
+    """Minimal stand-in for an Anthropic content block."""
+
+    def model_dump(self, exclude_none: bool = True) -> dict:
+        """Return the block as the dict the agent stores in the thread."""
+        return {key: value for key, value in vars(self).items() if value is not None or not exclude_none}
+
+
+def text(value: str) -> Block:
+    """Build a text block."""
+    return Block(type="text", text=value)
+
+
+def tool_use(call_id: str, name: str, arguments: dict) -> Block:
+    """Build a tool_use block."""
+    return Block(type="tool_use", id=call_id, name=name, input=arguments)
+
+
+class FakeClaude:
+    """Returns scripted responses and records every request."""
+
+    def __init__(self, script: list) -> None:
+        """Keep the scripted (content, stop_reason) pairs."""
+        self.script = list(script)
+        self.requests: list[dict] = []
+        self.messages = self
+
+    async def create(self, **kwargs):
+        """Record a snapshot of the request (the agent keeps mutating its lists) and pop the next response."""
+        self.requests.append(copy.deepcopy(kwargs))
+        content, stop = self.script.pop(0)
+        return SimpleNamespace(content=content, stop_reason=stop)
+
+
+class FakeHost:
+    """MCP host double with fixed tools and canned results."""
+
+    def __init__(self, risks: dict[str, Risk]) -> None:
+        """Register one tool per (qualified name, risk)."""
+        self.tools = {
+            name: ToolInfo(server=name.split("__")[0], name=name.split("__")[1], qualified_name=name, risk=risk)
+            for name, risk in risks.items()
+        }
+        self.calls: list[tuple[str, dict]] = []
+
+    def claude_tools(self) -> list[dict]:
+        """Return the tools in Anthropic format."""
+        return [{"name": name, "description": "", "input_schema": {"type": "object"}} for name in self.tools]
+
+    def tool(self, name: str):
+        """Return a registered tool."""
+        return self.tools.get(name)
+
+    def risk_of(self, name: str) -> Risk:
+        """Return the tool risk (destructive when unknown)."""
+        tool = self.tools.get(name)
+        return tool.risk if tool else Risk.DESTRUCTIVE
+
+    async def call(self, name: str, arguments: dict):
+        """Record the call and return a canned result."""
+        self.calls.append((name, arguments))
+        return f"result of {name}", False
+
+
+def make_runner(tmp_path, script, risks):
+    """Return (runner, fake claude, fake host)."""
+    claude = FakeClaude(script)
+    host = FakeHost(risks)
+    runner = AgentRunner(host, ThreadStore(tmp_path / "threads"), activity=None, memory=None, client_factory=lambda: claude)
+    return runner, claude, host
+
+
+def types_of(run: Run) -> list[EventType]:
+    """Return the event types emitted by a run."""
+    return [event.type for event in run.events]
+
+
+@pytest.mark.asyncio
+async def test_read_tool_runs_without_approval_and_thread_is_saved(tmp_path):
+    """A read tool executes directly; the answer and the tool step land in the transcript."""
+    script = [
+        ([text("Reviso."), tool_use("t1", "system__system_health", {})], "tool_use"),
+        ([text("Todo bien.")], "end_turn"),
+    ]
+    runner, claude, host = make_runner(tmp_path, script, {"system__system_health": Risk.READ})
+    run = Run("thr_agent01")
+    await runner.execute(run, RunRequest(text="¿Cómo está mi equipo?"))
+    assert run.state is RunState.DONE
+    assert host.calls == [("system__system_health", {})]
+    assert EventType.APPROVAL_REQUIRED not in types_of(run)
+    tool_results = claude.requests[1]["messages"][-1]["content"]
+    assert tool_results[0]["type"] == "tool_result" and tool_results[0]["tool_use_id"] == "t1"
+    saved = runner.threads.load("thr_agent01")
+    assert [item["role"] for item in saved["transcript"]] == ["user", "assistant", "tool", "assistant"]
+
+
+@pytest.mark.asyncio
+async def test_destructive_tool_waits_and_runs_when_approved(tmp_path):
+    """A destructive tool emits approval_required and only runs after approval."""
+    script = [([tool_use("t2", "workspace__run_command", {"command": "x"})], "tool_use"), ([text("Hecho.")], "end_turn")]
+    runner, _claude, host = make_runner(tmp_path, script, {"workspace__run_command": Risk.DESTRUCTIVE})
+    run = Run("thr_agent02")
+    task = asyncio.create_task(runner.execute(run, RunRequest(text="ejecuta x")))
+    for _ in range(100):
+        if run.approvals:
+            break
+        await asyncio.sleep(0.01)
+    assert host.calls == []
+    assert run.resolve_approval("t2", True)
+    await task
+    assert host.calls == [("workspace__run_command", {"command": "x"})]
+    assert EventType.APPROVAL_RESOLVED in types_of(run)
+
+
+@pytest.mark.asyncio
+async def test_denied_tool_is_not_executed_and_claude_is_told(tmp_path):
+    """A denied call never reaches the host; Claude receives an error tool_result."""
+    script = [([tool_use("t3", "email__send_email", {"to": "a@b.c"})], "tool_use"), ([text("Ok, no lo envío.")], "end_turn")]
+    runner, claude, host = make_runner(tmp_path, script, {"email__send_email": Risk.EXTERNAL})
+    run = Run("thr_agent03")
+    task = asyncio.create_task(runner.execute(run, RunRequest(text="manda correo")))
+    for _ in range(100):
+        if run.approvals:
+            break
+        await asyncio.sleep(0.01)
+    run.resolve_approval("t3", False)
+    await task
+    assert host.calls == []
+    result = claude.requests[1]["messages"][-1]["content"][0]
+    assert result["is_error"] is True and "denied" in result["content"]
+
+
+@pytest.mark.asyncio
+async def test_approve_for_me_skips_the_gate(tmp_path):
+    """With approve_for_me the destructive call runs immediately."""
+    script = [([tool_use("t4", "workspace__delete_path", {"path": "x"})], "tool_use"), ([text("Listo.")], "end_turn")]
+    runner, _claude, host = make_runner(tmp_path, script, {"workspace__delete_path": Risk.DESTRUCTIVE})
+    run = Run("thr_agent04")
+    await runner.execute(run, RunRequest(text="borra x", approve_for_me=True))
+    assert host.calls == [("workspace__delete_path", {"path": "x"})]
+    assert EventType.APPROVAL_REQUIRED not in types_of(run)
+
+
+@pytest.mark.asyncio
+async def test_crash_ends_with_error_and_done(tmp_path):
+    """Any exception becomes an error event and the run still finishes."""
+    runner, _claude, _host = make_runner(tmp_path, [], {})
+    run = Run("thr_agent05")
+    await runner.execute(run, RunRequest(text="hola"))
+    assert run.state is RunState.FAILED
+    assert types_of(run)[-2:] == [EventType.ERROR, EventType.DONE]
+
+
+def test_trim_history_starts_on_a_plain_user_turn():
+    """Trimming never leaves an orphan tool_result at the start."""
+    messages = [{"role": "user", "content": "q0"}]
+    for index in range(40):
+        messages.append({"role": "assistant", "content": [{"type": "tool_use"}]})
+        messages.append({"role": "user", "content": [{"type": "tool_result"}]})
+    messages.append({"role": "user", "content": "q1"})
+    messages.append({"role": "assistant", "content": [{"type": "text", "text": "a"}]})
+    trimmed = trim_history(messages, limit=10)
+    assert trimmed[0] == {"role": "user", "content": "q1"}

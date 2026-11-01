@@ -1,0 +1,56 @@
+{
+  "servers": {
+    "workspace": {
+      "title": "Archivos y código",
+      "transport": "stdio",
+      "command": "{python}",
+      "args": ["-m", "mcp_servers.workspace_server"],
+      "cwd": "{app}"
+    },
+    "system": {
+      "title": "Este equipo",
+      "transport": "stdio",
+      "command": "{python}",
+      "args": ["-m", "mcp_servers.system_server"],
+      "cwd": "{app}"
+    },
+    "email": {
+      "title": "Gmail",
+      "transport": "stdio",
+      "command": "{python}",
+      "args": ["-m", "mcp_servers.email_server"],
+      "cwd": "{app}"
+    },
+    "memory": {
+      "title": "Memoria (Neon)",
+      "transport": "stdio",
+      "command": "{python}",
+      "args": ["-m", "mcp_servers.memory_server"],
+      "cwd": "{app}"
+    },
+    "spotify": {
+      "title": "Spotify",
+      "enabled": false,
+      "note": "Pending: choose/build the Spotify MCP server (Web API + OAuth); secrets SPOTIFY-CLIENT-ID/SECRET in kvigniteautopilot.",
+      "transport": "stdio",
+      "command": "{python}",
+      "args": ["-m", "mcp_servers.spotify_server"],
+      "cwd": "{app}"
+    },
+    "postgres": {
+      "title": "PostgreSQL / Neon",
+      "enabled": false,
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-postgres", "{secret:AUTOPILOT_DATABASE_URL}"],
+      "risk_overrides": {"query": "read"}
+    },
+    "sqlite": {
+      "title": "SQLite",
+      "enabled": false,
+      "transport": "stdio",
+      "command": "uvx",
+      "args": ["mcp-server-sqlite", "--db-path", "{data}/activity.db"]
+    }
+  }
+}

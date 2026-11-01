@@ -1,0 +1,113 @@
+"""Pydantic V2 contracts shared by the engine, the HTTP server and the desktop bridge."""
+
+from datetime import datetime, timezone
+from enum import Enum
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from engine.logging_setup import get_logger
+
+logger = get_logger("schemas")
+
+
+def utc_now() -> datetime:
+    """Return the current UTC time (timezone-aware)."""
+    return datetime.now(timezone.utc)
+
+
+class Risk(str, Enum):
+    """How dangerous a tool call is; drives the approval policy."""
+
+    READ = "read"
+    WRITE = "write"
+    DESTRUCTIVE = "destructive"
+    EXTERNAL = "external"
+
+
+class ToolInfo(BaseModel):
+    """One MCP tool as exposed to Claude and the UI."""
+
+    server: str = Field(description="MCP server id from the registry.")
+    name: str = Field(description="Tool name inside its server.")
+    qualified_name: str = Field(description="Claude-safe name: `<server>__<tool>`.")
+    description: str = Field(default="", description="Tool description shown to Claude.")
+    input_schema: dict[str, Any] = Field(default_factory=dict, description="JSON schema of the arguments.")
+    risk: Risk = Field(description="Risk level resolved from annotations and registry overrides.")
+
+
+class ServerStatus(BaseModel):
+    """Connection state of one MCP server."""
+
+    id: str = Field(description="Server id from the registry.")
+    title: str = Field(default="", description="Human label for the UI.")
+    transport: str = Field(description="`stdio` or `http`.")
+    connected: bool = Field(description="True when the session is initialized.")
+    error: str = Field(default="", description="Last connection error, user-safe.")
+    tools: list[ToolInfo] = Field(default_factory=list, description="Tools the server exposes.")
+
+
+class RunRequest(BaseModel):
+    """A user instruction that starts an agent run."""
+
+    thread_id: str = Field(default="", description="Conversation id; empty starts a new thread.")
+    text: str = Field(min_length=1, max_length=20000, description="What the user asks Autopilot to do.")
+    project: str = Field(default="", description="Optional workspace folder the run focuses on.")
+    approve_for_me: bool = Field(default=False, description="Auto-approve destructive and external actions.")
+
+
+class ApprovalDecision(BaseModel):
+    """The user's answer to a pending approval."""
+
+    approved: bool = Field(description="True to run the tool call, False to deny it.")
+
+
+class EventType(str, Enum):
+    """Kinds of events a run emits to the UI."""
+
+    STATUS = "status"
+    ASSISTANT_TEXT = "assistant_text"
+    TOOL_CALL = "tool_call"
+    TOOL_RESULT = "tool_result"
+    APPROVAL_REQUIRED = "approval_required"
+    APPROVAL_RESOLVED = "approval_resolved"
+    DONE = "done"
+    ERROR = "error"
+
+
+class RunEvent(BaseModel):
+    """One ordered event of a run (polled by the desktop)."""
+
+    seq: int = Field(description="Monotonic index inside the run.")
+    type: EventType = Field(description="Event kind.")
+    at: datetime = Field(default_factory=utc_now, description="When the event happened (UTC).")
+    data: dict[str, Any] = Field(default_factory=dict, description="Event payload.")
+
+
+class RunState(str, Enum):
+    """Lifecycle of a run."""
+
+    RUNNING = "running"
+    WAITING_APPROVAL = "waiting_approval"
+    DONE = "done"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class RunSummary(BaseModel):
+    """Run metadata returned when a run starts or is listed."""
+
+    run_id: str = Field(description="Run id.")
+    thread_id: str = Field(description="Conversation id the run belongs to.")
+    state: RunState = Field(description="Current lifecycle state.")
+    started_at: datetime = Field(default_factory=utc_now, description="Start time (UTC).")
+
+
+class ActivityRecord(BaseModel):
+    """One entry of the activity log (also the body of the notification email)."""
+
+    kind: str = Field(description="`run`, `watcher` or `system`.")
+    title: str = Field(description="One-line summary.")
+    detail: str = Field(default="", description="Longer text: tools used, outcome, file info.")
+    at: datetime = Field(default_factory=utc_now, description="When it happened (UTC).")
+    meta: dict[str, Any] = Field(default_factory=dict, description="Structured extras (run id, file name, ...).")

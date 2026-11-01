@@ -1,0 +1,57 @@
+---
+name: autopilot-core
+description: "Ignite Autopilot architecture and product scope: local engine (FastAPI on 127.0.0.1 + token), MCP host for every capability, Claude agent loop, owner approval policy, Neon RAG (schema autopilot), activity log emailed, watchers (Ignite API extractions, folders, health), Codex layout with WhatsApp UX, Azure resources. Use when adding a capability, connector, watcher, UI view, or touching policy, memory, notifications or deployment."
+---
+
+# Skill: Ignite Autopilot core
+
+## Product (owner decisions, 2026-11-01)
+
+- Autopilot is the **agent** of the Ignite family (Ignite Chat is the assistant, frozen as POC). It does Codex-style tasks on the user's folders and code, personalized to the programs installed on the PC, and acts on its own within the approval policy.
+- **Everything goes through MCP.** New capability = new MCP server (own, in `app/mcp_servers/`, or external in `app/config/mcp_servers.json`). The engine never gains a hardcoded integration.
+- **Every activity is emailed** to the user (runs and watcher events), stored locally (`activity.db`) and remembered in Neon.
+- **Every file processed by Ignite API is emailed** (watcher on `ignite.extractions`, read-only). Requires `RAG_PERSIST_ENABLED=true` in Ignite API (pending: Ignite API is frozen until the GitLab hackathon results on 2026-11-16).
+
+## Architecture
+
+- `app/launcher.py` — pywebview window + `DesktopBridge`. Starts the engine detached if `/health` fails. The engine token stays in Python (never in JS).
+- `app/engine/server.py` — FastAPI on `127.0.0.1:8765`; `/health` public, every `/api/*` requires `X-Autopilot-Token` (random 256-bit, `<data>/engine_token`, `hmac.compare_digest`, fails closed). Lifespan opens and closes MCP sessions in the same task.
+- `app/engine/mcp_host.py` — stdio + streamable HTTP (mcp SDK 2.x). Child env = allowlist (`CHILD_ENV_ALLOWLIST`) + explicit registry `env`; secrets only via `{secret:ENV_NAME}`. Tool names `<server>__<tool>`. Use `asyncio.timeout` (never `wait_for`) around session setup: anyio cancel scopes must exit in the task that entered them.
+- `app/engine/agent.py` — Claude tool-use loop (`AUTOPILOT_MODEL`, default `claude-sonnet-5-5`), max steps, history trim that never starts on an orphan `tool_result`, memories injected in the **system prompt** only.
+- `app/engine/policy.py` — risk from MCP annotations: read-only → READ; non-destructive closed-world → WRITE; non-destructive open-world → EXTERNAL; anything else or unannotated → DESTRUCTIVE. READ/WRITE run alone; DESTRUCTIVE/EXTERNAL wait for approval unless "Aprobar por mí". Registry `risk_overrides` win. Writes must be reversible (workspace keeps backups in `<data>/backups`).
+- `app/engine/memory.py` — Neon pgvector `autopilot.memories` (768-d `gemini-embedding-001`, normalized). **Sync psycopg in `asyncio.to_thread`**: async psycopg cannot run on Windows' Proactor loop, which MCP stdio requires. Schema setup behind a lock. Search path `autopilot,public,extensions` (pgvector lives in `extensions`).
+- `app/engine/watchers.py` — Ignite (read-only connection), folders (snapshot diff, baseline on first scan), health (thresholds + 6 h cooldown). State in `<data>/watch_state.json`.
+- `app/engine/notifier.py` — Gmail SMTP/IMAP with an app password (`AUTOPILOT-SMTP-PASSWORD` in Key Vault). Missing password = warning, never a crash.
+- Data dir: `%LOCALAPPDATA%\IgniteAutopilot` (threads, activity.db, logs, backups, token, optional `.env` and `mcp_servers.json` overrides).
+
+## Own MCP servers
+
+| Server | Tools (risk) |
+|---|---|
+| `workspace` | list_roots, list_dir, read_file, search_text (read); write_file, edit_file (write, backup); run_command, delete_path (destructive) |
+| `system` | system_health, list_processes, installed_programs (read); open_app_or_file (write); kill_process (destructive) |
+| `email` | list_inbox, read_email (read); notify_me (write); send_email (external) |
+| `memory` | recall (read); remember, index_document (write) |
+
+Paths are confined to `AUTOPILOT_WORKSPACE_ROOTS` (`confine()` raises `AccessDenied`, a `ToolError` whose message reaches Claude). Servers log to stderr only (stdout is the protocol).
+
+## UI (Codex layout, WhatsApp UX)
+
+- Codex: left rail (Tareas, Actividad, Conectores, Vigilancia, tema, Personalizar), sidebar with Nueva tarea / Proyectos / Recientes, centered empty state "¿Qué hacemos en <proyecto>?", composer with context chips, "Aprobar por mí" toggle, model label.
+- WhatsApp: palette and bubbles of Ignite Chat, tails on the first bubble of a run, ticks (sent → delivered → read/blue when the run ends), "escribiendo…" / "esperando tu aprobación…" in the header, unread badges on threads, pill composer and search.
+- Tool calls render as step cards (server · tool, status chip, collapsible input/output); approvals as amber cards with Aprobar/Rechazar.
+- Security: model text only via `renderMarkdown()` (DOMPurify), everything else via `textContent`/`escapeHtml`; links open through `open_external` (http/https only); never `innerHTML +=` on a container.
+
+## Azure (resource group `IgniteAutopilot`, eastus2)
+
+- Key Vault `kvigniteautopilot` (RBAC): ANTHROPIC-API-KEY, GEMINI-API-KEY, AUTOPILOT-DATABASE-URL, IGNITE-API-KEY, AZURE-OPENAI-API-KEY/ENDPOINT. Add AUTOPILOT-SMTP-PASSWORD (Gmail app password) and SPOTIFY-* when ready.
+- Application Insights `appi-ignite-autopilot` + Log Analytics `log-ignite-autopilot` (telemetry not wired yet).
+- Managed identity `id-ignite-autopilot` (Key Vault Secrets User on the vault, AcrPull on `igniteapisiuacr`). A future cloud node runs in the **same Container Apps environment as Ignite API** (`managedEnvironment-IgniteAPI-862f`, rg IgniteAPI) with images in `igniteapisiuacr`.
+
+## Roadmap (not built yet)
+
+Spotify MCP server (Web API + OAuth), database connectors (SQL Server/Postgres/SQLite detection), voice in the composer, tray icon + autostart, Windows installer, App Insights telemetry, cloud node on ACA, Ignite API `extract_document` tool.
+
+## Related skills
+
+- `autopilot-coding` — coding rules and mandatory tests.

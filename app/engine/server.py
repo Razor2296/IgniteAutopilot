@@ -1,0 +1,226 @@
+"""Local Autopilot engine: FastAPI on 127.0.0.1 with token auth (fail closed).
+
+The desktop window talks to this process through its Python bridge; the engine
+keeps running (watchers, notifications) when the window is closed.
+"""
+
+import asyncio
+import hmac
+import secrets
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import uvicorn
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
+
+from engine.activity import ActivityLog
+from engine.agent import AgentRunner
+from engine.logging_setup import configure_logging, data_dir, get_logger
+from engine.mcp_host import MCPHost
+from engine.memory import MemoryStore
+from engine.notifier import EmailNotifier
+from engine.runs import RunStore, ThreadStore, is_safe_id, new_id
+from engine.schemas import ApprovalDecision, RunRequest
+from engine.settings import get_settings, load_mcp_registry
+from engine.watchers import WatcherManager
+
+logger = get_logger("server")
+
+TOKEN_FILE_NAME = "engine_token"  # noqa: S105
+"""File in the data dir holding the shared secret between window and engine."""
+
+TOKEN_HEADER = "X-Autopilot-Token"  # noqa: S105
+"""Header that carries the engine token."""
+
+ENGINE_VERSION = "0.1.0"
+"""Engine version reported by /health."""
+
+
+def token_path() -> Path:
+    """Return the path of the engine token file."""
+    return data_dir() / TOKEN_FILE_NAME
+
+
+def load_or_create_token() -> str:
+    """Return the engine token, creating a random 256-bit one on first start."""
+    path = token_path()
+    try:
+        if path.is_file():
+            token = path.read_text(encoding="utf-8").strip()
+            if len(token) >= 32:
+                return token
+        token = secrets.token_urlsafe(32)
+        path.write_text(token, encoding="utf-8")
+        logger.info("New engine token created at %s", path)
+        return token
+    except OSError as exc:
+        logger.error("Engine token unavailable: %s", exc)
+        raise
+
+
+class Engine:
+    """Process-wide collaborators created in the lifespan."""
+
+    host: MCPHost
+    runs: RunStore
+    threads: ThreadStore
+    memory: MemoryStore
+    activity: ActivityLog
+    notifier: EmailNotifier
+    runner: AgentRunner
+    watchers: WatcherManager
+    token: str = ""
+    tasks: set = set()
+
+
+engine = Engine()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Start MCP servers, memory, watchers; stop them in the same task on shutdown."""
+    configure_logging()
+    engine.token = load_or_create_token()
+    engine.host = MCPHost(load_mcp_registry())
+    await engine.host.start()
+    engine.runs = RunStore()
+    engine.threads = ThreadStore()
+    engine.memory = MemoryStore()
+    engine.notifier = EmailNotifier()
+    engine.activity = ActivityLog(engine.memory, engine.notifier)
+    engine.runner = AgentRunner(engine.host, engine.threads, engine.activity, engine.memory)
+    engine.watchers = WatcherManager(engine.activity)
+    memory_task = asyncio.create_task(engine.memory.ensure_schema())
+    engine.watchers.start()
+    logger.info("Autopilot engine %s ready", ENGINE_VERSION)
+    try:
+        yield
+    finally:
+        memory_task.cancel()
+        await engine.watchers.stop()
+        await engine.host.stop()
+        logger.info("Autopilot engine stopped")
+
+
+app = FastAPI(title="Ignite Autopilot engine", version=ENGINE_VERSION, lifespan=lifespan, docs_url=None, redoc_url=None)
+
+
+def require_token(x_autopilot_token: str = Header(default="")) -> None:
+    """Reject requests without the engine token (constant-time compare)."""
+    if not engine.token or not hmac.compare_digest(x_autopilot_token.encode(), engine.token.encode()):
+        logger.warning("Rejected request with missing/invalid engine token")
+        raise HTTPException(status_code=401, detail="unauthorized")
+
+
+def _run_or_404(run_id: str):
+    """Return a run or raise 404."""
+    run = engine.runs.get(run_id) if is_safe_id(run_id) else None
+    if run is None:
+        raise HTTPException(status_code=404, detail="run not found")
+    return run
+
+
+@app.get("/health")
+async def health() -> dict:
+    """Liveness probe (no auth, no data)."""
+    return {"ok": True, "version": ENGINE_VERSION}
+
+
+@app.get("/api/status", dependencies=[Depends(require_token)])
+async def status() -> dict:
+    """Return servers, watchers, memory and notification state for the UI."""
+    settings = get_settings()
+    return {
+        "version": ENGINE_VERSION,
+        "model": settings.model,
+        "profile": settings.profile.model_dump(),
+        "servers": [server.model_dump() for server in engine.host.statuses()],
+        "watchers": engine.watchers.status,
+        "health": engine.watchers.health.latest,
+        "memory_ready": engine.memory.ready,
+        "email_configured": engine.notifier.configured(),
+        "workspace_roots": settings.workspace_roots,
+        "active_runs": [run.summary().model_dump(mode="json") for run in engine.runs.active()],
+    }
+
+
+@app.get("/api/threads", dependencies=[Depends(require_token)])
+async def list_threads() -> list[dict]:
+    """Return thread headers, newest first."""
+    return engine.threads.list()
+
+
+@app.get("/api/threads/{thread_id}", dependencies=[Depends(require_token)])
+async def get_thread(thread_id: str) -> dict:
+    """Return one thread's transcript (Claude messages stay server-side)."""
+    if not is_safe_id(thread_id):
+        raise HTTPException(status_code=400, detail="invalid thread id")
+    thread = engine.threads.load(thread_id)
+    return {key: thread.get(key) for key in ("id", "title", "project", "transcript", "updated_at")}
+
+
+@app.delete("/api/threads/{thread_id}", dependencies=[Depends(require_token)])
+async def delete_thread(thread_id: str) -> dict:
+    """Delete a thread."""
+    if not is_safe_id(thread_id):
+        raise HTTPException(status_code=400, detail="invalid thread id")
+    return {"deleted": engine.threads.delete(thread_id)}
+
+
+@app.post("/api/runs", dependencies=[Depends(require_token)])
+async def start_run(request: RunRequest) -> dict:
+    """Start an agent run in the background and return its ids."""
+    thread_id = request.thread_id or new_id("thr")
+    if not is_safe_id(thread_id):
+        raise HTTPException(status_code=400, detail="invalid thread id")
+    if any(run.thread_id == thread_id for run in engine.runs.active()):
+        raise HTTPException(status_code=409, detail="this thread already has a running task")
+    run = engine.runs.create(thread_id)
+    task = asyncio.create_task(engine.runner.execute(run, request))
+    engine.tasks.add(task)
+    task.add_done_callback(engine.tasks.discard)
+    return run.summary().model_dump(mode="json")
+
+
+@app.get("/api/runs/{run_id}/events", dependencies=[Depends(require_token)])
+async def run_events(run_id: str, after: int = Query(default=0, ge=0)) -> dict:
+    """Long-poll the events of a run from index `after`."""
+    run = _run_or_404(run_id)
+    events = await run.wait_events(after)
+    return {"state": run.state.value, "events": [event.model_dump(mode="json") for event in events]}
+
+
+@app.post("/api/runs/{run_id}/approvals/{call_id}", dependencies=[Depends(require_token)])
+async def decide(run_id: str, call_id: str, decision: ApprovalDecision) -> dict:
+    """Approve or deny a pending tool call."""
+    run = _run_or_404(run_id)
+    if not run.resolve_approval(call_id, decision.approved):
+        raise HTTPException(status_code=409, detail="no pending approval for this call")
+    logger.info("Run %s call %s %s by user", run_id, call_id, "approved" if decision.approved else "denied")
+    return {"ok": True}
+
+
+@app.post("/api/runs/{run_id}/cancel", dependencies=[Depends(require_token)])
+async def cancel(run_id: str) -> dict:
+    """Cancel a run (pending approvals are denied)."""
+    _run_or_404(run_id).cancel()
+    return {"ok": True}
+
+
+@app.get("/api/activity", dependencies=[Depends(require_token)])
+async def activity(limit: int = Query(default=100, ge=1, le=200)) -> list[dict]:
+    """Return the newest activity records."""
+    return engine.activity.list(limit)
+
+
+def main() -> None:
+    """Run the engine with uvicorn on the configured local address."""
+    configure_logging()
+    settings = get_settings()
+    if settings.host not in ("127.0.0.1", "localhost", "::1"):
+        logger.warning("Engine bound to %s: it will be reachable from the network", settings.host)
+    uvicorn.run(app, host=settings.host, port=settings.port, log_config=None)
+
+
+if __name__ == "__main__":
+    main()

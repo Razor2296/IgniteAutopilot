@@ -1,0 +1,276 @@
+"""Background watchers: Ignite API extractions (Neon), folders and machine health.
+
+Each watcher turns what it sees into `ActivityRecord`s; the activity log stores,
+remembers and emails them. Watcher state survives restarts in `watch_state.json`.
+"""
+
+import asyncio
+import json
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import psutil
+import psycopg
+
+from engine.activity import ActivityLog
+from engine.logging_setup import data_dir, get_logger
+from engine.memory import connect
+from engine.schemas import ActivityRecord
+from engine.settings import database_url, get_settings
+
+logger = get_logger("watchers")
+
+IGNITE_BATCH_LIMIT = 50
+"""Max new extractions processed per poll."""
+
+FOLDER_SCAN_MAX_FILES = 20000
+"""Safety cap on files scanned per folder per cycle."""
+
+FOLDER_REPORT_MAX = 25
+"""Max files listed in one folder-change notification."""
+
+HEALTH_ALERT_COOLDOWN_SECONDS = 6 * 3600
+"""Minimum time between two alerts of the same kind."""
+
+IGNORED_SUFFIXES = (".tmp", ".crdownload", ".part", ".partial", "~")
+"""In-progress download/temp files the folder watcher ignores."""
+
+
+class WatchState:
+    """Small JSON file with each watcher's cursor."""
+
+    def __init__(self, path: Path | None = None) -> None:
+        """Load the state file (empty when missing or unreadable)."""
+        self.path = path or (data_dir() / "watch_state.json")
+        self.data: dict[str, Any] = {}
+        if self.path.is_file():
+            try:
+                self.data = json.loads(self.path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                logger.warning("Watch state unreadable, starting fresh: %s", exc)
+
+    def save(self) -> None:
+        """Persist the state."""
+        try:
+            self.path.write_text(json.dumps(self.data, default=str), encoding="utf-8")
+        except OSError as exc:
+            logger.error("Cannot save watch state: %s", exc)
+
+
+def format_extraction(row: dict[str, Any]) -> ActivityRecord:
+    """Turn one `ignite.extractions` row into a notification record."""
+    info = row.get("extracted_info") or {}
+    fields = info.get("fields") if isinstance(info, dict) else None
+    lines = []
+    if isinstance(fields, dict):
+        for key, value in list(fields.items())[:12]:
+            shown = value.get("value") if isinstance(value, dict) else value
+            lines.append(f"  • {key}: {str(shown)[:120]}")
+    size_kb = (row.get("file_size_bytes") or 0) / 1024
+    detail = (
+        f"Archivo: {row.get('file_name') or '(sin nombre)'} ({row.get('file_type') or row.get('media_type')}, {size_kb:.0f} KB)\n"
+        f"Plantilla: {row.get('template_used')} · Modelo: {row.get('llm_provider') or ''} {row.get('model_used') or ''}\n"
+        f"Duración: {row.get('duration_seconds') or 0:.1f}s · Tokens: {row.get('total_tokens') or 0}\n"
+        + ("\nCampos extraídos:\n" + "\n".join(lines) if lines else "")
+    )
+    return ActivityRecord(
+        kind="watcher", title=f"Ignite API procesó {row.get('file_name') or 'un archivo'}", detail=detail,
+        meta={"watcher": "ignite", "extraction_id": str(row.get("id")), "file_name": row.get("file_name")},
+    )
+
+
+class IgniteWatcher:
+    """Polls `ignite.extractions` (read-only) and reports every new file."""
+
+    def __init__(self, activity: ActivityLog, state: WatchState) -> None:
+        """Bind the activity log and the shared state."""
+        self.activity = activity
+        self.state = state
+        self.last_error = ""
+
+    @staticmethod
+    def _fetch_sync(url: str, since: str) -> list[dict[str, Any]]:
+        """Query new extractions on a read-only connection."""
+        sql = (
+            "select id, created_at, media_type, template_used, file_name, file_type, file_size_bytes, "
+            "llm_provider, model_used, duration_seconds, total_tokens, extracted_info "
+            "from ignite.extractions where created_at > %s order by created_at asc limit %s"
+        )
+        with connect(url, read_only=True) as conn:
+            cur = conn.execute(sql, (since, IGNITE_BATCH_LIMIT))
+            names = [col.name for col in cur.description]
+            return [dict(zip(names, row, strict=True)) for row in cur.fetchall()]
+
+    async def fetch_new(self, since: str) -> list[dict[str, Any]]:
+        """Return extractions created after `since` (ISO time), oldest first."""
+        url = database_url()
+        if not url:
+            raise RuntimeError("AUTOPILOT_DATABASE_URL not configured")
+        try:
+            return await asyncio.to_thread(self._fetch_sync, url, since)
+        except psycopg.errors.UndefinedTable as exc:
+            raise RuntimeError("ignite.extractions does not exist (enable RAG_PERSIST_ENABLED in Ignite API)") from exc
+        except psycopg.Error as exc:
+            raise RuntimeError(f"Neon query failed: {exc}") from exc
+
+    async def poll_once(self) -> int:
+        """Report new extractions once; returns how many were reported."""
+        since = self.state.data.get("ignite_since") or datetime.now(timezone.utc).isoformat()
+        self.state.data.setdefault("ignite_since", since)
+        rows = await self.fetch_new(since)
+        for row in rows:
+            await self.activity.record(format_extraction(row))
+            self.state.data["ignite_since"] = row["created_at"].isoformat()
+        if rows:
+            self.state.save()
+            logger.info("Ignite watcher reported %d new file(s)", len(rows))
+        return len(rows)
+
+
+def snapshot_folder(folder: str) -> dict[str, float]:
+    """Return {path: mtime} for the files directly and recursively under `folder`."""
+    files: dict[str, float] = {}
+    for root, _dirs, names in os.walk(folder):
+        for name in names:
+            if name.endswith(IGNORED_SUFFIXES) or name.startswith("~$"):
+                continue
+            path = os.path.join(root, name)
+            try:
+                files[path] = os.path.getmtime(path)
+            except OSError:
+                continue
+            if len(files) >= FOLDER_SCAN_MAX_FILES:
+                logger.warning("Folder %s exceeds %d files; scan truncated", folder, FOLDER_SCAN_MAX_FILES)
+                return files
+    return files
+
+
+def diff_snapshots(before: dict[str, float], after: dict[str, float]) -> tuple[list[str], list[str]]:
+    """Return (new files, modified files) between two snapshots."""
+    new = [path for path in after if path not in before]
+    changed = [path for path, mtime in after.items() if path in before and mtime > before[path]]
+    return sorted(new), sorted(changed)
+
+
+class FolderWatcher:
+    """Reports files that appear or change in the watched folders."""
+
+    def __init__(self, activity: ActivityLog, folders: list[str]) -> None:
+        """Bind the activity log; the first scan only builds the baseline."""
+        self.activity = activity
+        self.folders = [folder for folder in folders if os.path.isdir(folder)]
+        self.snapshots: dict[str, dict[str, float]] = {}
+
+    async def poll_once(self) -> int:
+        """Scan every folder once; returns how many changes were reported."""
+        reported = 0
+        for folder in self.folders:
+            after = await asyncio.to_thread(snapshot_folder, folder)
+            before = self.snapshots.get(folder)
+            self.snapshots[folder] = after
+            if before is None:
+                continue
+            new, changed = diff_snapshots(before, after)
+            if not (new or changed):
+                continue
+            listed = [f"  + {Path(p).name}" for p in new[:FOLDER_REPORT_MAX]] + [f"  ~ {Path(p).name}" for p in changed[:FOLDER_REPORT_MAX]]
+            await self.activity.record(ActivityRecord(
+                kind="watcher", title=f"{len(new)} nuevo(s), {len(changed)} modificado(s) en {Path(folder).name}",
+                detail=f"Carpeta: {folder}\n" + "\n".join(listed),
+                meta={"watcher": "folder", "folder": folder, "new": new[:FOLDER_REPORT_MAX], "changed": changed[:FOLDER_REPORT_MAX]},
+            ))
+            reported += len(new) + len(changed)
+        return reported
+
+
+def health_snapshot() -> dict[str, Any]:
+    """Return CPU, RAM and per-disk usage."""
+    disks = {}
+    for part in psutil.disk_partitions(all=False):
+        try:
+            disks[part.mountpoint] = psutil.disk_usage(part.mountpoint).percent
+        except (PermissionError, OSError):
+            continue
+    return {"cpu": psutil.cpu_percent(interval=0.5), "memory": psutil.virtual_memory().percent, "disks": disks}
+
+
+class HealthWatcher:
+    """Alerts when a disk or the RAM crosses its threshold (with cooldown)."""
+
+    def __init__(self, activity: ActivityLog, state: WatchState) -> None:
+        """Bind the activity log and the shared state (stores alert cooldowns)."""
+        self.activity = activity
+        self.state = state
+        self.latest: dict[str, Any] = {}
+
+    def _cooled_down(self, key: str) -> bool:
+        """True when no alert of this kind was sent within the cooldown."""
+        last = self.state.data.get("health_alerts", {}).get(key)
+        return not last or (datetime.now(timezone.utc).timestamp() - float(last)) > HEALTH_ALERT_COOLDOWN_SECONDS
+
+    async def poll_once(self) -> int:
+        """Check thresholds once; returns how many alerts were raised."""
+        settings = get_settings()
+        self.latest = await asyncio.to_thread(health_snapshot)
+        alerts: list[tuple[str, str]] = []
+        for mount, percent in self.latest["disks"].items():
+            if percent >= settings.disk_alert_percent:
+                alerts.append((f"disk:{mount}", f"Disco {mount} al {percent:.0f}%"))
+        if self.latest["memory"] >= settings.memory_alert_percent:
+            alerts.append(("memory", f"RAM al {self.latest['memory']:.0f}%"))
+        raised = 0
+        for key, title in alerts:
+            if not self._cooled_down(key):
+                continue
+            await self.activity.record(ActivityRecord(kind="watcher", title=title, detail=json.dumps(self.latest, indent=2), meta={"watcher": "health", "key": key}))
+            self.state.data.setdefault("health_alerts", {})[key] = datetime.now(timezone.utc).timestamp()
+            raised += 1
+        if raised:
+            self.state.save()
+        return raised
+
+
+class WatcherManager:
+    """Runs every watcher on its own interval until stopped."""
+
+    def __init__(self, activity: ActivityLog) -> None:
+        """Create the watchers enabled in settings."""
+        settings = get_settings()
+        self.state = WatchState()
+        self.ignite = IgniteWatcher(activity, self.state) if settings.ignite_watch_enabled else None
+        self.folders = FolderWatcher(activity, settings.watch_folders)
+        self.health = HealthWatcher(activity, self.state)
+        self.status: dict[str, dict[str, Any]] = {}
+        self._tasks: list[asyncio.Task] = []
+
+    async def _loop(self, name: str, watcher: Any, interval: int) -> None:
+        """Poll one watcher forever, recording its status for the UI."""
+        while True:
+            try:
+                count = await watcher.poll_once()
+                self.status[name] = {"ok": True, "last_run": datetime.now(timezone.utc).isoformat(), "last_count": count, "error": ""}
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # a failing watcher logs and retries next cycle
+                logger.warning("Watcher %s failed: %s", name, exc)
+                self.status[name] = {"ok": False, "last_run": datetime.now(timezone.utc).isoformat(), "last_count": 0, "error": str(exc)[:300]}
+            await asyncio.sleep(interval)
+
+    def start(self) -> None:
+        """Launch the watcher tasks."""
+        settings = get_settings()
+        if self.ignite is not None:
+            self._tasks.append(asyncio.create_task(self._loop("ignite", self.ignite, settings.ignite_watch_interval_seconds)))
+        self._tasks.append(asyncio.create_task(self._loop("folders", self.folders, settings.watch_interval_seconds)))
+        self._tasks.append(asyncio.create_task(self._loop("health", self.health, settings.watch_interval_seconds)))
+        logger.info("Watchers started: %d task(s)", len(self._tasks))
+
+    async def stop(self) -> None:
+        """Cancel every watcher task."""
+        for task in self._tasks:
+            task.cancel()
+        await asyncio.gather(*self._tasks, return_exceptions=True)
+        self._tasks.clear()
+        logger.info("Watchers stopped")
