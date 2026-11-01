@@ -30,12 +30,11 @@
     },
     "spotify": {
       "title": "Spotify",
-      "enabled": false,
-      "note": "Pending: choose/build the Spotify MCP server (Web API + OAuth); secrets SPOTIFY-CLIENT-ID/SECRET in kvigniteautopilot.",
       "transport": "stdio",
       "command": "{python}",
       "args": ["-m", "mcp_servers.spotify_server"],
-      "cwd": "{app}"
+      "cwd": "{app}",
+      "env": {"SPOTIFY_CLIENT_ID": "{secret:SPOTIFY_CLIENT_ID}", "SPOTIFY_REDIRECT_URI": "http://127.0.0.1:8766/callback"}
     },
     "postgres": {
       "title": "PostgreSQL / Neon",

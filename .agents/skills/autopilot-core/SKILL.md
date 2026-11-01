@@ -32,6 +32,9 @@ description: "Ignite Autopilot architecture and product scope: local engine (Fas
 | `system` | system_health, list_processes, installed_programs (read); open_app_or_file (write); kill_process (destructive) |
 | `email` | list_inbox, read_email (read); notify_me (write); send_email (external) |
 | `memory` | recall (read); remember, index_document (write) |
+| `spotify` | my_profile, top_items, recently_played, search, my_playlists, now_playing (read); connect_account, create_playlist, add_to_playlist, play, pause, next_track (write: own account, reversible); remove_from_playlist (destructive) |
+
+Spotify (2026-11-01): Web API with OAuth **PKCE** (no client secret). Client ID in Key Vault `SPOTIFY-CLIENT-ID` (the owner's dashboard value is 37 chars, not the classic 32-hex; Spotify accepts it at `/authorize`). Redirect `http://127.0.0.1:8766/callback` must be registered in the Spotify dashboard. First tool call without a token opens the browser; the one-shot loopback listener captures the code (`state` checked, 180 s timeout). Tokens are stored encrypted with **DPAPI** (`mcp_servers/secure_store.py`, per-user + entropy) in `<data>/spotify_token.bin` and refreshed automatically (old refresh token kept when Spotify omits a new one). Playlist endpoints try the new `/items` and `/me/playlists` paths first and fall back to `/tracks` and `/users/{id}/playlists` on 404. Playback control needs Premium.
 
 Paths are confined to `AUTOPILOT_WORKSPACE_ROOTS` (`confine()` raises `AccessDenied`, a `ToolError` whose message reaches Claude). Servers log to stderr only (stdout is the protocol).
 
@@ -54,7 +57,7 @@ Paths are confined to `AUTOPILOT_WORKSPACE_ROOTS` (`confine()` raises `AccessDen
 
 ## Roadmap (not built yet)
 
-Spotify MCP server (Web API + OAuth PKCE; needs the 32-hex Client ID from the Spotify dashboard, redirect `http://127.0.0.1:8766/callback`, stored as SPOTIFY-CLIENT-ID), database connectors (SQL Server/Postgres/SQLite detection), voice in the composer, tray icon + autostart, Windows installer, App Insights telemetry, cloud node on ACA, Ignite API `extract_document` tool.
+Database connectors (SQL Server/Postgres/SQLite detection), voice in the composer, tray icon + autostart, Windows installer, App Insights telemetry, cloud node on ACA, Ignite API `extract_document` tool.
 
 ## Related skills
 

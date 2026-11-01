@@ -21,7 +21,7 @@ description: "Ignite Autopilot coding standards: Git on Develop only, explicit i
 
 ## Mandatory tests
 
-- `test_code_policies.py` (logger, no print, docstrings, documented constants), `test_policy.py`, `test_confinement.py`, `test_runs.py`, `test_agent_loop.py`, `test_server_auth.py`, `test_engine_units.py`, `test_voice.py`.
+- `test_code_policies.py` (logger, no print, docstrings, documented constants), `test_policy.py`, `test_confinement.py`, `test_runs.py`, `test_agent_loop.py`, `test_server_auth.py`, `test_engine_units.py`, `test_voice.py`, `test_spotify.py`.
 - Pre-push gate: `& "$env:LOCALAPPDATA\IgniteAutopilot\venv\Scripts\python.exe" -m pytest` → 0 failed and `... -m ruff check app` → clean.
 
 ## Related skills

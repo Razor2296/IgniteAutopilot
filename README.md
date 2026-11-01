@@ -22,7 +22,8 @@ Requirements: Python 3.11 x64 and an Azure CLI session (`az login`) with access 
 | Este equipo (`system`) | health, processes, installed programs, open apps | killing processes |
 | Gmail (`email`) | read the inbox, notify you, send emails | emails to others |
 | Memoria (`memory`) | remember, recall, index documents in Neon | — |
-| Spotify, PostgreSQL, SQLite | registered, disabled until configured | — |
+| Spotify (`spotify`) | your taste, search, playlists (create/add), playback | removing songs |
+| PostgreSQL, SQLite | registered, disabled until configured | — |
 
 "Aprobar por mí" in the composer runs destructive and external actions without asking, for that task only.
 
