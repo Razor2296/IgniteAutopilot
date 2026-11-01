@@ -117,7 +117,7 @@ class AgentRunner:
         if request.project:
             thread["project"] = request.project
         thread["messages"].append({"role": "user", "content": request.text})
-        thread["transcript"].append({"role": "user", "text": request.text, "at": run.started_at.isoformat()})
+        thread["transcript"].append({"role": "user", "text": request.text, "at": run.started_at.isoformat(), "voice": request.voice})
         tools_used: list[str] = []
         final_text = ""
         try:

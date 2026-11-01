@@ -54,6 +54,14 @@ class RunRequest(BaseModel):
     text: str = Field(min_length=1, max_length=20000, description="What the user asks Autopilot to do.")
     project: str = Field(default="", description="Optional workspace folder the run focuses on.")
     approve_for_me: bool = Field(default=False, description="Auto-approve destructive and external actions.")
+    voice: bool = Field(default=False, description="True when `text` is the transcript of a voice note.")
+
+
+class TranscribeRequest(BaseModel):
+    """A voice note recorded in the composer."""
+
+    audio_base64: str = Field(min_length=1, max_length=21_000_000, description="Base64 audio bytes.")
+    mime_type: str = Field(default="audio/webm", max_length=80, description="MIME type reported by MediaRecorder.")
 
 
 class ApprovalDecision(BaseModel):

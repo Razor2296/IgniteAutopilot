@@ -106,6 +106,7 @@ class Settings(BaseModel):
     smtp_port: int = Field(description="SMTP port (STARTTLS).")
     smtp_user: str = Field(description="SMTP login (Gmail address).")
     imap_host: str = Field(description="IMAP server used by the email MCP server.")
+    stt_model: str = Field(description="Gemini model that transcribes voice notes.")
     embedding_model: str = Field(description="Gemini embedding model for the Neon RAG.")
     embedding_dim: int = Field(description="Embedding dimension stored in pgvector.")
     rag_enabled: bool = Field(description="Persist memory and documents in Neon (schema autopilot).")
@@ -144,6 +145,7 @@ def get_settings() -> Settings:
         smtp_port=_env_int("AUTOPILOT_SMTP_PORT", 587),
         smtp_user=os.getenv("AUTOPILOT_SMTP_USER", os.getenv("AUTOPILOT_USER_EMAIL", "")),
         imap_host=os.getenv("AUTOPILOT_IMAP_HOST", "imap.gmail.com"),
+        stt_model=os.getenv("AUTOPILOT_STT_MODEL", "gemini-3.8-flash"),
         embedding_model=os.getenv("AUTOPILOT_EMBEDDING_MODEL", "gemini-embedding-001"),
         embedding_dim=_env_int("AUTOPILOT_EMBEDDING_DIM", 768),
         rag_enabled=_env_bool("AUTOPILOT_RAG_ENABLED", True),

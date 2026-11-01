@@ -39,6 +39,10 @@ Paths are confined to `AUTOPILOT_WORKSPACE_ROOTS` (`confine()` raises `AccessDen
 
 - Codex: left rail (Tareas, Actividad, Conectores, Vigilancia, tema, Personalizar), sidebar with Nueva tarea / Proyectos / Recientes, centered empty state "¿Qué hacemos en <proyecto>?", composer with context chips, "Aprobar por mí" toggle, model label.
 - WhatsApp: palette and bubbles of Ignite Chat, tails on the first bubble of a run, ticks (sent → delivered → read/blue when the run ends), "escribiendo…" / "esperando tu aprobación…" in the header, unread badges on threads, pill composer and search.
+- **Ported from Ignite Chat (2026-11-01):**
+  - *Thinking phrases* in the typing bubble and header: rotating phrases chosen from the prompt topic (code, email, music, machine, folders, memory); every `tool_call` replaces them with the real action (`SERVER_PHRASES`: "Trabajando en tus archivos…", "Consultando tu Gmail…").
+  - *Voice notes*: mic swaps with send (`.composer.has-content`); recording bar with live waveform, timer, discard (also Esc) and send; max 5 min. The user bubble is the WhatsApp voice player (play/pause, waveform progress, 1x/1.5x/2x, duration) plus the transcript in italics. Transcription: `POST /api/transcribe` → `engine/voice.py` (Gemini `AUTOPILOT_STT_MODEL`, inline audio, key in header). The run is sent with `voice=true`; audio is not persisted (history shows the transcript with a disabled player).
+  - *Read aloud*: replies to voice notes are spoken with `speechSynthesis` (Spanish voice, Markdown stripped); header speaker toggle, persisted in prefs; recording or sending cancels speech.
 - Tool calls render as step cards (server · tool, status chip, collapsible input/output); approvals as amber cards with Aprobar/Rechazar.
 - Security: model text only via `renderMarkdown()` (DOMPurify), everything else via `textContent`/`escapeHtml`; links open through `open_external` (http/https only); never `innerHTML +=` on a container.
 
@@ -50,7 +54,7 @@ Paths are confined to `AUTOPILOT_WORKSPACE_ROOTS` (`confine()` raises `AccessDen
 
 ## Roadmap (not built yet)
 
-Spotify MCP server (Web API + OAuth), database connectors (SQL Server/Postgres/SQLite detection), voice in the composer, tray icon + autostart, Windows installer, App Insights telemetry, cloud node on ACA, Ignite API `extract_document` tool.
+Spotify MCP server (Web API + OAuth PKCE; needs the 32-hex Client ID from the Spotify dashboard, redirect `http://127.0.0.1:8766/callback`, stored as SPOTIFY-CLIENT-ID), database connectors (SQL Server/Postgres/SQLite detection), voice in the composer, tray icon + autostart, Windows installer, App Insights telemetry, cloud node on ACA, Ignite API `extract_document` tool.
 
 ## Related skills
 

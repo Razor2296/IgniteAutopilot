@@ -72,6 +72,9 @@
                     <div id="chat-title-text">Nueva tarea</div>
                     <div class="chat-sub" id="chat-sub">en línea</div>
                 </div>
+                <button class="icon-btn" id="tts-btn" title="Leer respuestas en voz alta">
+                    <svg viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4z"/><path class="tts-wave" d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg>
+                </button>
                 <button class="icon-btn" id="cancel-run-btn" title="Detener" hidden>
                     <svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
                 </button>
@@ -102,6 +105,17 @@
                     <span class="ctx-chip static" id="tools-chip" title="Herramientas MCP conectadas">0 herramientas</span>
                 </div>
                 <div class="composer" id="composer">
+                    <div class="recording-bar" id="recording-bar" hidden>
+                        <button class="icon-btn" id="rec-cancel" title="Descartar">
+                            <svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>
+                        </button>
+                        <span class="rec-dot"></span>
+                        <span class="rec-time" id="rec-time">0:00</span>
+                        <div class="rec-wave" id="rec-wave"></div>
+                        <button class="send-btn" id="rec-send" title="Enviar nota de voz">
+                            <svg viewBox="0 0 24 24"><path d="M4 12 20 4l-6 16-2.5-6.5z"/></svg>
+                        </button>
+                    </div>
                     <textarea id="input" rows="1" placeholder="Pídele lo que sea a Autopilot" autocomplete="off"></textarea>
                     <div class="composer-bar">
                         <button class="icon-btn round" id="attach-btn" title="Agregar carpeta o archivo al contexto">
@@ -114,7 +128,10 @@
                         </label>
                         <span class="composer-spacer"></span>
                         <span class="model-label" id="model-label">Claude</span>
-                        <button class="send-btn" id="send-btn" title="Enviar (Enter)" disabled>
+                        <button class="mic-btn" id="mic-btn" title="Nota de voz">
+                            <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+                        </button>
+                        <button class="send-btn" id="send-btn" title="Enviar (Enter)">
                             <svg viewBox="0 0 24 24"><path d="M4 12 20 4l-6 16-2.5-6.5z"/></svg>
                         </button>
                     </div>

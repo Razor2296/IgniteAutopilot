@@ -22,6 +22,25 @@
         ticks: '<svg viewBox="0 0 16 11"><path d="M1 6l3 3 6-7M6 9l1 1 6-8"/></svg>',
         clock: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
     };
+    // Ignite Chat-style dynamic thinking phrases; tool events replace them with what is really happening.
+    const PHRASES_START = ['Leyendo tu pedido…', 'Entendiendo lo que necesitas…', 'Analizando la tarea…'];
+    const PHRASES_MIDDLE = ['Planificando los pasos…', 'Reuniendo contexto…', 'Revisando opciones…'];
+    const PHRASES_END = ['Preparando la respuesta…', 'Afinando detalles…', 'Casi listo…'];
+    const PHRASES_BY_TOPIC = [
+        [/c[oó]digo|proyecto|funci[oó]n|bug|test|python|script/i, ['Revisando el código…', 'Buscando en el proyecto…']],
+        [/correo|gmail|email|bandeja|mail/i, ['Abriendo tu correo…', 'Leyendo tus mensajes…']],
+        [/spotify|m[uú]sica|canci[oó]n|playlist|lista/i, ['Buscando música…', 'Revisando tus gustos…']],
+        [/disco|ram|memoria|cpu|equipo|lento|proceso/i, ['Revisando tu equipo…', 'Midiendo recursos…']],
+        [/carpeta|archivo|descargas|documentos|ordena|limpia/i, ['Explorando tus carpetas…', 'Revisando archivos…']],
+        [/recuerda|record|anterior|antes|memoria/i, ['Buscando en tu memoria…']],
+    ];
+    const SERVER_PHRASES = {
+        workspace: 'Trabajando en tus archivos…', system: 'Revisando tu equipo…', email: 'Consultando tu Gmail…',
+        memory: 'Buscando en tu memoria…', spotify: 'Hablando con Spotify…',
+    };
+    const PHRASE_ROTATE_MS = 2400;
+    const MAX_RECORD_MS = 5 * 60 * 1000;
+    const VOICE_BARS = [6, 10, 16, 12, 22, 14, 8, 20, 18, 12, 24, 16, 10, 18, 14, 22, 8, 12, 16, 10, 6, 14, 20, 9, 13, 7];
     const SUGGESTIONS = [
         '¿Cómo está mi equipo? Revisa disco, RAM y procesos pesados',
         'Ordena mi carpeta Descargas por tipo de archivo',
@@ -41,7 +60,7 @@
     window.escapeHtml = escapeHtml;
 
     const state = {
-        prefs: Object.assign({ theme: 'dark', accent: ACCENTS[0], projects: [], unread: {}, lastActivitySeen: 0 },
+        prefs: Object.assign({ theme: 'dark', accent: ACCENTS[0], projects: [], unread: {}, lastActivitySeen: 0, tts: true },
             window.safeJsonParse(localStorage.getItem(PREFS_KEY), {})),
         threads: [],
         threadId: '',
@@ -52,7 +71,18 @@
         approvalNodes: {},
         typingNode: null,
         lastRole: '',
+        phrases: [],
+        phraseIndex: 0,
+        phraseTimer: null,
+        recorder: null,
     };
+
+    function thinkingPhrases(text) {
+        const pick = (list) => list[Math.floor(Math.random() * list.length)];
+        const topical = [];
+        for (const [pattern, phrases] of PHRASES_BY_TOPIC) if (pattern.test(text || '')) topical.push(...phrases);
+        return [...new Set([pick(PHRASES_START), ...topical.slice(0, 3), pick(PHRASES_MIDDLE), pick(PHRASES_END)])];
+    }
 
     function savePrefs() { localStorage.setItem(PREFS_KEY, JSON.stringify(state.prefs)); }
     function toast(text) {
@@ -231,18 +261,39 @@
         row.ticksNode.innerHTML = mode === 'sent' ? ICONS.tick : ICONS.ticks;
     }
 
-    function showTyping() {
-        if (state.typingNode) return;
-        hideEmpty();
-        const row = el('div', 'msg-row ai typing-row' + (state.lastRole !== 'ai' ? ' first' : ''));
-        row.innerHTML = '<div class="bubble"><span class="dots"><i></i><i></i><i></i></span></div>';
-        $('#messages').appendChild(row);
-        state.typingNode = row;
-        scrollBottom();
+    function setTypingPhrase(text) {
+        const node = state.typingNode && state.typingNode.querySelector('.typing-phrase');
+        if (node) node.textContent = text;
+        const sub = $('#chat-sub');
+        if (sub && state.run && state.run.threadId === state.threadId && !state.run.waiting) sub.textContent = text;
+    }
+
+    function showTyping(phrase) {
+        if (!state.typingNode) {
+            hideEmpty();
+            const row = el('div', 'msg-row ai typing-row' + (state.lastRole !== 'ai' ? ' first' : ''));
+            row.innerHTML = '<div class="bubble"><span class="dots"><i></i><i></i><i></i></span><span class="typing-phrase"></span></div>';
+            $('#messages').appendChild(row);
+            state.typingNode = row;
+            scrollBottom();
+        }
+        if (phrase) {
+            setTypingPhrase(phrase);
+        } else if (state.phrases.length) {
+            setTypingPhrase(state.phrases[Math.min(state.phraseIndex, state.phrases.length - 1)]);
+        }
+        if (!state.phraseTimer) {
+            state.phraseTimer = setInterval(() => {
+                if (!state.phrases.length) return;
+                state.phraseIndex = Math.min(state.phraseIndex + 1, state.phrases.length - 1);
+                setTypingPhrase(state.phrases[state.phraseIndex]);
+            }, PHRASE_ROTATE_MS);
+        }
     }
 
     function removeTyping() {
         if (state.typingNode) { state.typingNode.remove(); state.typingNode = null; }
+        if (state.phraseTimer) { clearInterval(state.phraseTimer); state.phraseTimer = null; }
     }
 
     function appendStep(data, done) {
@@ -313,10 +364,202 @@
         scrollBottom();
     }
 
+    // ---------- Voice notes (Ignite Chat WhatsApp player) ----------
+    const fmtDuration = (seconds) => {
+        const s = Math.max(0, Math.round(seconds || 0));
+        return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+    };
+    const MIC_ICON = '<svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>';
+    const PLAY_ICON = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
+    const PAUSE_ICON = '<svg viewBox="0 0 24 24"><path d="M6 19h4V5H6zm8-14v14h4V5z"/></svg>';
+
+    function buildVoiceNote(audioUrl, durationSeconds) {
+        const wrap = el('div', 'voice-note');
+        wrap.innerHTML = `
+            <button class="voice-play" title="Reproducir">${PLAY_ICON}</button>
+            <div class="voice-wave">${VOICE_BARS.map((h) => `<i style="height:${h}px"></i>`).join('')}</div>
+            <div class="voice-side"><span class="voice-mic">${MIC_ICON}</span><span class="voice-speed">1x</span></div>`;
+        const bars = [...wrap.querySelectorAll('.voice-wave i')];
+        const playBtn = wrap.querySelector('.voice-play');
+        const speedBtn = wrap.querySelector('.voice-speed');
+        const duration = el('div', 'voice-duration', escapeHtml(fmtDuration(durationSeconds)));
+        if (!audioUrl) {
+            playBtn.disabled = true;
+            playBtn.style.opacity = '.4';
+            return { node: wrap, duration };
+        }
+        const audio = new Audio(audioUrl);
+        const paint = () => {
+            const total = isFinite(audio.duration) && audio.duration > 0 ? audio.duration : durationSeconds || 1;
+            const ratio = audio.currentTime / total;
+            bars.forEach((bar, index) => bar.classList.toggle('played', index / bars.length < ratio));
+            duration.textContent = fmtDuration(audio.paused && audio.currentTime === 0 ? total : audio.currentTime);
+        };
+        audio.addEventListener('timeupdate', paint);
+        audio.addEventListener('ended', () => { playBtn.innerHTML = PLAY_ICON; audio.currentTime = 0; paint(); });
+        playBtn.addEventListener('click', () => {
+            if (audio.paused) {
+                document.querySelectorAll('audio').forEach((other) => other !== audio && other.pause());
+                window.speechSynthesis && window.speechSynthesis.cancel();
+                audio.play();
+                playBtn.innerHTML = PAUSE_ICON;
+            } else {
+                audio.pause();
+                playBtn.innerHTML = PLAY_ICON;
+            }
+        });
+        wrap.querySelector('.voice-wave').addEventListener('click', (ev) => {
+            const rect = ev.currentTarget.getBoundingClientRect();
+            const total = isFinite(audio.duration) ? audio.duration : durationSeconds;
+            if (total) { audio.currentTime = ((ev.clientX - rect.left) / rect.width) * total; paint(); }
+        });
+        speedBtn.addEventListener('click', () => {
+            const next = { 1: 1.5, 1.5: 2, 2: 1 }[audio.playbackRate] || 1;
+            audio.playbackRate = next;
+            speedBtn.textContent = `${next}x`;
+        });
+        return { node: wrap, duration };
+    }
+
+    function appendVoiceBubble(audioUrl, durationSeconds, transcript, opts = {}) {
+        hideEmpty();
+        removeTyping();
+        const row = el('div', 'msg-row user' + (state.lastRole !== 'user' ? ' first' : ''));
+        const bubble = el('div', 'bubble');
+        const { node, duration } = buildVoiceNote(audioUrl, durationSeconds);
+        bubble.appendChild(node);
+        const caption = el('div', 'voice-transcript');
+        caption.textContent = transcript == null ? 'Transcribiendo…' : transcript;
+        bubble.appendChild(caption);
+        const meta = el('span', 'bubble-meta', escapeHtml(opts.time ?? nowTime()));
+        const ticks = el('span', 'ticks' + (opts.ticks === 'read' ? ' read' : ''), opts.ticks === 'sent' ? ICONS.tick : ICONS.ticks);
+        meta.appendChild(ticks);
+        const footer = el('div');
+        footer.appendChild(duration);
+        footer.appendChild(meta);
+        footer.style.display = 'flex';
+        footer.style.justifyContent = 'space-between';
+        footer.style.alignItems = 'center';
+        bubble.appendChild(footer);
+        row.appendChild(bubble);
+        row.ticksNode = ticks;
+        row.captionNode = caption;
+        $('#messages').appendChild(row);
+        state.lastRole = 'user';
+        scrollBottom();
+        return row;
+    }
+
+    function blobToBase64(blob) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(blob);
+        });
+    }
+
+    async function startRecording() {
+        if (state.recorder || state.run) return;
+        let stream;
+        try {
+            stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+        } catch (err) {
+            console.warn('[voice] microphone unavailable', err);
+            toast('No pude usar el micrófono. Revisa los permisos de Windows.');
+            return;
+        }
+        window.speechSynthesis && window.speechSynthesis.cancel();
+        const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
+        const recorder = new MediaRecorder(stream, { mimeType: mime });
+        const chunks = [];
+        recorder.ondataavailable = (ev) => { if (ev.data && ev.data.size) chunks.push(ev.data); };
+        const ctx = new AudioContext();
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 256;
+        ctx.createMediaStreamSource(stream).connect(analyser);
+        const wave = $('#rec-wave');
+        wave.replaceChildren();
+        const levels = new Uint8Array(analyser.frequencyBinCount);
+        const started = Date.now();
+        const tick = setInterval(() => {
+            analyser.getByteFrequencyData(levels);
+            const level = levels.reduce((sum, v) => sum + v, 0) / levels.length;
+            const bar = el('i');
+            bar.style.height = `${Math.max(3, Math.min(28, level / 3))}px`;
+            wave.appendChild(bar);
+            while (wave.childElementCount > 90) wave.firstChild.remove();
+            $('#rec-time').textContent = fmtDuration((Date.now() - started) / 1000);
+            if (Date.now() - started > MAX_RECORD_MS) stopRecording(true);
+        }, 100);
+        state.recorder = { recorder, stream, ctx, chunks, tick, started, mime };
+        recorder.start(250);
+        $('#composer').classList.add('recording');
+        $('#recording-bar').hidden = false;
+    }
+
+    async function stopRecording(sendIt) {
+        const rec = state.recorder;
+        if (!rec) return;
+        state.recorder = null;
+        clearInterval(rec.tick);
+        $('#composer').classList.remove('recording');
+        $('#recording-bar').hidden = true;
+        const stopped = new Promise((resolve) => { rec.recorder.onstop = resolve; });
+        try { rec.recorder.stop(); } catch (err) { console.warn('[voice] stop failed', err); }
+        await stopped;
+        rec.stream.getTracks().forEach((track) => track.stop());
+        rec.ctx.close();
+        const seconds = (Date.now() - rec.started) / 1000;
+        if (!sendIt || seconds < 0.6 || !rec.chunks.length) return;
+        const blob = new Blob(rec.chunks, { type: rec.mime });
+        const row = appendVoiceBubble(URL.createObjectURL(blob), seconds, null, { ticks: 'sent' });
+        const result = await api('transcribe', await blobToBase64(blob), rec.mime);
+        const text = (result && result.text || '').trim();
+        if (result.error || !text) {
+            row.captionNode.textContent = result.error || 'No se entendió el audio.';
+            return;
+        }
+        row.captionNode.textContent = text;
+        send(text, { voice: true, userRow: row });
+    }
+
+    // ---------- Read replies aloud (speechSynthesis, like Ignite Chat) ----------
+    function plainForSpeech(markdown) {
+        return String(markdown || '')
+            .replace(/```[\s\S]*?```/g, ' (bloque de código) ')
+            .replace(/`([^`]+)`/g, '$1')
+            .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+            .replace(/https?:\/\/\S+/g, 'enlace')
+            .replace(/[*_#>|~]/g, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+    }
+
+    function speak(text) {
+        if (!window.speechSynthesis || !state.prefs.tts) return;
+        const clean = plainForSpeech(text);
+        if (!clean) return;
+        const lang = (state.status && state.status.profile && state.status.profile.language) || 'es';
+        const utterance = new SpeechSynthesisUtterance(clean);
+        const voices = window.speechSynthesis.getVoices();
+        utterance.voice = voices.find((v) => v.lang && v.lang.toLowerCase().startsWith(lang) && /natural|online/i.test(v.name))
+            || voices.find((v) => v.lang && v.lang.toLowerCase().startsWith(lang)) || null;
+        utterance.lang = utterance.voice ? utterance.voice.lang : (lang === 'es' ? 'es-MX' : 'en-US');
+        window.speechSynthesis.speak(utterance);
+    }
+
+    function renderTtsButton() {
+        const btn = $('#tts-btn');
+        btn.classList.toggle('on', !!state.prefs.tts);
+        btn.title = state.prefs.tts ? 'Leer en voz alta las respuestas a tus notas de voz (activado)' : 'Leer respuestas en voz alta (desactivado)';
+    }
+
     function renderTranscript(transcript) {
         clearMessages();
         for (const item of transcript || []) {
-            if (item.role === 'user') appendBubble('user', item.text, { time: timeLabel(item.at), ticks: 'read' });
+            if (item.role === 'user' && item.voice) appendVoiceBubble(null, 0, item.text, { time: timeLabel(item.at), ticks: 'read' });
+            else if (item.role === 'user') appendBubble('user', item.text, { time: timeLabel(item.at), ticks: 'read' });
             else if (item.role === 'assistant') appendBubble('ai', item.text, { time: '' });
             else if (item.role === 'tool') appendStep({ name: item.name, risk: item.risk, input: item.input, status: item.status, output: item.output }, true);
         }
@@ -362,20 +605,26 @@
     }
 
     // ---------- Runs ----------
-    async function send() {
+    async function send(voiceText, voiceOpts) {
         const input = $('#input');
-        const text = input.value.trim();
+        const voice = typeof voiceText === 'string';
+        const text = voice ? voiceText.trim() : input.value.trim();
         if (!text || state.run) return;
-        input.value = '';
-        onInput();
-        const userRow = appendBubble('user', text, { ticks: 'sent' });
+        window.speechSynthesis && window.speechSynthesis.cancel();
+        if (!voice) {
+            input.value = '';
+            onInput();
+        }
+        const userRow = voice && voiceOpts && voiceOpts.userRow ? voiceOpts.userRow : appendBubble('user', text, { ticks: 'sent' });
         const result = await api('start_run', {
-            thread_id: state.threadId, text, project: state.project, approve_for_me: $('#approve-for-me').checked,
+            thread_id: state.threadId, text, project: state.project, approve_for_me: $('#approve-for-me').checked, voice,
         });
         if (result.error) { appendError(result.error); return; }
         setTicks(userRow, 'delivered');
         state.threadId = result.thread_id;
-        state.run = { id: result.run_id, threadId: result.thread_id, after: 0, waiting: false, userRow };
+        state.run = { id: result.run_id, threadId: result.thread_id, after: 0, waiting: false, userRow, voice };
+        state.phrases = thinkingPhrases(text);
+        state.phraseIndex = 0;
         $('#chat-header').hidden = false;
         if ($('#chat-title-text').textContent === 'Nueva tarea' || !state.threads.some((t) => t.id === result.thread_id)) {
             $('#chat-title-text').textContent = text.slice(0, 60);
@@ -403,7 +652,9 @@
         }
         removeTyping();
         setTicks(run.userRow, 'read');
+        if (run.voice && run.lastText && run.threadId === state.threadId) speak(run.lastText);
         state.run = null;
+        state.phrases = [];
         savePrefs();
         updateHeaderStatus();
         refreshThreads();
@@ -413,8 +664,13 @@
     function handleEvent(run, event) {
         const data = event.data || {};
         switch (event.type) {
-            case 'assistant_text': appendBubble('ai', data.text); showTyping(); break;
-            case 'tool_call': appendStep(data, false); if (!data.needs_approval) showTyping(); break;
+            case 'assistant_text': run.lastText = data.text; appendBubble('ai', data.text); showTyping(); break;
+            case 'tool_call': {
+                appendStep(data, false);
+                const server = data.server || String(data.name || '').split('__')[0];
+                if (!data.needs_approval) showTyping(SERVER_PHRASES[server] || `Usando ${server}…`);
+                break;
+            }
             case 'approval_required': run.waiting = true; updateHeaderStatus(); appendApproval(run.id, data); break;
             case 'approval_resolved': {
                 run.waiting = false;
@@ -436,7 +692,9 @@
         const input = $('#input');
         input.style.height = 'auto';
         input.style.height = Math.min(input.scrollHeight, 200) + 'px';
-        $('#send-btn').disabled = !input.value.trim() || !!state.run;
+        $('#composer').classList.toggle('has-content', !!input.value.trim());
+        $('#send-btn').disabled = !!state.run;
+        $('#mic-btn').disabled = !!state.run;
     }
 
     // ---------- Views ----------
@@ -589,7 +847,17 @@
         $('#input').addEventListener('keydown', (ev) => {
             if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); send(); }
         });
-        $('#send-btn').addEventListener('click', send);
+        $('#send-btn').addEventListener('click', () => send());
+        $('#mic-btn').addEventListener('click', startRecording);
+        $('#rec-cancel').addEventListener('click', () => stopRecording(false));
+        $('#rec-send').addEventListener('click', () => stopRecording(true));
+        $('#tts-btn').addEventListener('click', () => {
+            state.prefs.tts = !state.prefs.tts;
+            if (!state.prefs.tts && window.speechSynthesis) window.speechSynthesis.cancel();
+            savePrefs();
+            renderTtsButton();
+        });
+        document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && state.recorder) stopRecording(false); });
         $('#new-task-btn').addEventListener('click', newTask);
         $('#thread-search').addEventListener('input', renderThreads);
         $('#cancel-run-btn').addEventListener('click', () => { if (state.run) api('cancel', state.run.id); });
@@ -626,6 +894,8 @@
     async function bootstrap() {
         applyTheme();
         wire();
+        renderTtsButton();
+        onInput();
         renderEmptyTitle();
         await refreshStatus();
         await refreshThreads();

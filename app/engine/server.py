@@ -20,8 +20,9 @@ from engine.mcp_host import MCPHost
 from engine.memory import MemoryStore
 from engine.notifier import EmailNotifier
 from engine.runs import RunStore, ThreadStore, is_safe_id, new_id
-from engine.schemas import ApprovalDecision, RunRequest
+from engine.schemas import ApprovalDecision, RunRequest, TranscribeRequest
 from engine.settings import get_settings, load_mcp_registry
+from engine.voice import TranscriptionError, transcribe
 from engine.watchers import WatcherManager
 
 logger = get_logger("server")
@@ -205,6 +206,15 @@ async def cancel(run_id: str) -> dict:
     """Cancel a run (pending approvals are denied)."""
     _run_or_404(run_id).cancel()
     return {"ok": True}
+
+
+@app.post("/api/transcribe", dependencies=[Depends(require_token)])
+async def transcribe_voice(request: TranscribeRequest) -> dict:
+    """Transcribe a composer voice note (Gemini); errors come back as user-safe text."""
+    try:
+        return {"text": await transcribe(request.audio_base64, request.mime_type)}
+    except TranscriptionError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.get("/api/activity", dependencies=[Depends(require_token)])

@@ -126,7 +126,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .approval.resolved { opacity: .65; }
 .approval.resolved .approval-actions { display: none; }
 
-.typing-row .bubble { padding: 12px 14px; }
+.typing-row .bubble { padding: 10px 14px; }
 .dots { display: inline-flex; gap: 4px; }
 .dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); animation: blink 1.2s infinite; }
 .dots i:nth-child(2) { animation-delay: .2s; }
@@ -163,6 +163,35 @@ button.ctx-chip:hover { background: var(--hover); color: var(--text); }
 .send-btn:disabled { opacity: .35; cursor: default; }
 .send-btn:not(:disabled):active { transform: scale(.94); }
 .send-btn.stop { background: var(--danger); }
+.mic-btn { width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; color: var(--text); }
+.mic-btn:hover { background: var(--hover); }
+.composer:not(.has-content) #send-btn, .composer.has-content #mic-btn { display: none; }
+.composer.recording #input, .composer.recording .composer-bar { display: none; }
+.recording-bar { display: flex; align-items: center; gap: 10px; padding: 2px 0; }
+.rec-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--danger); animation: blink 1.2s infinite; }
+.rec-time { font-variant-numeric: tabular-nums; color: var(--text); min-width: 38px; }
+.rec-wave { flex: 1; display: flex; align-items: center; gap: 2px; height: 28px; overflow: hidden; }
+.rec-wave i { width: 3px; border-radius: 2px; background: var(--muted); min-height: 3px; transition: height .08s; }
+
+/* Thinking phrase inside the typing bubble (Ignite Chat dynamic steps) */
+.typing-row .bubble { display: inline-flex; align-items: center; gap: 10px; }
+.typing-phrase { color: var(--muted); font-size: 13px; font-style: italic; }
+
+/* WhatsApp voice note */
+.voice-note { display: flex; align-items: center; gap: 10px; min-width: 260px; padding: 2px 2px 0; }
+.voice-play { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; color: var(--text); flex-shrink: 0; }
+.voice-play svg { width: 22px; height: 22px; fill: currentColor; stroke: none; }
+.voice-wave { flex: 1; display: flex; align-items: center; gap: 2px; height: 28px; cursor: pointer; }
+.voice-wave i { width: 3px; border-radius: 2px; background: rgba(134, 150, 160, .55); }
+.voice-wave i.played { background: var(--tick-read); }
+.voice-side { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.voice-mic { width: 34px; height: 34px; border-radius: 50%; background: var(--accent); color: #fff; display: grid; place-items: center; }
+.voice-mic svg { width: 18px; height: 18px; }
+.voice-speed { font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 10px; background: var(--active); cursor: pointer; }
+.voice-duration { font-size: 11px; color: var(--muted); margin-top: 2px; }
+.voice-transcript { margin-top: 6px; font-size: 13px; color: var(--muted); font-style: italic; white-space: pre-wrap; }
+#tts-btn.on { color: var(--accent); }
+#tts-btn:not(.on) .tts-wave { opacity: .25; }
 
 /* ---------- Panels ---------- */
 .panel-header { padding: 22px 28px 12px; display: flex; flex-direction: column; gap: 4px; background: var(--sidebar-bg); border-bottom: 1px solid var(--border); }

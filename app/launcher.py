@@ -143,6 +143,10 @@ class DesktopBridge:
         """Cancel a run."""
         return self._call("POST", f"/api/runs/{run_id}/cancel")
 
+    def transcribe(self, audio_base64: str, mime_type: str) -> Any:
+        """Send a voice note to the engine and return {'text': ...} or {'error': ...}."""
+        return self._call("POST", "/api/transcribe", payload={"audio_base64": audio_base64, "mime_type": mime_type})
+
     def activity(self) -> Any:
         """Return the activity log."""
         return self._call("GET", "/api/activity", params={"limit": 100})
