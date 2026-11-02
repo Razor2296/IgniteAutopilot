@@ -147,6 +147,10 @@ class DesktopBridge:
         """Send a voice note to the engine and return {'text': ...} or {'error': ...}."""
         return self._call("POST", "/api/transcribe", payload={"audio_base64": audio_base64, "mime_type": mime_type})
 
+    def voice_note(self, voice_id: str) -> Any:
+        """Return a stored voice note {'audio_base64', 'mime_type'} for the chat history player."""
+        return self._call("GET", f"/api/voice/{voice_id}")
+
     def activity(self) -> Any:
         """Return the activity log."""
         return self._call("GET", "/api/activity", params={"limit": 100})

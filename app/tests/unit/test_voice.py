@@ -72,7 +72,20 @@ def test_endpoint_returns_transcript(client, monkeypatch):
     monkeypatch.setattr(server, "transcribe", fake_transcribe)
     response = client.post("/api/transcribe", headers={"X-Autopilot-Token": TOKEN},
                            json={"audio_base64": base64.b64encode(b"abc").decode(), "mime_type": "audio/webm"})
-    assert response.status_code == 200 and response.json() == {"text": "hola autopilot"}
+    payload = response.json()
+    assert response.status_code == 200 and payload["text"] == "hola autopilot"
+    assert payload["voice_id"].startswith("vn_")
+    replay = client.get(f"/api/voice/{payload['voice_id']}", headers={"X-Autopilot-Token": TOKEN})
+    assert replay.status_code == 200
+    assert base64.b64decode(replay.json()["audio_base64"]) == b"abc" and replay.json()["mime_type"] == "audio/webm"
+
+
+def test_voice_ids_are_validated(client):
+    """Unknown or path-like voice ids never touch the file system."""
+    headers = {"X-Autopilot-Token": TOKEN}
+    assert client.get("/api/voice/vn_00000000000000000000", headers=headers).status_code == 404
+    assert client.get("/api/voice/..%2F..%2Fengine_token", headers=headers).status_code == 404
+    assert voice.load_voice_note("../../engine_token") is None
 
 
 def test_endpoint_maps_errors_to_422(client):

@@ -60,7 +60,7 @@
     window.escapeHtml = escapeHtml;
 
     const state = {
-        prefs: Object.assign({ theme: 'dark', accent: ACCENTS[0], projects: [], unread: {}, lastActivitySeen: 0, tts: true },
+        prefs: Object.assign({ theme: 'dark', accent: ACCENTS[0], projects: [], unread: {}, lastActivitySeen: 0, tts: true, showSteps: false },
             window.safeJsonParse(localStorage.getItem(PREFS_KEY), {})),
         threads: [],
         threadId: '',
@@ -160,6 +160,7 @@
     // ---------- Theme & personalization ----------
     function applyTheme() {
         document.body.classList.toggle('light', state.prefs.theme === 'light');
+        document.body.classList.toggle('show-steps', !!state.prefs.showSteps);
         document.documentElement.style.setProperty('--accent', state.prefs.accent);
         document.documentElement.style.setProperty('--accent-soft', state.prefs.accent + '29');
     }
@@ -356,7 +357,7 @@
         $('#messages').appendChild(node);
         if (data.call_id) state.stepNodes[data.call_id] = node;
         if (done) finishStep(node, data.status, data.output);
-        state.lastRole = 'step';
+        if (state.prefs.showSteps) state.lastRole = 'step';
         scrollBottom();
         return node;
     }
@@ -412,7 +413,15 @@
     const PLAY_ICON = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
     const PAUSE_ICON = '<svg viewBox="0 0 24 24"><path d="M6 19h4V5H6zm8-14v14h4V5z"/></svg>';
 
-    function buildVoiceNote(audioUrl, durationSeconds) {
+    function voiceLoader(voiceId) {
+        if (!voiceId) return null;
+        return async () => {
+            const note = await api('voice_note', voiceId);
+            return note && note.audio_base64 ? `data:${note.mime_type};base64,${note.audio_base64}` : '';
+        };
+    }
+
+    function buildVoiceNote(audioUrl, durationSeconds, loader) {
         const wrap = el('div', 'voice-note');
         wrap.innerHTML = `
             <button class="voice-play" title="Reproducir">${PLAY_ICON}</button>
@@ -422,12 +431,13 @@
         const playBtn = wrap.querySelector('.voice-play');
         const speedBtn = wrap.querySelector('.voice-speed');
         const duration = el('div', 'voice-duration', escapeHtml(fmtDuration(durationSeconds)));
-        if (!audioUrl) {
+        if (!audioUrl && !loader) {
             playBtn.disabled = true;
             playBtn.style.opacity = '.4';
             return { node: wrap, duration };
         }
-        const audio = new Audio(audioUrl);
+        const audio = new Audio(audioUrl || undefined);
+        let loaded = !!audioUrl;
         const paint = () => {
             const total = isFinite(audio.duration) && audio.duration > 0 ? audio.duration : durationSeconds || 1;
             const ratio = audio.currentTime / total;
@@ -436,7 +446,13 @@
         };
         audio.addEventListener('timeupdate', paint);
         audio.addEventListener('ended', () => { playBtn.innerHTML = PLAY_ICON; audio.currentTime = 0; paint(); });
-        playBtn.addEventListener('click', () => {
+        playBtn.addEventListener('click', async () => {
+            if (!loaded) {
+                const src = await loader();
+                if (!src) { toast('Esta nota de voz ya no está guardada.'); return; }
+                audio.src = src;
+                loaded = true;
+            }
             if (audio.paused) {
                 document.querySelectorAll('audio').forEach((other) => other !== audio && other.pause());
                 window.speechSynthesis && window.speechSynthesis.cancel();
@@ -460,16 +476,13 @@
         return { node: wrap, duration };
     }
 
-    function appendVoiceBubble(audioUrl, durationSeconds, transcript, opts = {}) {
+    function appendVoiceBubble(audioUrl, durationSeconds, loader, opts = {}) {
         hideEmpty();
         removeTyping();
         const row = el('div', 'msg-row user' + (state.lastRole !== 'user' ? ' first' : ''));
         const bubble = el('div', 'bubble');
-        const { node, duration } = buildVoiceNote(audioUrl, durationSeconds);
+        const { node, duration } = buildVoiceNote(audioUrl, durationSeconds, loader);
         bubble.appendChild(node);
-        const caption = el('div', 'voice-transcript');
-        caption.textContent = transcript == null ? 'Transcribiendo…' : transcript;
-        bubble.appendChild(caption);
         const meta = el('span', 'bubble-meta', escapeHtml(opts.time ?? nowTime()));
         const ticks = el('span', 'ticks' + (opts.ticks === 'read' ? ' read' : ''), opts.ticks === 'sent' ? ICONS.tick : ICONS.ticks);
         meta.appendChild(ticks);
@@ -482,7 +495,6 @@
         bubble.appendChild(footer);
         row.appendChild(bubble);
         row.ticksNode = ticks;
-        row.captionNode = caption;
         $('#messages').appendChild(row);
         state.lastRole = 'user';
         scrollBottom();
@@ -622,12 +634,12 @@
         const result = await api('transcribe', await blobToBase64(blob), rec.mime);
         const text = (result && result.text || '').trim();
         if (result.error || !text) {
-            row.captionNode.textContent = result.error || 'No se entendió el audio.';
+            row.remove();
+            toast(result.error || 'No se entendió el audio. Inténtalo de nuevo.');
             if (state.voiceLoop || state.callActive) setTimeout(() => startRecording({ fromLoop: true }), 400);
             return;
         }
-        row.captionNode.textContent = text;
-        send(text, { voice: true, userRow: row });
+        send(text, { voice: true, userRow: row, voiceId: result.voice_id || '', seconds });
     }
 
     function resumeVoiceLoop() {
@@ -741,7 +753,7 @@
     function renderTranscript(transcript) {
         clearMessages();
         for (const item of transcript || []) {
-            if (item.role === 'user' && item.voice) appendVoiceBubble(null, 0, item.text, { time: timeLabel(item.at), ticks: 'read' });
+            if (item.role === 'user' && item.voice) appendVoiceBubble(null, item.voice_seconds || 0, voiceLoader(item.voice_id), { time: timeLabel(item.at), ticks: 'read' });
             else if (item.role === 'user') appendBubble('user', item.text, { time: timeLabel(item.at), ticks: 'read' });
             else if (item.role === 'assistant') appendBubble('ai', item.text, { time: '' });
             else if (item.role === 'tool') appendStep({ name: item.name, risk: item.risk, input: item.input, status: item.status, output: item.output }, true);
@@ -802,6 +814,8 @@
         const result = await api('start_run', {
             thread_id: state.threadId, text, project: state.project, approve_for_me: $('#approve-for-me').checked, voice,
             model: (selectedModel() || {}).id || '',
+            voice_id: (voiceOpts && voiceOpts.voiceId) || '',
+            voice_seconds: Math.round(((voiceOpts && voiceOpts.seconds) || 0) * 10) / 10,
         });
         if (result.error) { appendError(result.error); return; }
         setTicks(userRow, 'delivered');
@@ -998,6 +1012,15 @@
             swatches.appendChild(sw);
         }
         box.appendChild(accentRow);
+        const stepsRow = el('div', 'form-row', '<span class="card-sub">Pasos de herramientas</span>');
+        const stepsToggle = el('label', 'approve-toggle', `<input type="checkbox" ${state.prefs.showSteps ? 'checked' : ''}><span class="toggle-track"><span class="toggle-thumb"></span></span><span>Mostrar en el chat</span>`);
+        stepsToggle.querySelector('input').addEventListener('change', (ev) => {
+            state.prefs.showSteps = ev.target.checked;
+            savePrefs();
+            applyTheme();
+        });
+        stepsRow.appendChild(stepsToggle);
+        box.appendChild(stepsRow);
         box.appendChild(el('div', 'card-sub', 'Nombre, correo e idioma se cambian en <code>%LOCALAPPDATA%\\IgniteAutopilot\\.env</code> (AUTOPILOT_USER_NAME, AUTOPILOT_USER_EMAIL, AUTOPILOT_LANGUAGE).'));
     }
 

@@ -23,7 +23,7 @@ from engine.notifier import EmailNotifier
 from engine.runs import RunStore, ThreadStore, is_safe_id, new_id
 from engine.schemas import ApprovalDecision, RunRequest, TranscribeRequest
 from engine.settings import get_settings, load_mcp_registry
-from engine.voice import TranscriptionError, transcribe
+from engine.voice import TranscriptionError, decode_audio, load_voice_note, save_voice_note, transcribe
 from engine.watchers import WatcherManager
 
 logger = get_logger("server")
@@ -214,11 +214,22 @@ async def cancel(run_id: str) -> dict:
 
 @app.post("/api/transcribe", dependencies=[Depends(require_token)])
 async def transcribe_voice(request: TranscribeRequest) -> dict:
-    """Transcribe a composer voice note (Gemini); errors come back as user-safe text."""
+    """Transcribe a composer voice note (Gemini) and keep the audio for the history."""
     try:
-        return {"text": await transcribe(request.audio_base64, request.mime_type)}
+        text = await transcribe(request.audio_base64, request.mime_type)
     except TranscriptionError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    voice_id = save_voice_note(decode_audio(request.audio_base64, request.mime_type), request.mime_type) if text else ""
+    return {"text": text, "voice_id": voice_id}
+
+
+@app.get("/api/voice/{voice_id}", dependencies=[Depends(require_token)])
+async def voice_note(voice_id: str) -> dict:
+    """Return a stored voice note so a reopened chat can play it."""
+    note = load_voice_note(voice_id)
+    if note is None:
+        raise HTTPException(status_code=404, detail="voice note not found")
+    return {"audio_base64": note[0], "mime_type": note[1]}
 
 
 @app.get("/api/activity", dependencies=[Depends(require_token)])

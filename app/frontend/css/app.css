@@ -101,6 +101,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 
 /* Tool steps (Codex-like steps, WhatsApp system-card skin) */
 .step { align-self: center; width: min(720px, 92%); background: var(--tool-card); border: 1px solid var(--border); border-radius: 10px; margin: 3px 0; font-size: 13px; }
+body:not(.show-steps) .step { display: none; }
 .step-head { display: flex; align-items: center; gap: 8px; padding: 7px 10px; cursor: pointer; }
 .step-icon { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); flex-shrink: 0; }
 .step-icon svg { width: 14px; height: 14px; }
@@ -189,7 +190,6 @@ button.ctx-chip:hover { background: var(--hover); color: var(--text); }
 .voice-mic svg { width: 18px; height: 18px; }
 .voice-speed { font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 10px; background: var(--active); cursor: pointer; }
 .voice-duration { font-size: 11px; color: var(--muted); margin-top: 2px; }
-.voice-transcript { margin-top: 6px; font-size: 13px; color: var(--muted); font-style: italic; white-space: pre-wrap; }
 /* Model picker (Codex-style, WhatsApp menu skin) */
 .model-picker { position: relative; }
 button.model-label { padding: 5px 10px; border-radius: 999px; }

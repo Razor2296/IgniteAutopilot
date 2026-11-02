@@ -2,10 +2,13 @@
 
 import base64
 import binascii
+import re
+import uuid
+from pathlib import Path
 
 import httpx
 
-from engine.logging_setup import get_logger
+from engine.logging_setup import data_dir, get_logger
 from engine.settings import get_secret, get_settings
 
 logger = get_logger("voice")
@@ -30,8 +33,49 @@ TRANSCRIBE_PROMPT = (
 """Instruction sent with the audio."""
 
 
+VOICE_ID = re.compile(r"^vn_[0-9a-f]{20}$")
+"""Shape of a stored voice-note id (it becomes a file name)."""
+
+MIME_EXTENSIONS = {"audio/webm": ".webm", "audio/ogg": ".ogg", "audio/wav": ".wav", "audio/mpeg": ".mp3", "audio/mp4": ".m4a", "audio/aac": ".aac", "audio/flac": ".flac"}
+"""File extension used for each accepted audio type."""
+
+
 class TranscriptionError(RuntimeError):
     """User-safe transcription failure."""
+
+
+def voice_dir() -> Path:
+    """Return the folder that keeps voice notes so the chat history can replay them."""
+    folder = data_dir() / "voice"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def save_voice_note(audio: bytes, mime_type: str) -> str:
+    """Store a voice note and return its id."""
+    base_mime = mime_type.split(";")[0].strip().lower()
+    voice_id = f"vn_{uuid.uuid4().hex[:20]}"
+    try:
+        (voice_dir() / f"{voice_id}{MIME_EXTENSIONS.get(base_mime, '.webm')}").write_bytes(audio)
+    except OSError as exc:
+        logger.error("Voice note not saved: %s", exc)
+        return ""
+    return voice_id
+
+
+def load_voice_note(voice_id: str) -> tuple[str, str] | None:
+    """Return (base64 audio, mime type) of a stored voice note, or None."""
+    if not VOICE_ID.match(voice_id or ""):
+        return None
+    for mime, extension in MIME_EXTENSIONS.items():
+        path = voice_dir() / f"{voice_id}{extension}"
+        if path.is_file():
+            try:
+                return base64.b64encode(path.read_bytes()).decode("ascii"), mime
+            except OSError as exc:
+                logger.error("Voice note %s unreadable: %s", voice_id, exc)
+                return None
+    return None
 
 
 def decode_audio(audio_base64: str, mime_type: str) -> bytes:
