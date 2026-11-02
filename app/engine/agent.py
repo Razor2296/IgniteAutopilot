@@ -133,6 +133,7 @@ class AgentRunner:
         final_text = ""
         try:
             provider, model = parse_model(request.model or settings.model)
+            thread["model"] = f"{provider}:{model}"
             brain = self.brain_factory(provider)
             system = await self._system_prompt(request)
             tools = self.host.claude_tools()

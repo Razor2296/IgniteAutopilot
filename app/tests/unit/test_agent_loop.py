@@ -172,6 +172,8 @@ async def test_model_choice_and_voice_rules_reach_the_brain(tmp_path):
     await runner.execute(run, RunRequest(text="hola", model="gemini:gemini-3.8-flash", voice=True))
     assert claude.providers == ["gemini"]
     assert claude.requests[0]["model"] == "gemini-3.8-flash"
+    assert runner.threads.load("thr_agent06")["model"] == "gemini:gemini-3.8-flash"
+    assert runner.threads.list()[0]["model"] == "gemini:gemini-3.8-flash"
     assert "Voice Input Detection" in claude.requests[0]["system"]
 
 

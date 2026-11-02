@@ -159,7 +159,7 @@ async def get_thread(thread_id: str) -> dict:
     if not is_safe_id(thread_id):
         raise HTTPException(status_code=400, detail="invalid thread id")
     thread = engine.threads.load(thread_id)
-    return {key: thread.get(key) for key in ("id", "title", "project", "transcript", "updated_at")}
+    return {key: thread.get(key) for key in ("id", "title", "project", "model", "transcript", "updated_at")}
 
 
 @app.delete("/api/threads/{thread_id}", dependencies=[Depends(require_token)])

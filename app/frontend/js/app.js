@@ -84,6 +84,61 @@
         callTimer: null,
     };
 
+    // ---------- Provider icons + user avatar (same assets as Ignite Chat) ----------
+    const PROVIDER_ICONS = { anthropic: 'assets/anthropic-color.svg', openai: 'assets/openai-color.svg', gemini: 'assets/gemini-color.svg' };
+    const AVATAR_KEY = 'autopilot.avatar';
+    const AVATAR_SIZE = 256;
+
+    function providerOf(modelId) {
+        const provider = String(modelId || '').split(':')[0];
+        return PROVIDER_ICONS[provider] ? provider : '';
+    }
+
+    function providerIconHtml(modelId, cls = 'prov-icon') {
+        const provider = providerOf(modelId);
+        return provider ? `<img class="${cls}" src="${PROVIDER_ICONS[provider]}" alt="${provider}">` : ICONS.bolt;
+    }
+
+    function setHeaderAvatar(modelId) {
+        $('#chat-avatar').innerHTML = providerIconHtml(modelId || (selectedModel() || {}).id, 'avatar-img');
+        $('#chat-avatar').classList.toggle('has-logo', !!providerOf(modelId || (selectedModel() || {}).id));
+    }
+
+    function renderUserAvatar() {
+        const photo = localStorage.getItem(AVATAR_KEY) || '';
+        const rail = $('#rail-avatar');
+        const name = state.status && state.status.profile && state.status.profile.name;
+        if (photo.startsWith('data:image/')) {
+            rail.innerHTML = '';
+            const img = el('img');
+            img.src = photo;
+            img.alt = 'Tu foto';
+            rail.appendChild(img);
+        } else {
+            rail.textContent = name ? name.charAt(0).toUpperCase() : 'J';
+        }
+    }
+
+    function resizePhoto(file) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onerror = () => reject(reader.error);
+            reader.onload = () => {
+                const img = new Image();
+                img.onerror = () => reject(new Error('imagen inválida'));
+                img.onload = () => {
+                    const side = Math.min(img.width, img.height);
+                    const canvas = document.createElement('canvas');
+                    canvas.width = canvas.height = AVATAR_SIZE;
+                    canvas.getContext('2d').drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, AVATAR_SIZE, AVATAR_SIZE);
+                    resolve(canvas.toDataURL('image/jpeg', 0.85));
+                };
+                img.src = String(reader.result);
+            };
+            reader.readAsDataURL(file);
+        });
+    }
+
     // ---------- Model picker ----------
     function selectedModel() {
         const models = (state.status && state.status.models) || [];
@@ -93,7 +148,8 @@
 
     function renderModelPicker() {
         const current = selectedModel();
-        $('#model-label').textContent = current ? current.label : 'Claude';
+        $('#model-label').innerHTML = current ? `${providerIconHtml(current.id)}<span>${escapeHtml(current.label)}</span>` : 'Claude';
+        if (!state.threadId) setHeaderAvatar(current && current.id);
         const menu = $('#model-menu');
         menu.replaceChildren();
         const groups = { anthropic: 'Anthropic', openai: 'OpenAI (Azure)', gemini: 'Google Gemini' };
@@ -103,7 +159,7 @@
             menu.appendChild(el('div', 'model-group', escapeHtml(title)));
             for (const model of models) {
                 const item = el('button', 'model-item' + (current && current.id === model.id ? ' active' : ''));
-                item.textContent = model.label;
+                item.innerHTML = `<span class="model-name">${providerIconHtml(model.id)}<span>${escapeHtml(model.label)}</span></span>`;
                 item.addEventListener('click', () => {
                     state.prefs.model = model.id;
                     savePrefs();
@@ -198,7 +254,8 @@
             if (query && !(`${thread.title} ${thread.preview}`.toLowerCase().includes(query))) continue;
             const unread = state.prefs.unread[thread.id] || 0;
             const row = el('li', 'thread-row' + (thread.id === state.threadId ? ' active' : ''));
-            const initial = thread.project ? escapeHtml(baseName(thread.project).charAt(0).toUpperCase()) : ICONS.bolt;
+            const initial = thread.model ? providerIconHtml(thread.model, 'avatar-img')
+                : (thread.project ? escapeHtml(baseName(thread.project).charAt(0).toUpperCase()) : ICONS.bolt);
             const typing = thread.id === runningThread;
             row.innerHTML = `
                 <div class="thread-avatar">${initial}</div>
@@ -771,6 +828,7 @@
         if (data.error) { toast(data.error); return; }
         $('#chat-header').hidden = false;
         $('#chat-title-text').textContent = data.title || 'Tarea';
+        setHeaderAvatar(data.model);
         setProject(data.project || '');
         renderTranscript(data.transcript);
         updateHeaderStatus();
@@ -823,6 +881,7 @@
         state.run = { id: result.run_id, threadId: result.thread_id, after: 0, waiting: false, userRow, voice };
         state.phrases = thinkingPhrases(text);
         state.phraseIndex = 0;
+        setHeaderAvatar((selectedModel() || {}).id);
         $('#chat-header').hidden = false;
         if ($('#chat-title-text').textContent === 'Nueva tarea' || !state.threads.some((t) => t.id === result.thread_id)) {
             $('#chat-title-text').textContent = text.slice(0, 60);
@@ -1003,6 +1062,38 @@
             ['Modelo', escapeHtml((state.status && state.status.model) || '')],
         ];
         for (const [label, value] of rows) box.appendChild(el('div', 'form-row', `<span class="card-sub">${label}</span><span>${value || '—'}</span>`));
+        const photoRow = el('div', 'form-row', '<span class="card-sub">Tu foto</span><div class="photo-edit"><div class="photo-preview" id="photo-preview"></div><button class="btn ghost" id="photo-change">Cambiar foto</button><button class="btn ghost" id="photo-remove">Quitar</button><input type="file" id="photo-input" accept="image/*" hidden></div>');
+        box.appendChild(photoRow);
+        const preview = photoRow.querySelector('#photo-preview');
+        const photo = localStorage.getItem(AVATAR_KEY) || '';
+        if (photo.startsWith('data:image/')) {
+            const img = el('img');
+            img.src = photo;
+            img.alt = 'Tu foto';
+            preview.appendChild(img);
+        } else {
+            preview.textContent = (profile.name || 'J').charAt(0).toUpperCase();
+        }
+        photoRow.querySelector('#photo-remove').hidden = !photo;
+        photoRow.querySelector('#photo-change').addEventListener('click', () => photoRow.querySelector('#photo-input').click());
+        photoRow.querySelector('#photo-input').addEventListener('change', async (ev) => {
+            const file = ev.target.files && ev.target.files[0];
+            if (!file) return;
+            try {
+                localStorage.setItem(AVATAR_KEY, await resizePhoto(file));
+            } catch (err) {
+                console.warn('[avatar] photo rejected', err);
+                toast('No pude usar esa imagen.');
+                return;
+            }
+            renderUserAvatar();
+            renderSettings();
+        });
+        photoRow.querySelector('#photo-remove').addEventListener('click', () => {
+            localStorage.removeItem(AVATAR_KEY);
+            renderUserAvatar();
+            renderSettings();
+        });
         const accentRow = el('div', 'form-row', '<span class="card-sub">Color de acento</span><div class="swatches"></div>');
         const swatches = accentRow.querySelector('.swatches');
         for (const color of ACCENTS) {
@@ -1040,8 +1131,7 @@
         const tools = (status.servers || []).reduce((sum, s) => sum + (s.connected ? s.tools.length : 0), 0);
         $('#tools-chip').textContent = `${tools} herramientas`;
         renderModelPicker();
-        const name = status.profile && status.profile.name;
-        if (name) $('#rail-avatar').textContent = name.charAt(0).toUpperCase();
+        renderUserAvatar();
         renderProjects();
         renderEmptyTitle();
         const activity = await api('activity');

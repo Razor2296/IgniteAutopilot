@@ -182,6 +182,7 @@ class ThreadStore:
                 "id": data.get("id", path.stem),
                 "title": data.get("title", ""),
                 "project": data.get("project", ""),
+                "model": data.get("model", ""),
                 "updated_at": data.get("updated_at", ""),
                 "preview": str(last.get("text", ""))[:120],
             })

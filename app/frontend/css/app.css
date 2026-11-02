@@ -190,6 +190,19 @@ button.ctx-chip:hover { background: var(--hover); color: var(--text); }
 .voice-mic svg { width: 18px; height: 18px; }
 .voice-speed { font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 10px; background: var(--active); cursor: pointer; }
 .voice-duration { font-size: 11px; color: var(--muted); margin-top: 2px; }
+/* Provider logos + user photo (Ignite Chat assets) */
+.prov-icon { width: 16px; height: 16px; border-radius: 50%; flex-shrink: 0; }
+button.model-label { display: inline-flex; align-items: center; gap: 6px; }
+.model-name { display: inline-flex; align-items: center; gap: 10px; }
+.model-name .prov-icon { width: 20px; height: 20px; }
+.avatar-img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; display: block; }
+.chat-avatar.has-logo, .thread-avatar:has(.avatar-img) { background: #fff; padding: 4px; }
+.rail-avatar { overflow: hidden; }
+.rail-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.photo-edit { display: flex; align-items: center; gap: 10px; }
+.photo-preview { width: 56px; height: 56px; border-radius: 50%; background: var(--accent); color: #fff; display: grid; place-items: center; font-size: 22px; font-weight: 600; overflow: hidden; }
+.photo-preview img { width: 100%; height: 100%; object-fit: cover; }
+
 /* Model picker (Codex-style, WhatsApp menu skin) */
 .model-picker { position: relative; }
 button.model-label { padding: 5px 10px; border-radius: 999px; }
