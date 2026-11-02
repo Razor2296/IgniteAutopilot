@@ -3,49 +3,41 @@
 import asyncio
 import copy
 import logging
-from types import SimpleNamespace
 
 import pytest
 
 from engine.agent import AgentRunner, trim_history
+from engine.brains import BrainReply
 from engine.runs import Run, ThreadStore
 from engine.schemas import EventType, Risk, RunRequest, RunState, ToolInfo
 
 logger = logging.getLogger(__name__)
 
 
-class Block(SimpleNamespace):
-    """Minimal stand-in for an Anthropic content block."""
-
-    def model_dump(self, exclude_none: bool = True) -> dict:
-        """Return the block as the dict the agent stores in the thread."""
-        return {key: value for key, value in vars(self).items() if value is not None or not exclude_none}
-
-
-def text(value: str) -> Block:
+def text(value: str) -> dict:
     """Build a text block."""
-    return Block(type="text", text=value)
+    return {"type": "text", "text": value}
 
 
-def tool_use(call_id: str, name: str, arguments: dict) -> Block:
+def tool_use(call_id: str, name: str, arguments: dict) -> dict:
     """Build a tool_use block."""
-    return Block(type="tool_use", id=call_id, name=name, input=arguments)
+    return {"type": "tool_use", "id": call_id, "name": name, "input": arguments}
 
 
 class FakeClaude:
-    """Returns scripted responses and records every request."""
+    """Brain double: returns scripted replies and records every request."""
 
     def __init__(self, script: list) -> None:
         """Keep the scripted (content, stop_reason) pairs."""
         self.script = list(script)
         self.requests: list[dict] = []
-        self.messages = self
+        self.providers: list[str] = []
 
-    async def create(self, **kwargs):
-        """Record a snapshot of the request (the agent keeps mutating its lists) and pop the next response."""
-        self.requests.append(copy.deepcopy(kwargs))
+    async def step(self, model, system, tools, messages, max_tokens):
+        """Record a snapshot of the request (the agent keeps mutating its lists) and pop the next reply."""
+        self.requests.append(copy.deepcopy({"model": model, "system": system, "messages": messages}))
         content, stop = self.script.pop(0)
-        return SimpleNamespace(content=content, stop_reason=stop)
+        return BrainReply(copy.deepcopy(content), stop)
 
 
 class FakeHost:
@@ -82,7 +74,12 @@ def make_runner(tmp_path, script, risks):
     """Return (runner, fake claude, fake host)."""
     claude = FakeClaude(script)
     host = FakeHost(risks)
-    runner = AgentRunner(host, ThreadStore(tmp_path / "threads"), activity=None, memory=None, client_factory=lambda: claude)
+    def factory(provider: str) -> FakeClaude:
+        """Return the shared fake brain, remembering the provider asked for."""
+        claude.providers.append(provider)
+        return claude
+
+    runner = AgentRunner(host, ThreadStore(tmp_path / "threads"), activity=None, memory=None, brain_factory=factory)
     return runner, claude, host
 
 
@@ -165,6 +162,17 @@ async def test_crash_ends_with_error_and_done(tmp_path):
     await runner.execute(run, RunRequest(text="hola"))
     assert run.state is RunState.FAILED
     assert types_of(run)[-2:] == [EventType.ERROR, EventType.DONE]
+
+
+@pytest.mark.asyncio
+async def test_model_choice_and_voice_rules_reach_the_brain(tmp_path):
+    """The picked provider:model is used and voice turns add the spoken-reply rules."""
+    runner, claude, _host = make_runner(tmp_path, [([text("Hola.")], "end_turn")], {})
+    run = Run("thr_agent06")
+    await runner.execute(run, RunRequest(text="hola", model="gemini:gemini-3.8-flash", voice=True))
+    assert claude.providers == ["gemini"]
+    assert claude.requests[0]["model"] == "gemini-3.8-flash"
+    assert "Voice Input Detection" in claude.requests[0]["system"]
 
 
 def test_trim_history_starts_on_a_plain_user_turn():

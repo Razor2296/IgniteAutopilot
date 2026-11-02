@@ -15,6 +15,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query
 
 from engine.activity import ActivityLog
 from engine.agent import AgentRunner
+from engine.brains import model_catalog
 from engine.logging_setup import configure_logging, data_dir, get_logger
 from engine.mcp_host import MCPHost
 from engine.memory import MemoryStore
@@ -134,6 +135,7 @@ async def status() -> dict:
     return {
         "version": ENGINE_VERSION,
         "model": settings.model,
+        "models": model_catalog(),
         "profile": settings.profile.model_dump(),
         "servers": [server.model_dump() for server in engine.host.statuses()],
         "watchers": engine.watchers.status,
@@ -176,6 +178,8 @@ async def start_run(request: RunRequest) -> dict:
         raise HTTPException(status_code=400, detail="invalid thread id")
     if any(run.thread_id == thread_id for run in engine.runs.active()):
         raise HTTPException(status_code=409, detail="this thread already has a running task")
+    if request.model and request.model not in {item["id"] for item in model_catalog()}:
+        raise HTTPException(status_code=422, detail=f"Modelo no disponible: {request.model}")
     run = engine.runs.create(thread_id)
     task = asyncio.create_task(engine.runner.execute(run, request))
     engine.tasks.add(task)

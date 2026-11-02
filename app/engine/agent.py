@@ -1,25 +1,24 @@
-"""Claude agent loop: plan, call MCP tools under the approval policy, answer, log activity."""
+"""Agent loop: plan, call MCP tools under the approval policy, answer, log activity (any provider)."""
 
 import json
 import platform
 from datetime import datetime
 from typing import Any, Callable
 
-import anthropic
-
 from engine.activity import ActivityLog
+from engine.brains import BrainError, brain_for, parse_model
 from engine.logging_setup import get_logger
 from engine.mcp_host import MCPHost
 from engine.memory import MemoryStore
 from engine.policy import needs_approval
 from engine.runs import Run, ThreadStore
 from engine.schemas import ActivityRecord, EventType, RunRequest, RunState
-from engine.settings import get_secret, get_settings
+from engine.settings import get_settings
 
 logger = get_logger("agent")
 
 HISTORY_MAX_MESSAGES = 60
-"""Messages kept when a thread is replayed to Claude."""
+"""Messages kept when a thread is replayed to the model."""
 
 RECALL_LIMIT = 4
 """Memories injected into the system prompt per run."""
@@ -50,6 +49,12 @@ Context:
 {recall}"""
 """Personalized system prompt; memories are injected here, never into the user's message."""
 
+VOICE_TURN_RULES = """
+Voice Input Detection: the user spoke this request through a voice note and the reply will be read aloud.
+Answer in short, natural spoken sentences (2-4 sentences unless the task needs more), no tables, no code blocks,
+no long lists, no URLs read character by character. Still use tools normally to do the task."""
+"""Extra rules for voice turns (same contract as Ignite Chat's VOICE_TURN_LABEL)."""
+
 
 def trim_history(messages: list[dict[str, Any]], limit: int = HISTORY_MAX_MESSAGES) -> list[dict[str, Any]]:
     """Keep the newest messages, starting at a plain user turn (never an orphan tool_result)."""
@@ -77,14 +82,14 @@ class AgentRunner:
         threads: ThreadStore,
         activity: ActivityLog | None = None,
         memory: MemoryStore | None = None,
-        client_factory: Callable[[], Any] | None = None,
+        brain_factory: Callable[[str], Any] | None = None,
     ) -> None:
-        """Wire the collaborators; `client_factory` lets tests inject a fake Claude."""
+        """Wire the collaborators; `brain_factory(provider)` lets tests inject a fake model."""
         self.host = host
         self.threads = threads
         self.activity = activity
         self.memory = memory
-        self.client_factory = client_factory or (lambda: anthropic.AsyncAnthropic(api_key=get_secret("ANTHROPIC_API_KEY")))
+        self.brain_factory = brain_factory or brain_for
 
     async def _recall(self, text: str) -> str:
         """Return a system-prompt block with relevant memories ('' when unavailable)."""
@@ -103,7 +108,7 @@ class AgentRunner:
     async def _system_prompt(self, request: RunRequest) -> str:
         """Build the personalized system prompt for one run."""
         settings = get_settings()
-        return SYSTEM_PROMPT.format(
+        prompt = SYSTEM_PROMPT.format(
             language=settings.profile.language,
             user_name=settings.profile.name or "the user",
             now=datetime.now().astimezone().strftime("%A %Y-%m-%d %H:%M %Z"),
@@ -111,6 +116,7 @@ class AgentRunner:
             project=request.project or "none (whole computer)",
             recall=await self._recall(request.text),
         )
+        return prompt + VOICE_TURN_RULES if request.voice else prompt
 
     async def execute(self, run: Run, request: RunRequest) -> None:
         """Run the full tool-use loop for one request; never raises."""
@@ -123,22 +129,18 @@ class AgentRunner:
         tools_used: list[str] = []
         final_text = ""
         try:
-            client = self.client_factory()
+            provider, model = parse_model(request.model or settings.model)
+            brain = self.brain_factory(provider)
             system = await self._system_prompt(request)
             tools = self.host.claude_tools()
-            run.emit(EventType.STATUS, text="thinking")
+            run.emit(EventType.STATUS, text="thinking", model=f"{provider}:{model}")
+            logger.info("Run %s uses %s:%s", run.run_id, provider, model)
             for step in range(settings.max_steps):
                 if run.cancelled:
                     run.state = RunState.CANCELLED
                     break
-                response = await client.messages.create(
-                    model=settings.model,
-                    max_tokens=settings.max_tokens,
-                    system=system,
-                    tools=tools,
-                    messages=trim_history(thread["messages"]),
-                )
-                content = [block.model_dump(exclude_none=True) for block in response.content]
+                response = await brain.step(model, system, tools, trim_history(thread["messages"]), settings.max_tokens)
+                content = response.content
                 thread["messages"].append({"role": "assistant", "content": content})
                 for block in content:
                     if block.get("type") == "text" and block.get("text", "").strip():
@@ -155,10 +157,10 @@ class AgentRunner:
                 run.emit(EventType.ASSISTANT_TEXT, text=f"Me detuve tras {settings.max_steps} pasos. Dime si continúo.")
             if run.state != RunState.CANCELLED:
                 run.state = RunState.DONE
-        except anthropic.APIError as exc:
-            logger.error("Claude call failed in run %s: %s", run.run_id, exc)
+        except BrainError as exc:
+            logger.error("Model call failed in run %s: %s", run.run_id, exc)
             run.state = RunState.FAILED
-            run.emit(EventType.ERROR, text=f"Claude no respondió: {getattr(exc, 'message', str(exc))[:300]}")
+            run.emit(EventType.ERROR, text=str(exc))
         except Exception as exc:  # the run must always end with an event, whatever broke
             logger.exception("Run %s crashed", run.run_id)
             run.state = RunState.FAILED

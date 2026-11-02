@@ -190,6 +190,41 @@ button.ctx-chip:hover { background: var(--hover); color: var(--text); }
 .voice-speed { font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 10px; background: var(--active); cursor: pointer; }
 .voice-duration { font-size: 11px; color: var(--muted); margin-top: 2px; }
 .voice-transcript { margin-top: 6px; font-size: 13px; color: var(--muted); font-style: italic; white-space: pre-wrap; }
+/* Model picker (Codex-style, WhatsApp menu skin) */
+.model-picker { position: relative; }
+button.model-label { padding: 5px 10px; border-radius: 999px; }
+button.model-label:hover { background: var(--hover); color: var(--text); }
+button.model-label::after { content: " ▾"; font-size: 10px; }
+.model-menu { position: absolute; right: 0; bottom: 38px; width: 260px; max-height: 360px; overflow-y: auto; background: var(--panel-bg); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 8px 28px rgba(0, 0, 0, .35); padding: 6px; z-index: 20; }
+.model-group { font-size: 11px; font-weight: 600; color: var(--muted); padding: 8px 10px 4px; text-transform: uppercase; letter-spacing: .04em; }
+.model-item { display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 8px 10px; border-radius: 10px; text-align: left; font-size: 13.5px; }
+.model-item:hover { background: var(--hover); }
+.model-item.active::after { content: "✓"; color: var(--accent); font-weight: 700; }
+
+/* Listening state (VAD) */
+.recording-bar .rec-hint { color: var(--muted); font-size: 12px; }
+.mic-btn.loop { color: var(--accent); }
+
+/* WhatsApp call overlay */
+.call-overlay { position: fixed; inset: 0; z-index: 40; display: flex; flex-direction: column; justify-content: space-between; align-items: center; padding: 48px 24px 56px; background: radial-gradient(circle at 50% 30%, #1f3a33 0%, #0b141a 70%); color: #e9edef; }
+.call-top { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.call-lock { font-size: 12px; color: #8696a0; margin-bottom: 28px; }
+.call-avatar { width: 128px; height: 128px; border-radius: 50%; background: var(--accent); display: grid; place-items: center; box-shadow: 0 0 0 0 rgba(0, 168, 132, .5); animation: ring 2s infinite; }
+.call-avatar svg { width: 58px; height: 58px; color: #fff; }
+@keyframes ring { 0% { box-shadow: 0 0 0 0 rgba(0, 168, 132, .45); } 70% { box-shadow: 0 0 0 28px rgba(0, 168, 132, 0); } 100% { box-shadow: 0 0 0 0 rgba(0, 168, 132, 0); } }
+.call-name { font-size: 26px; font-weight: 500; margin-top: 14px; }
+.call-status { font-size: 15px; color: #8696a0; }
+.call-timer { font-size: 13px; color: #8696a0; font-variant-numeric: tabular-nums; }
+.call-wave { display: flex; align-items: center; gap: 3px; height: 40px; margin-top: 18px; }
+.call-wave i { width: 4px; border-radius: 2px; background: var(--accent); min-height: 4px; transition: height .08s; }
+.call-controls { display: flex; gap: 28px; }
+.call-ctl { width: 62px; height: 62px; border-radius: 50%; background: rgba(255, 255, 255, .12); display: grid; place-items: center; color: #fff; }
+.call-ctl svg { width: 26px; height: 26px; }
+.call-ctl.muted { background: #fff; color: #0b141a; }
+.call-ctl.end { background: #f15c6d; }
+.call-ctl.end svg { fill: #fff; stroke: none; width: 30px; height: 30px; }
+#call-btn.on { color: var(--accent); }
+
 #tts-btn.on { color: var(--accent); }
 #tts-btn:not(.on) .tts-wave { opacity: .25; }
 

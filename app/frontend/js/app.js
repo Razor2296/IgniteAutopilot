@@ -75,7 +75,45 @@
         phraseIndex: 0,
         phraseTimer: null,
         recorder: null,
+        toolPhrase: '',
+        voiceLoop: false,
+        callActive: false,
+        muted: false,
+        speaking: false,
+        bargeIn: null,
+        callTimer: null,
     };
+
+    // ---------- Model picker ----------
+    function selectedModel() {
+        const models = (state.status && state.status.models) || [];
+        const wanted = state.prefs.model || (state.status && state.status.model) || '';
+        return models.find((m) => m.id === wanted) || models.find((m) => m.id === (state.status && state.status.model)) || models[0] || null;
+    }
+
+    function renderModelPicker() {
+        const current = selectedModel();
+        $('#model-label').textContent = current ? current.label : 'Claude';
+        const menu = $('#model-menu');
+        menu.replaceChildren();
+        const groups = { anthropic: 'Anthropic', openai: 'OpenAI (Azure)', gemini: 'Google Gemini' };
+        for (const [provider, title] of Object.entries(groups)) {
+            const models = ((state.status && state.status.models) || []).filter((m) => m.provider === provider);
+            if (!models.length) continue;
+            menu.appendChild(el('div', 'model-group', escapeHtml(title)));
+            for (const model of models) {
+                const item = el('button', 'model-item' + (current && current.id === model.id ? ' active' : ''));
+                item.textContent = model.label;
+                item.addEventListener('click', () => {
+                    state.prefs.model = model.id;
+                    savePrefs();
+                    menu.hidden = true;
+                    renderModelPicker();
+                });
+                menu.appendChild(item);
+            }
+        }
+    }
 
     function thinkingPhrases(text) {
         const pick = (list) => list[Math.floor(Math.random() * list.length)];
@@ -266,6 +304,7 @@
         if (node) node.textContent = text;
         const sub = $('#chat-sub');
         if (sub && state.run && state.run.threadId === state.threadId && !state.run.waiting) sub.textContent = text;
+        if (!state.speaking && !state.recorder) setCallStatus(text);
     }
 
     function showTyping(phrase) {
@@ -459,43 +498,100 @@
         });
     }
 
-    async function startRecording() {
+    // Ignite Chat mic behaviour: VAD auto-send on silence, continuous voice loop, barge-in, call mode.
+    const VOICE = {
+        rmsThreshold: 0.018,        // speech energy (time-domain RMS)
+        speechFrames: 4,            // 4 x 50 ms of sound = the user started talking
+        silenceMs: 1800,            // pause after speech that sends the note
+        silenceCallMs: 1200,        // shorter in call mode
+        noSpeechMs: 12000,          // loop listening with no speech gives up (not in calls)
+        bargeInRms: 0.06,           // louder threshold while Autopilot is speaking (echo-cancelled mic)
+        bargeInFrames: 6,
+    };
+    let micStream = null;
+
+    async function getMicStream() {
+        if (micStream && micStream.getAudioTracks().some((t) => t.readyState === 'live')) {
+            micStream.getAudioTracks().forEach((t) => { t.enabled = true; });
+            return micStream;
+        }
+        micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+        return micStream;
+    }
+
+    function releaseMic() {
+        if (micStream) micStream.getTracks().forEach((t) => t.stop());
+        micStream = null;
+    }
+
+    function rmsOf(analyser, buffer) {
+        analyser.getFloatTimeDomainData(buffer);
+        let sum = 0;
+        for (let i = 0; i < buffer.length; i++) sum += buffer[i] * buffer[i];
+        return Math.sqrt(sum / buffer.length);
+    }
+
+    function pushWaveBar(container, rms, maxHeight, keep) {
+        if (!container) return;
+        const bar = el('i');
+        bar.style.height = `${Math.max(3, Math.min(maxHeight, rms * 900))}px`;
+        container.appendChild(bar);
+        while (container.childElementCount > keep) container.firstChild.remove();
+    }
+
+    async function startRecording(opts = {}) {
         if (state.recorder || state.run) return;
+        stopBargeInMonitor();
+        window.speechSynthesis && window.speechSynthesis.cancel();
+        state.speaking = false;
         let stream;
         try {
-            stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+            stream = await getMicStream();
         } catch (err) {
             console.warn('[voice] microphone unavailable', err);
-            toast('No pude usar el micrófono. Revisa los permisos de Windows.');
+            state.voiceLoop = false;
+            toast('No pude usar el micrófono. Revisa los permisos de micrófono de Windows.');
+            if (state.callActive) endCall();
             return;
         }
-        window.speechSynthesis && window.speechSynthesis.cancel();
+        if (!opts.fromLoop) state.voiceLoop = true;
         const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
         const recorder = new MediaRecorder(stream, { mimeType: mime });
         const chunks = [];
         recorder.ondataavailable = (ev) => { if (ev.data && ev.data.size) chunks.push(ev.data); };
         const ctx = new AudioContext();
         const analyser = ctx.createAnalyser();
-        analyser.fftSize = 256;
+        analyser.fftSize = 1024;
         ctx.createMediaStreamSource(stream).connect(analyser);
-        const wave = $('#rec-wave');
-        wave.replaceChildren();
-        const levels = new Uint8Array(analyser.frequencyBinCount);
+        const buffer = new Float32Array(analyser.fftSize);
         const started = Date.now();
-        const tick = setInterval(() => {
-            analyser.getByteFrequencyData(levels);
-            const level = levels.reduce((sum, v) => sum + v, 0) / levels.length;
-            const bar = el('i');
-            bar.style.height = `${Math.max(3, Math.min(28, level / 3))}px`;
-            wave.appendChild(bar);
-            while (wave.childElementCount > 90) wave.firstChild.remove();
+        const rec = { recorder, ctx, chunks, started, mime, hasSpoken: false, speechRun: 0, lastSound: Date.now() };
+        $('#rec-wave').replaceChildren();
+        rec.tick = setInterval(() => {
+            const rms = state.muted ? 0 : rmsOf(analyser, buffer);
+            pushWaveBar($('#rec-wave'), rms, 28, 90);
+            pushWaveBar($('#call-wave'), rms, 40, 32);
             $('#rec-time').textContent = fmtDuration((Date.now() - started) / 1000);
-            if (Date.now() - started > MAX_RECORD_MS) stopRecording(true);
-        }, 100);
-        state.recorder = { recorder, stream, ctx, chunks, tick, started, mime };
+            if (rms > VOICE.rmsThreshold) {
+                rec.speechRun += 1;
+                if (rec.speechRun >= VOICE.speechFrames) rec.hasSpoken = true;
+                if (rec.hasSpoken) rec.lastSound = Date.now();
+            } else {
+                rec.speechRun = 0;
+            }
+            const silence = Date.now() - rec.lastSound;
+            if (rec.hasSpoken && silence > (state.callActive ? VOICE.silenceCallMs : VOICE.silenceMs)) stopRecording(true);
+            else if (!rec.hasSpoken && !state.callActive && opts.fromLoop && Date.now() - started > VOICE.noSpeechMs) { state.voiceLoop = false; stopRecording(false); }
+            else if (Date.now() - started > MAX_RECORD_MS) stopRecording(true);
+        }, 50);
+        state.recorder = rec;
         recorder.start(250);
-        $('#composer').classList.add('recording');
-        $('#recording-bar').hidden = false;
+        setCallStatus('Escuchando…');
+        if (!state.callActive) {
+            $('#composer').classList.add('recording');
+            $('#recording-bar').hidden = false;
+        }
+        $('#mic-btn').classList.toggle('loop', state.voiceLoop);
     }
 
     async function stopRecording(sendIt) {
@@ -508,20 +604,101 @@
         const stopped = new Promise((resolve) => { rec.recorder.onstop = resolve; });
         try { rec.recorder.stop(); } catch (err) { console.warn('[voice] stop failed', err); }
         await stopped;
-        rec.stream.getTracks().forEach((track) => track.stop());
         rec.ctx.close();
+        if (!sendIt) {
+            if (!state.callActive) { state.voiceLoop = false; releaseMic(); }
+            $('#mic-btn').classList.remove('loop');
+            return;
+        }
         const seconds = (Date.now() - rec.started) / 1000;
-        if (!sendIt || seconds < 0.6 || !rec.chunks.length) return;
         const blob = new Blob(rec.chunks, { type: rec.mime });
+        if (!rec.hasSpoken || seconds < 0.6 || blob.size < 1500) {
+            // Silent capture: keep listening in the loop / call, like Ignite Chat.
+            if (state.voiceLoop || state.callActive) setTimeout(() => startRecording({ fromLoop: true }), 250);
+            return;
+        }
+        setCallStatus('Pensando…');
         const row = appendVoiceBubble(URL.createObjectURL(blob), seconds, null, { ticks: 'sent' });
         const result = await api('transcribe', await blobToBase64(blob), rec.mime);
         const text = (result && result.text || '').trim();
         if (result.error || !text) {
             row.captionNode.textContent = result.error || 'No se entendió el audio.';
+            if (state.voiceLoop || state.callActive) setTimeout(() => startRecording({ fromLoop: true }), 400);
             return;
         }
         row.captionNode.textContent = text;
         send(text, { voice: true, userRow: row });
+    }
+
+    function resumeVoiceLoop() {
+        if (!(state.voiceLoop || state.callActive) || state.run || state.recorder) return;
+        startRecording({ fromLoop: true });
+    }
+
+    // While Autopilot speaks, keep "ears" open so the user can interrupt (barge-in).
+    async function startBargeInMonitor() {
+        if (state.bargeIn || !(state.voiceLoop || state.callActive)) return;
+        let stream;
+        try { stream = await getMicStream(); } catch (err) { return; }
+        const ctx = new AudioContext();
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 1024;
+        ctx.createMediaStreamSource(stream).connect(analyser);
+        const buffer = new Float32Array(analyser.fftSize);
+        let loud = 0;
+        const tick = setInterval(() => {
+            if (state.muted) return;
+            const rms = rmsOf(analyser, buffer);
+            pushWaveBar($('#call-wave'), rms, 40, 32);
+            loud = rms > VOICE.bargeInRms ? loud + 1 : 0;
+            if (loud >= VOICE.bargeInFrames) {
+                stopBargeInMonitor();
+                startRecording({ fromLoop: true });
+            }
+        }, 50);
+        state.bargeIn = { ctx, tick };
+    }
+
+    function stopBargeInMonitor() {
+        if (!state.bargeIn) return;
+        clearInterval(state.bargeIn.tick);
+        state.bargeIn.ctx.close();
+        state.bargeIn = null;
+    }
+
+    // ---------- Call mode (WhatsApp call overlay) ----------
+    function setCallStatus(text) {
+        const node = $('#call-status');
+        if (node && state.callActive) node.textContent = text;
+    }
+
+    function startCall() {
+        if (state.callActive) return;
+        state.callActive = true;
+        state.voiceLoop = true;
+        state.muted = false;
+        $('#call-overlay').hidden = false;
+        $('#call-btn').classList.add('on');
+        $('#call-mute').classList.remove('muted');
+        $('#call-wave').replaceChildren();
+        const started = Date.now();
+        state.callTimer = setInterval(() => { $('#call-timer').textContent = fmtDuration((Date.now() - started) / 1000); }, 500);
+        setCallStatus(state.run ? 'Pensando…' : 'Escuchando…');
+        if (!state.run) startRecording({ fromLoop: true });
+    }
+
+    function endCall() {
+        state.callActive = false;
+        state.voiceLoop = false;
+        clearInterval(state.callTimer);
+        stopBargeInMonitor();
+        window.speechSynthesis && window.speechSynthesis.cancel();
+        state.speaking = false;
+        if (state.recorder) stopRecording(false);
+        releaseMic();
+        $('#call-overlay').hidden = true;
+        $('#call-btn').classList.remove('on');
+        $('#mic-btn').classList.remove('loop');
     }
 
     // ---------- Read replies aloud (speechSynthesis, like Ignite Chat) ----------
@@ -536,17 +713,23 @@
             .trim();
     }
 
-    function speak(text) {
-        if (!window.speechSynthesis || !state.prefs.tts) return;
+    function speak(text, onDone) {
         const clean = plainForSpeech(text);
-        if (!clean) return;
+        const finish = () => { state.speaking = false; stopBargeInMonitor(); if (onDone) onDone(); };
+        if (!window.speechSynthesis || !(state.prefs.tts || state.callActive) || !clean) { finish(); return; }
         const lang = (state.status && state.status.profile && state.status.profile.language) || 'es';
         const utterance = new SpeechSynthesisUtterance(clean);
         const voices = window.speechSynthesis.getVoices();
         utterance.voice = voices.find((v) => v.lang && v.lang.toLowerCase().startsWith(lang) && /natural|online/i.test(v.name))
             || voices.find((v) => v.lang && v.lang.toLowerCase().startsWith(lang)) || null;
         utterance.lang = utterance.voice ? utterance.voice.lang : (lang === 'es' ? 'es-MX' : 'en-US');
+        utterance.onend = finish;
+        utterance.onerror = finish;
+        state.speaking = true;
+        setCallStatus('Hablando…');
+        window.speechSynthesis.cancel();
         window.speechSynthesis.speak(utterance);
+        setTimeout(startBargeInMonitor, 700);
     }
 
     function renderTtsButton() {
@@ -618,6 +801,7 @@
         const userRow = voice && voiceOpts && voiceOpts.userRow ? voiceOpts.userRow : appendBubble('user', text, { ticks: 'sent' });
         const result = await api('start_run', {
             thread_id: state.threadId, text, project: state.project, approve_for_me: $('#approve-for-me').checked, voice,
+            model: (selectedModel() || {}).id || '',
         });
         if (result.error) { appendError(result.error); return; }
         setTicks(userRow, 'delivered');
@@ -652,7 +836,10 @@
         }
         removeTyping();
         setTicks(run.userRow, 'read');
-        if (run.voice && run.lastText && run.threadId === state.threadId) speak(run.lastText);
+        if (run.voice && run.threadId === state.threadId) {
+            if (run.lastText) speak(run.lastText, resumeVoiceLoop);
+            else setTimeout(resumeVoiceLoop, 300);
+        }
         state.run = null;
         state.phrases = [];
         state.toolPhrase = '';
@@ -695,6 +882,7 @@
         input.style.height = 'auto';
         input.style.height = Math.min(input.scrollHeight, 200) + 'px';
         $('#composer').classList.toggle('has-content', !!input.value.trim());
+        if (input.value.trim() && !state.callActive) state.voiceLoop = false;
         $('#send-btn').disabled = !!state.run;
         $('#mic-btn').disabled = !!state.run;
     }
@@ -828,7 +1016,7 @@
         dot.title = `Motor ${status.version} en línea`;
         const tools = (status.servers || []).reduce((sum, s) => sum + (s.connected ? s.tools.length : 0), 0);
         $('#tools-chip').textContent = `${tools} herramientas`;
-        $('#model-label').textContent = String(status.model || 'Claude').replace(/^claude-/, 'Claude ').replace(/-(\d+)-(\d+)$/, ' $1.$2').replace(/-/g, ' ');
+        renderModelPicker();
         const name = status.profile && status.profile.name;
         if (name) $('#rail-avatar').textContent = name.charAt(0).toUpperCase();
         renderProjects();
@@ -850,16 +1038,30 @@
             if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); send(); }
         });
         $('#send-btn').addEventListener('click', () => send());
-        $('#mic-btn').addEventListener('click', startRecording);
+        $('#mic-btn').addEventListener('click', () => (state.recorder ? stopRecording(true) : startRecording()));
         $('#rec-cancel').addEventListener('click', () => stopRecording(false));
         $('#rec-send').addEventListener('click', () => stopRecording(true));
+        $('#call-btn').addEventListener('click', () => (state.callActive ? endCall() : startCall()));
+        $('#call-end').addEventListener('click', endCall);
+        $('#call-mute').addEventListener('click', () => {
+            state.muted = !state.muted;
+            $('#call-mute').classList.toggle('muted', state.muted);
+            setCallStatus(state.muted ? 'Micrófono silenciado' : 'Escuchando…');
+        });
+        $('#model-label').addEventListener('click', (ev) => { ev.stopPropagation(); $('#model-menu').hidden = !$('#model-menu').hidden; });
+        document.addEventListener('click', (ev) => { if (!ev.target.closest('.model-picker')) $('#model-menu').hidden = true; });
         $('#tts-btn').addEventListener('click', () => {
             state.prefs.tts = !state.prefs.tts;
             if (!state.prefs.tts && window.speechSynthesis) window.speechSynthesis.cancel();
             savePrefs();
             renderTtsButton();
         });
-        document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && state.recorder) stopRecording(false); });
+        document.addEventListener('keydown', (ev) => {
+            if (ev.key !== 'Escape') return;
+            if (state.callActive) endCall();
+            else if (state.recorder) stopRecording(false);
+            else if (state.speaking && window.speechSynthesis) { state.voiceLoop = false; window.speechSynthesis.cancel(); }
+        });
         $('#new-task-btn').addEventListener('click', newTask);
         $('#thread-search').addEventListener('input', renderThreads);
         $('#cancel-run-btn').addEventListener('click', () => { if (state.run) api('cancel', state.run.id); });

@@ -55,6 +55,7 @@ class RunRequest(BaseModel):
     project: str = Field(default="", description="Optional workspace folder the run focuses on.")
     approve_for_me: bool = Field(default=False, description="Auto-approve destructive and external actions.")
     voice: bool = Field(default=False, description="True when `text` is the transcript of a voice note.")
+    model: str = Field(default="", max_length=80, description="`provider:model` chosen in the picker; empty uses the default.")
 
 
 class TranscribeRequest(BaseModel):
