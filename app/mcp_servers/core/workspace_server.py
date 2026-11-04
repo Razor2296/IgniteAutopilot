@@ -15,7 +15,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from mcp_servers.shared.common import NO_WINDOW, backup_file, confine, setup_server_logging, workspace_roots
+from mcp_servers.shared.common import NO_WINDOW, backup_file, configured_roots, confine, setup_server_logging, workspace_roots
 
 logger = setup_server_logging("workspace")
 
@@ -201,7 +201,7 @@ def run_command(command: str, cwd: str, timeout_seconds: int = 120) -> str:
 def delete_path(path: str) -> str:
     """Delete a file (backed up first) or an empty folder."""
     target = confine(path)
-    if target in workspace_roots():
+    if target in configured_roots():
         return "Refusing to delete a workspace root."
     try:
         if target.is_dir():

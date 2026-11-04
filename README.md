@@ -4,6 +4,8 @@ Your personal autonomous agent for Windows, the **agent** of the Ignite family (
 
 Everything it can touch goes through **MCP**. The window looks like **Codex** and behaves like **WhatsApp** (voice notes, read-aloud replies, call mode), keeping the essence of Ignite Chat.
 
+Attach **files or folders** with the composer's "+" (Archivos / Carpeta), by **dragging** them onto the window or by **pasting** (Ctrl+V, including screenshots). Attaching gives Autopilot access to that path, even outside your workspace folders; screenshots and other pasted bytes are kept in `%LOCALAPPDATA%\IgniteAutopilot\uploads`.
+
 ## Install it
 
 Download `IgniteAutopilot_Setup.exe` from the **installer-latest** pre-release of this repository (rebuilt on every PR) and run it: per-user install (no admin) in `%LOCALAPPDATA%\Programs\Ignite Autopilot`, optional desktop icon and **engine autostart with Windows** (watchers and notifications run in the background, no window). Your data in `%LOCALAPPDATA%\IgniteAutopilot` survives reinstalls. Build it locally with `.\packaging\build_installer.ps1` (needs Inno Setup 6).
@@ -119,7 +121,7 @@ Merging to `main` builds the Linux image (`Dockerfile`) and deploys the **headle
 
 ## Data on this PC
 
-`%LOCALAPPDATA%\IgniteAutopilot`: `activity.db`, threads, logs, `backups/` (every file Autopilot overwrites), voice notes, `documents/` (extraction ledger, contracts registry), Steam wishlist tracking, encrypted tokens, engine token, venv.
+`%LOCALAPPDATA%\IgniteAutopilot`: `activity.db`, threads, logs, `backups/` (every file Autopilot overwrites), voice notes, `uploads/` (pasted or dropped bytes) and `attachment_grants.json` (paths you attached), `documents/` (extraction ledger, contracts registry), Steam wishlist tracking, encrypted tokens, engine token, venv.
 
 ## Tests
 

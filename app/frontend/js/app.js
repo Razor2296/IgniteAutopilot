@@ -11,6 +11,7 @@
     const ICONS = {
         bolt: '<svg viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>',
         folder: '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+        file: '<svg viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></svg>',
         workspace: '<svg viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M9 14l-2 2 2 2M15 14l2 2-2 2"/></svg>',
         system: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>',
         email: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>',
@@ -130,7 +131,15 @@
         speaking: false,
         bargeIn: null,
         callTimer: null,
+        attachments: [],
+        dropFiles: [],
+        dropHandled: true,
     };
+
+    const MAX_ATTACHMENTS = 20;
+    const MAX_UPLOAD_MB = 25;
+    const NATIVE_DROP_WAIT_MS = 1500;
+    const ATTACH_DEFAULT_TEXT = 'Revisa lo que te adjunto.';
 
     // ---------- Provider icons + user avatar (same assets as Ignite Chat) ----------
     const PROVIDER_ICONS = {
@@ -414,6 +423,11 @@
         const bubble = el('div', 'bubble');
         const body = role === 'ai' ? el('div', 'bubble-md', window.renderMarkdown(text)) : el('div', 'bubble-text');
         if (role !== 'ai') body.textContent = text;
+        if (opts.attachments && opts.attachments.length) {
+            const files = el('div', 'bubble-attachments');
+            opts.attachments.forEach((item) => files.appendChild(attachmentChip(item)));
+            bubble.appendChild(files);
+        }
         const meta = el('span', 'bubble-meta', escapeHtml(opts.time ?? nowTime()));
         if (role === 'user') {
             const ticks = el('span', 'ticks' + (opts.ticks === 'read' ? ' read' : ''), opts.ticks === 'sent' ? ICONS.tick : ICONS.ticks);
@@ -429,6 +443,164 @@
         state.lastRole = role;
         scrollBottom();
         return row;
+    }
+
+    // ---------- Attachments (pick, drag and drop, paste) ----------
+    function formatSize(bytes) {
+        if (!bytes) return '';
+        if (bytes < 1024) return `${bytes} B`;
+        if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+        return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    }
+
+    function attachmentKind(item) {
+        if (item.kind === 'folder') return 'folder';
+        const ext = String(item.name || '').split('.').pop().toLowerCase();
+        if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'heic'].includes(ext)) return 'image';
+        if (ext === 'pdf') return 'pdf';
+        if (['doc', 'docx', 'rtf', 'odt'].includes(ext)) return 'word';
+        if (['xls', 'xlsx', 'csv', 'ods'].includes(ext)) return 'excel';
+        if (['ppt', 'pptx', 'odp'].includes(ext)) return 'powerpoint';
+        return 'file';
+    }
+
+    function attachmentChip(item, onRemove) {
+        const kind = attachmentKind(item);
+        const chip = el('div', `att-chip att-${kind}`);
+        chip.title = item.path || item.name || '';
+        chip.appendChild(el('span', 'att-icon', kind === 'folder' ? ICONS.folder : ICONS.file));
+        const info = el('span', 'att-info');
+        const name = el('span', 'att-name');
+        name.textContent = item.name || item.path;
+        const meta = el('span', 'att-meta');
+        meta.textContent = kind === 'folder' ? 'Carpeta' : [String(item.name || '').split('.').pop().toUpperCase(), formatSize(item.size)].filter(Boolean).join(' · ');
+        info.append(name, meta);
+        chip.appendChild(info);
+        if (onRemove) {
+            const remove = el('button', 'att-remove', '&times;');
+            remove.title = 'Quitar';
+            remove.addEventListener('click', (ev) => { ev.stopPropagation(); onRemove(); });
+            chip.appendChild(remove);
+        }
+        return chip;
+    }
+
+    function renderAttachments() {
+        const box = $('#attachments');
+        box.replaceChildren(...state.attachments.map((item, index) => attachmentChip(item, () => {
+            state.attachments.splice(index, 1);
+            renderAttachments();
+        })));
+        box.hidden = !state.attachments.length;
+        onInput();
+    }
+
+    function addAttachments(items) {
+        for (const item of items || []) {
+            if (!item || !item.path || state.attachments.some((a) => a.path === item.path)) continue;
+            if (state.attachments.length >= MAX_ATTACHMENTS) { toast(`Máximo ${MAX_ATTACHMENTS} adjuntos por mensaje`); break; }
+            state.attachments.push(item);
+        }
+        renderAttachments();
+        $('#input').focus();
+    }
+
+    async function attachFrom(request) {
+        const result = await request;
+        if (result.error) { toast(result.error); return; }
+        addAttachments(result.attachments || (result.attachment ? [result.attachment] : []));
+    }
+
+    function readAsDataUrl(file) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result || ''));
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(file);
+        });
+    }
+
+    async function uploadFiles(files) {
+        for (const file of files) {
+            if (file.size > MAX_UPLOAD_MB * 1024 * 1024) { toast(`${file.name} supera ${MAX_UPLOAD_MB} MB; adjúntalo desde su carpeta`); continue; }
+            try {
+                await attachFrom(api('upload_file', file.name, await readAsDataUrl(file)));
+            } catch (err) {
+                console.warn('[attach] read failed', file.name, err);
+                toast(`No pude leer ${file.name}`);
+            }
+        }
+    }
+
+    function pastedName(file) {
+        if (file.name && file.name !== 'image.png') return file.name;
+        const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '');
+        return `captura_${stamp}.${(file.type.split('/')[1] || 'png').replace('jpeg', 'jpg')}`;
+    }
+
+    function hasDraggedFiles(ev) {
+        return !!(ev.dataTransfer && Array.from(ev.dataTransfer.types || []).includes('Files'));
+    }
+
+    window.autopilotNativeDrop = (items) => {
+        state.dropHandled = true;
+        const paths = (items || []).filter((item) => item.path).map((item) => item.path);
+        const missing = (items || []).filter((item) => !item.path).map((item) => item.name);
+        if (paths.length) attachFrom(api('attach_paths', paths));
+        const files = state.dropFiles.filter((file) => missing.includes(file.name));
+        if (files.length) uploadFiles(files);
+    };
+
+    function wireAttachments() {
+        const menu = $('#attach-menu');
+        $('#attach-btn').addEventListener('click', (ev) => { ev.stopPropagation(); menu.hidden = !menu.hidden; });
+        menu.addEventListener('click', (ev) => {
+            const item = ev.target.closest('.attach-item');
+            if (!item) return;
+            menu.hidden = true;
+            attachFrom(api(item.dataset.attach === 'folder' ? 'pick_attachment_folder' : 'pick_files'));
+        });
+        document.addEventListener('click', (ev) => { if (!ev.target.closest('.attach-wrap')) menu.hidden = true; });
+        document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') menu.hidden = true; });
+
+        const overlay = $('#drop-overlay');
+        let depth = 0;
+        window.addEventListener('dragenter', (ev) => {
+            if (!hasDraggedFiles(ev)) return;
+            ev.preventDefault();
+            depth += 1;
+            overlay.hidden = false;
+        });
+        window.addEventListener('dragover', (ev) => {
+            if (!hasDraggedFiles(ev)) return;
+            ev.preventDefault();
+            ev.dataTransfer.dropEffect = 'copy';
+        });
+        window.addEventListener('dragleave', () => {
+            depth = Math.max(0, depth - 1);
+            if (!depth) overlay.hidden = true;
+        });
+        window.addEventListener('drop', (ev) => {
+            if (!hasDraggedFiles(ev)) return;
+            ev.preventDefault();
+            depth = 0;
+            overlay.hidden = true;
+            state.dropFiles = Array.from(ev.dataTransfer.files || []);
+            state.dropHandled = false;
+            setTimeout(() => {
+                if (!state.dropHandled) uploadFiles(state.dropFiles.filter((file) => file.size > 0 || file.type));
+            }, NATIVE_DROP_WAIT_MS);
+        });
+
+        document.addEventListener('paste', async (ev) => {
+            const data = ev.clipboardData;
+            const files = Array.from((data && data.files) || []);
+            if (!files.length && !Array.from((data && data.types) || []).includes('Files')) return;
+            ev.preventDefault();
+            const paths = await api('clipboard_paths');
+            if (Array.isArray(paths) && paths.length) { attachFrom(api('attach_paths', paths)); return; }
+            uploadFiles(files.map((file) => new File([file], pastedName(file), { type: file.type })));
+        });
     }
 
     function setTicks(row, mode) {
@@ -954,7 +1126,7 @@
         clearMessages();
         for (const item of transcript || []) {
             if (item.role === 'user' && item.voice) appendVoiceBubble(null, item.voice_seconds || 0, voiceLoader(item.voice_id), { time: timeLabel(item.at), ticks: 'read' });
-            else if (item.role === 'user') appendBubble('user', item.text, { time: timeLabel(item.at), ticks: 'read' });
+            else if (item.role === 'user') appendBubble('user', item.text, { time: timeLabel(item.at), ticks: 'read', attachments: item.attachments });
             else if (item.role === 'assistant') appendBubble('ai', item.text, { time: '' });
             else if (item.role === 'tool') appendStep({ name: item.name, risk: item.risk, input: item.input, status: item.status, output: item.output }, true);
         }
@@ -1004,21 +1176,27 @@
     async function send(voiceText, voiceOpts) {
         const input = $('#input');
         const voice = typeof voiceText === 'string';
-        const text = voice ? voiceText.trim() : input.value.trim();
+        const attachments = state.attachments.slice();
+        const text = (voice ? voiceText.trim() : input.value.trim()) || (attachments.length ? ATTACH_DEFAULT_TEXT : '');
         if (!text || state.run) return;
         window.speechSynthesis && window.speechSynthesis.cancel();
-        if (!voice) {
-            input.value = '';
-            onInput();
-        }
-        const userRow = voice && voiceOpts && voiceOpts.userRow ? voiceOpts.userRow : appendBubble('user', text, { ticks: 'sent' });
+        if (!voice) input.value = '';
+        state.attachments = [];
+        renderAttachments();
+        const userRow = voice && voiceOpts && voiceOpts.userRow ? voiceOpts.userRow : appendBubble('user', text, { ticks: 'sent', attachments });
         const result = await api('start_run', {
             thread_id: state.threadId, text, project: state.project, approve_for_me: $('#approve-for-me').checked, voice,
             model: (selectedModel() || {}).id || '',
             voice_id: (voiceOpts && voiceOpts.voiceId) || '',
             voice_seconds: Math.round(((voiceOpts && voiceOpts.seconds) || 0) * 10) / 10,
+            attachments,
         });
-        if (result.error) { appendError(result.error); return; }
+        if (result.error) {
+            state.attachments = attachments;
+            renderAttachments();
+            appendError(result.error);
+            return;
+        }
         setTicks(userRow, 'delivered');
         state.threadId = result.thread_id;
         state.run = { id: result.run_id, threadId: result.thread_id, after: 0, waiting: false, userRow, voice };
@@ -1096,7 +1274,7 @@
         const input = $('#input');
         input.style.height = 'auto';
         input.style.height = Math.min(input.scrollHeight, 200) + 'px';
-        $('#composer').classList.toggle('has-content', !!input.value.trim());
+        $('#composer').classList.toggle('has-content', !!input.value.trim() || state.attachments.length > 0);
         if (input.value.trim() && !state.callActive) state.voiceLoop = false;
         $('#send-btn').disabled = !!state.run;
         $('#mic-btn').disabled = !!state.run;
@@ -1341,15 +1519,7 @@
         };
         $('#add-project-btn').addEventListener('click', addFolder);
         $('#project-chip').addEventListener('click', addFolder);
-        $('#attach-btn').addEventListener('click', async () => {
-            const path = await api('pick_folder');
-            if (typeof path === 'string' && path) {
-                const input = $('#input');
-                input.value = `${input.value}${input.value ? ' ' : ''}\`${path}\``;
-                onInput();
-                input.focus();
-            }
-        });
+        wireAttachments();
         document.addEventListener('click', (ev) => { if (ev.target && ev.target.id === 'empty-project') addFolder(); });
     }
 

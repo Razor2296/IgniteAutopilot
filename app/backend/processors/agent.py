@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any, Callable
 
 from backend.core.activity import ActivityLog
+from backend.core.attachments import attachment_note
 from backend.core.logging_setup import get_logger
 from backend.core.policy import needs_approval
 from backend.core.runs import Run, ThreadStore
@@ -197,10 +198,11 @@ class AgentRunner:
         thread = self.threads.load(run.thread_id)
         if request.project:
             thread["project"] = request.project
-        thread["messages"].append({"role": "user", "content": request.text})
+        thread["messages"].append({"role": "user", "content": request.text + attachment_note(request.attachments)})
         thread["transcript"].append({
             "role": "user", "text": request.text, "at": run.started_at.isoformat(), "voice": request.voice,
             "voice_id": request.voice_id, "voice_seconds": request.voice_seconds,
+            "attachments": [item.model_dump() for item in request.attachments],
         })
         actions: list[dict[str, Any]] = []
         final_text = ""
@@ -329,9 +331,11 @@ class AgentRunner:
         outcome = {"done": "Completada", "failed": "Falló", "cancelled": "Cancelada"}.get(run.state.value, run.state.value)
         changed = sum(1 for action in actions if action["risk"] != Risk.READ.value and action["status"] == "ok")
         lines = "\n".join(action_line(index, action) for index, action in enumerate(actions, 1)) or "ninguna"
+        attached = ", ".join(item.name or item.path for item in request.attachments)
         detail = (
             f"Instrucción: {request.text}\n"
-            f"Modelo: {thread.get('model', '')} · Proyecto: {request.project or 'todo el equipo'}"
+            + (f"Adjuntos: {attached}\n" if attached else "")
+            + f"Modelo: {thread.get('model', '')} · Proyecto: {request.project or 'todo el equipo'}"
             f"{' · voz' if request.voice else ''}{' · Aprobar por mí' if request.approve_for_me else ''}\n\n"
             f"Acciones ({len(actions)}, {changed} con cambios):\n{lines}\n\n"
             f"Respuesta: {final_text[:1500] or '(sin respuesta)'}"
