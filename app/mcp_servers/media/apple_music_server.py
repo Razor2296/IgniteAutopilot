@@ -278,6 +278,7 @@ async def api(method: str, path: str, *, params: dict | None = None, json_body: 
                 body = response.json()
                 detail = body.get("errors", [{}])[0].get("detail") or body.get("errors", [{}])[0].get("title") or response.text[:200]
             except ValueError:
+                logger.debug("Apple Music error body is not JSON")
                 detail = response.text[:200]
             logger.error("Apple Music %s %s -> %s %s", method, path, response.status_code, detail)
             raise ToolError(f"Apple Music respondió {response.status_code}: {detail}")
@@ -308,8 +309,13 @@ def _open_url(url: str) -> str:
     """Open a music.apple.com URL so the Apple Music app (or browser) handles playback."""
     try:
         os.startfile(url)  # noqa: S606 - user-requested launch, risk handled by policy
-    except OSError:
-        webbrowser.open(url)
+    except OSError as exc:
+        logger.warning("No app for %s (%s); using the browser", url, exc)
+        try:
+            webbrowser.open(url)
+        except webbrowser.Error as browser_exc:
+            logger.error("Browser could not open %s: %s", url, browser_exc)
+            raise ToolError(f"No pude abrir {url}: {browser_exc}") from browser_exc
     return url
 
 
@@ -448,6 +454,7 @@ async def open_library() -> str:
         os.startfile("shell:AppsFolder\\AppleInc.AppleMusicWin_nzyj5cx40ttqa!App")  # noqa: S606
         return "Apple Music abierto."
     except OSError as exc:
+        logger.warning("Apple Music app not available (%s); opening the web library", exc)
         opened = _open_url("https://music.apple.com/library/recently-added")
         return f"No se pudo abrir la app UWP ({exc}); abierto {opened}."
 

@@ -17,6 +17,7 @@ import psycopg
 
 from backend.core.logging_setup import get_logger
 from backend.core.settings import database_url, get_secret, get_settings
+from backend.tools.guardrails import redact_for_memory
 
 logger = get_logger("memory")
 
@@ -184,6 +185,8 @@ class MemoryStore:
             raise ValueError(f"kind must be one of {MEMORY_KINDS}")
         if not (self.ready or await self.ensure_schema()):
             return 0
+        if get_settings().memory_redact_pii:
+            content, title, meta = redact_for_memory(content, title, meta)
         chunks = chunk_text(content)
         if not chunks:
             return 0

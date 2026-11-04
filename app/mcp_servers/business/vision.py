@@ -53,7 +53,11 @@ def _inline_part(path: Path) -> dict[str, Any]:
     mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
     if not mime.startswith(INLINE_MIME_PREFIXES):
         raise ToolError(f"Gemini no puede leer {path.suffix} directamente.")
-    data = path.read_bytes()
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        logger.error("Cannot read %s for Gemini: %s", path, exc)
+        raise ToolError(f"No pude leer {path.name}: {exc}") from exc
     if len(data) > MAX_INLINE_BYTES:
         raise ToolError(f"{path.name} es demasiado grande para analizarlo ({len(data) // (1024 * 1024)} MB).")
     return {"inline_data": {"mime_type": mime, "data": base64.b64encode(data).decode("ascii")}}

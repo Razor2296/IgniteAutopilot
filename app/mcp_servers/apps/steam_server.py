@@ -85,11 +85,13 @@ def active_steam_id() -> str:
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam\ActiveProcess") as key:
             account_id, _ = winreg.QueryValueEx(key, "ActiveUser")
-    except OSError:
+    except OSError as exc:
+        logger.info("No Steam client session in the registry: %s", exc)
         return ""
     try:
         account_id = int(account_id)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError) as exc:
+        logger.warning("Unexpected Steam ActiveUser value: %s", exc)
         return ""
     return str(STEAM_ID64_BASE + account_id) if account_id > 0 else ""
 
@@ -123,7 +125,8 @@ def steam_exe() -> Path | None:
         try:
             with winreg.OpenKey(hive, path) as key:
                 value, _ = winreg.QueryValueEx(key, name)
-        except OSError:
+        except OSError as exc:
+            logger.debug("Steam path not under %s: %s", path, exc)
             continue
         candidate = Path(str(value))
         if candidate.is_dir():
@@ -456,7 +459,8 @@ async def open_store_page(appid: int) -> str:
     appid = int(appid)
     try:
         _open_uri(f"steam://store/{appid}")
-    except ToolError:
+    except ToolError as exc:
+        logger.warning("Steam client could not open the store (%s); using the browser", exc)
         _open_uri(f"https://store.steampowered.com/app/{appid}/?cc={quote(_country())}")
     return f"Abrí la ficha de appid {appid} en Steam."
 

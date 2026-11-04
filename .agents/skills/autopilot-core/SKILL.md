@@ -9,7 +9,7 @@ description: "Ignite Autopilot architecture and product scope: local engine (Fas
 
 - Autopilot is the **agent** of the Ignite family (Ignite Chat is the assistant, frozen as POC). It does Codex-style tasks on the user's folders and code, personalized to the programs installed on the PC, and acts on its own within the approval policy.
 - **Everything goes through MCP.** New capability = new MCP server (own, in `app/mcp_servers/<core|media|apps|business>/`, or external in `app/config/mcp_servers.json`). The engine never gains a hardcoded integration.
-- **Every activity is tracked and emailed** (owner decision 2026-11-02): each tool call is an `action` record (connector, tool, risk, approval, result, duration, input/output preview, run/thread ids), emailed at once when it changes something, is denied or fails (`AUTOPILOT_NOTIFY_ACTIONS=changes|all|none`); each task is a `run` record listing all its actions (always emailed, remembered in Neon); watcher events are `watcher` records. All in `activity.db`.
+- **Every activity is tracked and emailed** (owner decision 2026-11-02): each tool call is an `action` record (connector, tool, risk, approval, result, duration, input/output preview, run/thread ids), emailed at once when it changes something, is denied or fails (`AUTOPILOT_NOTIFY_ACTIONS=changes|all|none`); each task is a `run` record listing all its actions (always emailed, remembered in Neon); watcher events are `watcher` records, **not emailed automatically** (owner decision 2026-11-04: alerts on demand, `AUTOPILOT_NOTIFY_WATCHERS=false`); the agent shows them with `email.activity_report` and emails them with `email.send_activity_report` when the user asks. Health alerts read "CPU 20% · RAM 93% · Disco C:\ 92%". All in `activity.db`.
 - **Every file processed by Ignite API is emailed** (watcher on `ignite.extractions`, read-only). Requires `RAG_PERSIST_ENABLED=true` in Ignite API (pending: Ignite API is frozen until the GitLab hackathon results on 2026-11-16).
 
 ## Architecture
@@ -54,7 +54,7 @@ app/
 |---|---|
 | `workspace` | list_roots, list_dir, read_file, search_text (read); write_file, edit_file (write, backup); run_command, delete_path (destructive) |
 | `system` | system_health, list_processes, installed_programs (read); open_app_or_file (write); kill_process (destructive) |
-| `email` | list_inbox, read_email (read); notify_me (write); send_email (external) |
+| `email` | list_inbox, read_email, activity_report (read); notify_me, send_activity_report (write, to the user only); send_email (external) |
 | `memory` | recall (read); remember, index_document (write) |
 | `spotify` | my_profile, top_items, recently_played, search, my_playlists, now_playing (read); connect_account, create_playlist, add_to_playlist, play, pause, next_track (write: own account, reversible); remove_from_playlist (destructive) |
 | `apple_music` | my_profile, search, my_playlists, recently_played, heavy_rotation (read); connect_account, create_playlist, add_to_playlist, play, open_library (write); remove_from_playlist (destructive) |

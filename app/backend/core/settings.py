@@ -121,7 +121,7 @@ class Settings(BaseModel):
     vault_name: str = Field(description="Azure Key Vault used for secret fallback.")
     profile: UserProfile = Field(description="User personalization.")
     notify_activity: bool = Field(description="Email a summary of every completed run.")
-    notify_watchers: bool = Field(description="Email watcher alerts (Ignite API files, disk, folders).")
+    notify_watchers: bool = Field(description="Email watcher alerts automatically; off by default (alerts are on demand through send_activity_report).")
     notify_actions: str = Field(description="Per-action emails: 'changes' (actions that change something, denied or failed), 'all', or 'none'.")
     smtp_host: str = Field(description="SMTP server for notifications.")
     smtp_port: int = Field(description="SMTP port (STARTTLS).")
@@ -131,6 +131,7 @@ class Settings(BaseModel):
     embedding_model: str = Field(description="Gemini embedding model for the Neon RAG.")
     embedding_dim: int = Field(description="Embedding dimension stored in pgvector.")
     rag_enabled: bool = Field(description="Persist memory and documents in Neon (schema autopilot).")
+    memory_redact_pii: bool = Field(description="Redact emails, phones, IDs, cards and API keys before writing memory to Neon.")
     workspace_roots: list[str] = Field(description="Folders the workspace MCP server may read and edit.")
     watch_folders: list[str] = Field(description="Folders watched for new or changed files.")
     watch_interval_seconds: int = Field(description="Polling interval of the folder and health watchers.")
@@ -163,7 +164,7 @@ def get_settings() -> Settings:
             language=os.getenv("AUTOPILOT_LANGUAGE", "es"),
         ),
         notify_activity=_env_bool("AUTOPILOT_NOTIFY_ACTIVITY", True),
-        notify_watchers=_env_bool("AUTOPILOT_NOTIFY_WATCHERS", True),
+        notify_watchers=_env_bool("AUTOPILOT_NOTIFY_WATCHERS", False),
         notify_actions=_env_choice("AUTOPILOT_NOTIFY_ACTIONS", ("changes", "all", "none"), "changes"),
         smtp_host=os.getenv("AUTOPILOT_SMTP_HOST", "smtp.gmail.com"),
         smtp_port=_env_int("AUTOPILOT_SMTP_PORT", 587),
@@ -173,6 +174,7 @@ def get_settings() -> Settings:
         embedding_model=os.getenv("AUTOPILOT_EMBEDDING_MODEL", "gemini-embedding-001"),
         embedding_dim=_env_int("AUTOPILOT_EMBEDDING_DIM", 768),
         rag_enabled=_env_bool("AUTOPILOT_RAG_ENABLED", True),
+        memory_redact_pii=_env_bool("AUTOPILOT_MEMORY_REDACT_PII", True),
         workspace_roots=_env_list("AUTOPILOT_WORKSPACE_ROOTS") or default_roots,
         watch_folders=_env_list("AUTOPILOT_WATCH_FOLDERS") or [str(home / "Downloads")],
         watch_interval_seconds=_env_int("AUTOPILOT_WATCH_INTERVAL_SECONDS", 60),

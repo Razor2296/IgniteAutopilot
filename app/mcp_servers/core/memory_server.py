@@ -32,6 +32,7 @@ async def remember(note: str, title: str = "") -> str:
     try:
         chunks = await store.remember("note", note, title=title or note[:60], source="agent")
     except (RuntimeError, ValueError) as exc:
+        logger.warning("remember failed: %s", exc)
         return f"Not remembered: {exc}"
     return f"Remembered ({chunks} chunk(s))." if chunks else "Memory is disabled (no Neon URL or AUTOPILOT_RAG_ENABLED=false)."
 
@@ -42,6 +43,7 @@ async def recall(query: str, limit: int = 6, kind: str = "") -> str:
     try:
         hits = await store.search(query, limit=max(1, min(limit, 20)), kind=kind or None)
     except RuntimeError as exc:
+        logger.warning("recall failed: %s", exc)
         return f"Recall failed: {exc}"
     if not hits:
         return "No memories found."
@@ -54,12 +56,17 @@ async def index_document(path: str) -> str:
     target = confine(path)
     if target.suffix.lower() not in INDEXABLE_SUFFIXES:
         return f"Unsupported type {target.suffix}; text formats only: {', '.join(sorted(INDEXABLE_SUFFIXES))}"
-    if target.stat().st_size > MAX_INDEX_BYTES:
-        return f"{target.name} is larger than {MAX_INDEX_BYTES // (1024 * 1024)} MB"
-    text = Path(target).read_text(encoding="utf-8", errors="replace")
+    try:
+        if target.stat().st_size > MAX_INDEX_BYTES:
+            return f"{target.name} is larger than {MAX_INDEX_BYTES // (1024 * 1024)} MB"
+        text = Path(target).read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        logger.warning("index_document cannot read %s: %s", target, exc)
+        return f"Cannot read {target.name}: {exc}"
     try:
         chunks = await store.remember("document", text, title=target.name, source=str(target))
     except (RuntimeError, ValueError) as exc:
+        logger.warning("index_document %s failed: %s", target, exc)
         return f"Not indexed: {exc}"
     logger.info("index_document %s -> %d chunks", target, chunks)
     return f"Indexed {target.name} ({chunks} chunk(s))."

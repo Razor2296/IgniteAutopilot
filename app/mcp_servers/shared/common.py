@@ -31,13 +31,21 @@ def setup_server_logging(name: str) -> logging.Logger:
 
 
 def backup_file(path: Path) -> str:
-    """Copy an existing file to `<data>/backups/<date>/` and return the backup path ('' when the file is new)."""
+    """Copy an existing file to `<data>/backups/<date>/` and return the backup path ('' when the file is new).
+
+    Raises:
+        OSError: the backup could not be written (callers must not overwrite without it).
+    """
     if not path.is_file():
         return ""
     folder = Path(os.getenv("AUTOPILOT_DATA_DIR", ".")) / "backups" / datetime.now().strftime("%Y%m%d")
-    folder.mkdir(parents=True, exist_ok=True)
     target = folder / f"{datetime.now().strftime('%H%M%S_%f')}_{path.name}"
-    shutil.copy2(path, target)
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, target)
+    except OSError as exc:
+        logger.error("Backup of %s failed: %s", path, exc)
+        raise
     return str(target)
 
 

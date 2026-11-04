@@ -97,6 +97,16 @@ class ActivityLog:
             logger.error("Activity list failed: %s", exc)
             return []
         return [
-            {"id": r[0], "at": r[1], "kind": r[2], "title": r[3], "detail": r[4], "meta": json.loads(r[5] or "{}"), "emailed": bool(r[6])}
+            {"id": r[0], "at": r[1], "kind": r[2], "title": r[3], "detail": r[4], "meta": _parse_meta(r[0], r[5]), "emailed": bool(r[6])}
             for r in rows
         ]
+
+
+def _parse_meta(row_id: int, raw: str | None) -> dict[str, Any]:
+    """Decode a stored `meta` JSON column ({} when empty or corrupt)."""
+    try:
+        value = json.loads(raw or "{}")
+    except ValueError as exc:
+        logger.warning("Activity #%s has unreadable meta: %s", row_id, exc)
+        return {}
+    return value if isinstance(value, dict) else {}

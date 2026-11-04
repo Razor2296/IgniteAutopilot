@@ -86,7 +86,7 @@ Every activity lands in `activity.db` (Actividad view) and in your email (`AUTOP
 |---|---|---|---|
 | `action` | every tool call the agent makes | task, connector, tool, risk (read/write/destructive/external), approval (automática / aprobada por ti / Aprobar por mí / denegada), result (hecho/falló/denegado), duration, input and output preview, run and thread ids | at once for actions that change something, are denied or fail (`AUTOPILOT_NOTIFY_ACTIONS=changes`; `all` = every action, `none` = off) |
 | `run` | every finished task | instruction, model, project, voice / Aprobar por mí flags, the numbered list of all its actions, final answer, state | always (`AUTOPILOT_NOTIFY_ACTIVITY`); also remembered in Neon |
-| `watcher` | every watcher event above | what was seen or done | always (`AUTOPILOT_NOTIFY_WATCHERS`); also remembered in Neon |
+| `watcher` | every watcher event above | what was seen or done | **on demand** (ask "mándame los avisos de hoy" → `send_activity_report`); `AUTOPILOT_NOTIFY_WATCHERS=true` would email them automatically; also remembered in Neon |
 
 Long-term memory lives in Neon project **`ignite-rag`** (AWS US East 1), schema `autopilot`, table `memories` (runs and watcher events with 768-d Gemini embeddings). Browse it at [console.neon.tech](https://console.neon.tech) → ignite-rag → Tables → schema `autopilot`. The same project holds Ignite Chat (`chat`) and Ignite API (`ignite`).
 

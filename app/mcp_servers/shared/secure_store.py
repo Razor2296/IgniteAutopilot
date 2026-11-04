@@ -26,7 +26,11 @@ def _to_blob(data: bytes) -> tuple[_Blob, ctypes.Array]:
 
 
 def _from_blob(blob: _Blob) -> bytes:
-    """Copy a DATA_BLOB returned by DPAPI and free it."""
+    """Copy a DATA_BLOB returned by DPAPI and free it.
+
+    Raises:
+        OSError: the Windows API failed.
+    """
     try:
         return ctypes.string_at(blob.pbData, blob.cbData)
     finally:
@@ -34,7 +38,11 @@ def _from_blob(blob: _Blob) -> bytes:
 
 
 def protect(data: bytes) -> bytes:
-    """Encrypt bytes for the current Windows user."""
+    """Encrypt bytes for the current Windows user.
+
+    Raises:
+        OSError: CryptProtectData failed.
+    """
     source, _keep = _to_blob(data)
     entropy, _keep_entropy = _to_blob(ENTROPY)
     output = _Blob()
@@ -44,7 +52,11 @@ def protect(data: bytes) -> bytes:
 
 
 def unprotect(data: bytes) -> bytes:
-    """Decrypt bytes encrypted by `protect` for the current Windows user."""
+    """Decrypt bytes encrypted by `protect` for the current Windows user.
+
+    Raises:
+        OSError: CryptUnprotectData failed (other user, other machine or corrupt data).
+    """
     source, _keep = _to_blob(data)
     entropy, _keep_entropy = _to_blob(ENTROPY)
     output = _Blob()
@@ -54,9 +66,17 @@ def unprotect(data: bytes) -> bytes:
 
 
 def save_json(path: Path, value: dict[str, Any]) -> None:
-    """Encrypt and write a JSON document."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(protect(json.dumps(value).encode("utf-8")))
+    """Encrypt and write a JSON document.
+
+    Raises:
+        OSError: the file could not be written or DPAPI failed.
+    """
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(protect(json.dumps(value).encode("utf-8")))
+    except OSError as exc:
+        logger.error("Encrypted store %s not saved: %s", path.name, exc)
+        raise
 
 
 def load_json(path: Path) -> dict[str, Any] | None:

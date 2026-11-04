@@ -15,11 +15,17 @@ from typing import Any
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamable_http_client
+from mcp.types import PaginatedRequestParams
 
 from backend.core.logging_setup import data_dir, get_logger
 from backend.core.policy import resolve_risk
 from backend.core.schemas import Risk, ServerStatus, ToolInfo
 from backend.core.settings import APP_DIR, get_secret, get_settings
+
+try:
+    import httpx2  # bundled with mcp 2.x; only remote (HTTP) servers use it
+except ImportError:
+    httpx2 = None
 
 logger = get_logger("mcp_host")
 
@@ -143,8 +149,8 @@ class MCPHost:
             )
             read, write = await conn.stack.enter_async_context(stdio_client(params))
         elif transport == "http":
-            import httpx2  # bundled with mcp 2.x; only needed for remote servers
-
+            if httpx2 is None:
+                raise RuntimeError("HTTP MCP servers need httpx2 (bundled with mcp 2.x)")
             headers = {key: expand(str(value)) for key, value in cfg.get("headers", {}).items()}
             client = await conn.stack.enter_async_context(httpx2.AsyncClient(headers=headers, timeout=60))
             read, write = await conn.stack.enter_async_context(streamable_http_client(expand(cfg["url"]), http_client=client))
@@ -174,8 +180,6 @@ class MCPHost:
             cursor = getattr(page, "next_cursor", None)
             if not cursor:
                 return tools
-            from mcp.types import PaginatedRequestParams
-
             page = await conn.session.list_tools(params=PaginatedRequestParams(cursor=cursor))
 
     async def _close(self, conn: _Connection) -> None:

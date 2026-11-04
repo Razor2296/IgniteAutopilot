@@ -72,15 +72,149 @@ def test_subprocesses_never_open_a_console_window(path):
 
 @pytest.mark.parametrize("path", python_files(), ids=lambda p: str(p.relative_to(APP_DIR)))
 def test_module_constants_are_documented(path):
-    """Module-level UPPER_CASE constants are followed by an attribute docstring."""
+    """Module-level UPPER_CASE constants (plain or annotated) are followed by an attribute docstring."""
     tree = parse(path)
     missing = []
     for index, node in enumerate(tree.body):
-        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
-            name = node.targets[0].id
+        target = node.targets[0] if isinstance(node, ast.Assign) and len(node.targets) == 1 else node.target if isinstance(node, ast.AnnAssign) else None
+        if isinstance(target, ast.Name):
+            name = target.id
             if name.isupper() and not name.startswith("_"):
                 following = tree.body[index + 1] if index + 1 < len(tree.body) else None
                 documented = isinstance(following, ast.Expr) and isinstance(getattr(following, "value", None), ast.Constant) and isinstance(following.value.value, str)
                 if not documented:
                     missing.append(name)
     assert not missing, f"{path.name} undocumented constants: {missing}"
+
+
+PRODUCTION_LAYERS = ("backend", "server", "mcp_servers")
+"""Layers whose I/O must be guarded (tests and launcher.py are checked by the other policies)."""
+
+IO_QUALIFIED_CALLS = {
+    "open", "os.replace", "os.remove", "os.unlink", "os.rename", "os.makedirs", "os.mkdir", "os.rmdir", "os.listdir",
+    "os.scandir", "os.startfile", "json.load", "json.loads", "shutil.copy", "shutil.copy2", "shutil.copyfile",
+    "shutil.copytree", "shutil.move", "shutil.rmtree", "subprocess.run", "subprocess.Popen", "subprocess.call",
+    "subprocess.check_call", "subprocess.check_output", "requests.get", "requests.post", "requests.request",
+    "httpx.get", "httpx.post", "urllib.request.urlopen", "urlopen", "sqlite3.connect", "webbrowser.open",
+}
+"""Calls that touch disk, processes, network or databases (same list as Ignite Chat §3.7)."""
+
+IO_METHOD_SUFFIXES = (".read_text", ".write_text", ".read_bytes", ".write_bytes", "messages.create", ".urlopen")
+"""Method-call suffixes for pathlib I/O and provider SDK requests."""
+
+
+def dotted(node: ast.AST) -> str:
+    """Dotted name of a call target ('' when dynamic)."""
+    parts: list[str] = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if isinstance(node, ast.Name):
+        parts.append(node.id)
+    elif isinstance(node, ast.Call):
+        parts.append(dotted(node.func) + "()")
+    else:
+        return ""
+    return ".".join(reversed(parts))
+
+
+def is_io_call(call: ast.Call) -> bool:
+    """True when a call crosses an I/O boundary."""
+    name = dotted(call.func)
+    return bool(name) and (name in IO_QUALIFIED_CALLS or "windll" in name.split(".") or name.endswith(IO_METHOD_SUFFIXES))
+
+
+def unguarded_io_calls(func: ast.AST) -> list[ast.Call]:
+    """I/O calls in `func`'s own body (not nested defs) outside any `try` body."""
+    found: list[ast.Call] = []
+
+    def visit(node: ast.AST, guarded: bool) -> None:
+        """Walk `node`, tracking whether it sits inside a `try` body of the same function."""
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)) and node is not func:
+            return
+        if isinstance(node, ast.Try):
+            for child in node.body:
+                visit(child, True)
+            for child in [*node.handlers, *node.orelse, *node.finalbody]:
+                visit(child, guarded)
+            return
+        if isinstance(node, ast.Call) and not guarded and is_io_call(node):
+            found.append(node)
+        for child in ast.iter_child_nodes(node):
+            visit(child, guarded)
+
+    for statement in func.body:
+        visit(statement, False)
+    return found
+
+
+def handler_logs_or_raises(handler: ast.ExceptHandler) -> bool:
+    """True when an `except` body logs or re-raises (an optional-import guard `except ImportError` is allowed)."""
+    if isinstance(handler.type, ast.Name) and handler.type.id in ("ImportError", "ModuleNotFoundError"):
+        return True
+    for node in ast.walk(handler):
+        if isinstance(node, ast.Raise):
+            return True
+        if isinstance(node, ast.Call) and "logger" in dotted(node.func).split(".")[0].lower():
+            return True
+    return False
+
+
+def production_files() -> list[Path]:
+    """Python modules of the production layers plus launcher.py."""
+    return [path for path in python_files() if path.relative_to(APP_DIR).parts[0] in (*PRODUCTION_LAYERS, "launcher.py")]
+
+
+@pytest.mark.parametrize("path", python_files(), ids=lambda p: str(p.relative_to(APP_DIR)))
+def test_imports_only_at_module_top(path):
+    """No import inside functions or classes; optional/OS-specific deps use a top-level try/except ImportError."""
+    nested = []
+    for node in ast.walk(parse(path)):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            nested.extend(f"{node.name}:{inner.lineno}" for inner in ast.walk(node) if isinstance(inner, (ast.Import, ast.ImportFrom)))
+    assert not nested, f"{path.name} imports inside functions/classes: {nested}"
+
+
+@pytest.mark.parametrize("path", python_files(), ids=lambda p: str(p.relative_to(APP_DIR)))
+def test_no_wildcard_imports(path):
+    """`from module import *` is forbidden."""
+    stars = [node.lineno for node in ast.walk(parse(path)) if isinstance(node, ast.ImportFrom) and any(a.name == "*" for a in node.names)]
+    assert not stars, f"{path.name} wildcard imports at lines {stars}"
+
+
+@pytest.mark.parametrize("path", production_files(), ids=lambda p: str(p.relative_to(APP_DIR)))
+def test_io_boundaries_are_guarded(path):
+    """I/O calls run inside `try` (or the function documents `Raises:`) and every `except` logs or re-raises."""
+    tree = parse(path)
+    unguarded = [
+        f"{func.name}:{call.lineno}:{dotted(call.func)}"
+        for func in ast.walk(tree) if isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)) and "Raises:" not in (ast.get_docstring(func) or "")
+        for call in unguarded_io_calls(func)
+    ]
+    silent = [handler.lineno for handler in ast.walk(tree) if isinstance(handler, ast.ExceptHandler) and not handler_logs_or_raises(handler)]
+    assert not unguarded, f"{path.name}: wrap in try/except or document Raises: {unguarded}"
+    assert not silent, f"{path.name}: except handlers must log or re-raise (lines {silent})"
+
+
+@pytest.mark.parametrize("path", production_files(), ids=lambda p: str(p.relative_to(APP_DIR)))
+def test_pydantic_fields_have_descriptions(path):
+    """Every Pydantic model field is declared with Field(..., description=...)."""
+    missing = []
+    for cls in (n for n in ast.walk(parse(path)) if isinstance(n, ast.ClassDef) and any(dotted(b).endswith("BaseModel") for b in n.bases)):
+        for node in cls.body:
+            if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id != "model_config":
+                value = node.value
+                if not (isinstance(value, ast.Call) and dotted(value.func).endswith("Field") and any(k.arg == "description" for k in value.keywords)):
+                    missing.append(f"{cls.name}.{node.target.id}")
+    assert not missing, f"{path.name}: use Field(..., description=...) for {missing}"
+
+
+def test_policy_checkers_detect_violations():
+    """The checkers flag an unguarded open(), a silent handler and a nested import, and accept the good forms."""
+    bad = ast.parse("def f(p):\n    import os\n    return open(p).read()\n\ndef g():\n    try:\n        x = 1\n    except ValueError:\n        pass\n")
+    good = ast.parse("def f(p):\n    try:\n        return open(p).read()\n    except OSError:\n        logger.warning('x')\n        return ''\n")
+    assert unguarded_io_calls(bad.body[0]) and not unguarded_io_calls(good.body[0])
+    assert not handler_logs_or_raises(next(n for n in ast.walk(bad) if isinstance(n, ast.ExceptHandler)))
+    assert handler_logs_or_raises(next(n for n in ast.walk(good) if isinstance(n, ast.ExceptHandler)))
+    assert any(isinstance(n, ast.Import) for n in ast.walk(bad.body[0]))
+    logger.info("Policy checker self-test passed")
