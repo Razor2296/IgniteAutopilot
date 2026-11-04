@@ -10,6 +10,11 @@ permissions:
   contents: read
   id-token: write
 
+# One deploy at a time; a newer merge waits instead of cancelling a deploy halfway.
+concurrency:
+  group: deploy-cloudrun
+  cancel-in-progress: false
+
 env:
   GCP_PROJECT_ID: ignite-502301
   GCP_REGION: europe-west1

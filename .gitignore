@@ -8,5 +8,6 @@ __pycache__/
 app/tests/unit/results/
 build/
 dist/
+release/
 *.spec
 *.log

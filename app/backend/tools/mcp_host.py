@@ -19,6 +19,7 @@ from mcp.types import PaginatedRequestParams
 
 from backend.core.logging_setup import data_dir, get_logger
 from backend.core.policy import resolve_risk
+from backend.core.runtime import frozen_args
 from backend.core.schemas import Risk, ServerStatus, ToolInfo
 from backend.core.settings import APP_DIR, get_secret, get_settings
 
@@ -141,9 +142,10 @@ class MCPHost:
         cfg = conn.config
         transport = cfg.get("transport", "stdio")
         if transport == "stdio":
+            command = expand(cfg["command"])
             params = StdioServerParameters(
-                command=expand(cfg["command"]),
-                args=[expand(str(arg)) for arg in cfg.get("args", [])],
+                command=command,
+                args=frozen_args(command, [expand(str(arg)) for arg in cfg.get("args", [])]),
                 env=build_child_env(cfg.get("env", {})),
                 cwd=expand(cfg.get("cwd", "{app}")),
             )
