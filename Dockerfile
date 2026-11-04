@@ -1,0 +1,45 @@
+# Ignite Autopilot headless engine for Azure Container Apps and Google Cloud Run.
+# Linux image WITHOUT the desktop window (pywebview/pythonnet) or Windows-only connectors:
+# the cloud registry (app/config/mcp_servers.cloud.json) runs Gmail, memory (Neon) and documents (Ignite API).
+FROM python:3.11-slim AS builder
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1
+
+WORKDIR /build
+COPY requirements-server.txt .
+RUN pip install --upgrade pip && pip install --prefix=/install -r requirements-server.txt
+
+FROM python:3.11-slim AS runtime
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    AUTOPILOT_HOST=0.0.0.0 \
+    AUTOPILOT_PORT=8765 \
+    AUTOPILOT_DATA_DIR=/data \
+    AUTOPILOT_MCP_REGISTRY=mcp_servers.cloud.json \
+    AUTOPILOT_DISABLE_VAULT=1 \
+    AUTOPILOT_WORKSPACE_ROOTS=/data/workspace \
+    AUTOPILOT_WATCH_FOLDERS=/data/workspace/inbox \
+    AUTOPILOT_IGNITE_WATCH_ENABLED=false \
+    AUTOPILOT_NOTIFY_WATCHERS=false
+
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home --shell /bin/bash autopilot
+
+COPY --from=builder /install /usr/local
+WORKDIR /app
+COPY app/ /app
+
+RUN mkdir -p /data/workspace/inbox && chown -R autopilot:autopilot /app /data
+
+USER autopilot
+EXPOSE 8765
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+  CMD python -c "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:' + os.environ.get('PORT', os.environ.get('AUTOPILOT_PORT', '8765')) + '/health')" || exit 1
+
+# Cloud Run injects PORT; Container Apps uses AUTOPILOT_PORT (8765).
+CMD ["sh", "-c", "AUTOPILOT_PORT=${PORT:-${AUTOPILOT_PORT}} exec python -m server.main"]

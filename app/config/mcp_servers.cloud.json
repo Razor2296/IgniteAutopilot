@@ -1,0 +1,31 @@
+{
+  "servers": {
+    "email": {
+      "title": "Gmail",
+      "transport": "stdio",
+      "command": "{python}",
+      "args": ["-m", "mcp_servers.core.email_server"],
+      "cwd": "{app}"
+    },
+    "memory": {
+      "title": "Memoria (Neon)",
+      "transport": "stdio",
+      "command": "{python}",
+      "args": ["-m", "mcp_servers.core.memory_server"],
+      "cwd": "{app}"
+    },
+    "documents": {
+      "title": "Documentos (Ignite API)",
+      "transport": "stdio",
+      "command": "{python}",
+      "args": ["-m", "mcp_servers.business.documents_server"],
+      "cwd": "{app}",
+      "env": {
+        "IGNITE_API_URL": "https://ignite-api.orangefield-53e31d49.eastus2.azurecontainerapps.io",
+        "IGNITE_API_KEY": "{secret:IGNITE_API_KEY}",
+        "GEMINI_API_KEY": "{secret:GEMINI_API_KEY}",
+        "AUTOPILOT_VISION_MODEL": "gemini-3.8-flash"
+      }
+    }
+  }
+}

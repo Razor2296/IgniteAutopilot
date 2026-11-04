@@ -109,6 +109,10 @@ All secrets live in Key Vault `kvigniteautopilot` and are read through the Azure
 
 OAuth tokens (Spotify, Apple Music, Steam) are stored per user with Windows DPAPI in the data dir.
 
+## Cloud node (Azure and Google)
+
+Merging to `main` builds the Linux image (`Dockerfile`) and deploys the **headless engine** to Azure Container Apps (`ignite-autopilot`, same environment as Ignite API) and Google Cloud Run (`ignite-autopilot`, project `ignite-502301`, europe-west1). In the cloud it runs the agent loop with every model and the Linux connectors (Gmail, memory, documents through Ignite API), protected by the engine token (`AUTOPILOT-ENGINE-TOKEN`); the window and the Windows connectors stay on the PC. Details and the one-time setup (`scripts/Setup-CloudDeploy.ps1`) are in [.github/CI.md](.github/CI.md).
+
 ## Data on this PC
 
 `%LOCALAPPDATA%\IgniteAutopilot`: `activity.db`, threads, logs, `backups/` (every file Autopilot overwrites), voice notes, `documents/` (extraction ledger, contracts registry), Steam wishlist tracking, encrypted tokens, engine token, venv.

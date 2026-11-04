@@ -101,11 +101,12 @@ Paths are confined to `AUTOPILOT_WORKSPACE_ROOTS` (`confine()` raises `AccessDen
 
 - Key Vault `kvigniteautopilot` (RBAC): ANTHROPIC-API-KEY, GEMINI-API-KEY, AUTOPILOT-DATABASE-URL, IGNITE-API-KEY, AZURE-OPENAI-API-KEY/ENDPOINT, SPOTIFY-CLIENT-ID. Add AUTOPILOT-SMTP-PASSWORD (Gmail app password), APPLE-MUSIC-TEAM-ID / KEY-ID / PRIVATE-KEY and STEAM-API-KEY when ready, always through `scripts/Set-AutopilotSecret.ps1` (hidden prompt or `-FromFile`, value never on a command line).
 - Application Insights `appi-ignite-autopilot` + Log Analytics `log-ignite-autopilot` (telemetry not wired yet).
-- Managed identity `id-ignite-autopilot` (Key Vault Secrets User on the vault, AcrPull on `igniteapisiuacr`). A future cloud node runs in the **same Container Apps environment as Ignite API** (`managedEnvironment-IgniteAPI-862f`, rg IgniteAPI) with images in `igniteapisiuacr`.
+- Managed identity `id-ignite-autopilot` (Key Vault Secrets User on the vault, AcrPull on `igniteapisiuacr`).
+- **Cloud node** (2026-11-04, like Ignite Chat: PR Develop → main, deploy on merge): `Dockerfile` (python 3.11-slim, `requirements-server.txt`) runs the headless engine with `AUTOPILOT_MCP_REGISTRY=mcp_servers.cloud.json` (email, memory, documents only — the test `test_cloud_runtime` forbids Windows-only imports there), token from `AUTOPILOT_ENGINE_TOKEN` (Key Vault `AUTOPILOT-ENGINE-TOKEN`), Ignite watcher and watcher emails off (the desktop engine owns them). Azure: Container App `ignite-autopilot` in `managedEnvironment-IgniteAPI-862f` (rg IgniteAPI), image `igniteapisiuacr/ignite-autopilot`, user-assigned identity for ACR pull + Key Vault refs, scale 0–1 (`scripts/ci/deploy-autopilot-aca.sh`, device-code login). Google: Cloud Run `ignite-autopilot` in `ignite-502301` / europe-west1, image in Artifact Registry `cloud-run-source-deploy`, secrets `autopilot-*` in Secret Manager, deploy via Workload Identity Federation (`scripts/ci/deploy-autopilot-cloudrun.sh`). One-time setup: `scripts/Setup-CloudDeploy.ps1`. `.github/CI.md` lists the workflows.
 
 ## Roadmap (not built yet)
 
-Tray icon + autostart, Windows installer, App Insights telemetry, cloud node on ACA, Ignite API `extract_document` tool, WhatsApp Cloud API / Zoom OAuth if the owner wants send-without-tap or cloud meeting creation.
+Tray icon + autostart, Windows installer, App Insights telemetry, desktop ↔ cloud node hand-off, WhatsApp Cloud API / Zoom OAuth if the owner wants send-without-tap or cloud meeting creation.
 
 ## Related skills
 

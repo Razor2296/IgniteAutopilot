@@ -220,9 +220,13 @@ def database_url() -> str:
 
 
 def load_mcp_registry() -> dict:
-    """Read `config/mcp_servers.json` plus the optional user registry in the data dir."""
+    """Read the versioned registry (AUTOPILOT_MCP_REGISTRY, default `mcp_servers.json`) plus the optional user registry in the data dir.
+
+    The cloud image sets AUTOPILOT_MCP_REGISTRY=mcp_servers.cloud.json: only connectors that run on Linux.
+    """
     registry: dict = {"servers": {}}
-    for path in (CONFIG_DIR / "mcp_servers.json", data_dir() / "mcp_servers.json"):
+    name = os.getenv("AUTOPILOT_MCP_REGISTRY", "").strip() or "mcp_servers.json"
+    for path in (CONFIG_DIR / Path(name).name, data_dir() / "mcp_servers.json"):
         if not path.is_file():
             continue
         try:

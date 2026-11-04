@@ -1,0 +1,15 @@
+.git
+.github
+.agents
+.cursor
+.venv*
+.pytest_cache
+.ruff_cache
+**/__pycache__
+app/tests
+app/frontend
+app/launcher.py
+app/icon.ico
+scripts
+*.md
+*.bat

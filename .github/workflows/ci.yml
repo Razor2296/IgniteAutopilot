@@ -1,0 +1,73 @@
+name: Ignite Autopilot Checks
+
+# PR checks. Merge to main → deploy-aca.yml (Azure) and deploy-cloudrun.yml (Google).
+on:
+  pull_request:
+    branches: [main, Develop]
+    paths:
+      - "app/**"
+      - "scripts/**"
+      - "requirements*.txt"
+      - "pyproject.toml"
+      - "Dockerfile"
+      - ".dockerignore"
+      - ".github/workflows/**"
+
+permissions:
+  contents: read
+
+jobs:
+  autopilot-ruff-pytest:
+    name: Autopilot — Ruff & Pytest (Windows)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          architecture: x64
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Ruff
+        run: python -m ruff check app
+
+      - name: Unit tests
+        env:
+          AUTOPILOT_DISABLE_VAULT: "1"
+        run: python -m pytest -q --tb=short
+
+  autopilot-container-smoke:
+    name: Autopilot — Container smoke (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build image
+        run: docker build -t ignite-autopilot:ci .
+
+      - name: Run and check /health
+        run: |
+          docker run -d --name autopilot -p 8765:8765 \
+            -e AUTOPILOT_ENGINE_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')" \
+            -e AUTOPILOT_RAG_ENABLED=false \
+            ignite-autopilot:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8765/health; then echo; break; fi
+            sleep 3
+          done
+          curl -fsS http://127.0.0.1:8765/health
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8765/api/status)
+          test "$code" = "401" || { echo "::error::/api/status must require the engine token (got $code)"; exit 1; }
+          docker logs autopilot 2>&1 | grep -E "MCP server (email|memory|documents) connected" | tee /dev/stderr | wc -l | grep -qx 3
+
+      - name: Container logs
+        if: always()
+        run: docker logs autopilot 2>&1 | tail -n 80 || true

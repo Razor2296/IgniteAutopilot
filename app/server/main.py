@@ -7,6 +7,7 @@ keeps running (watchers, notifications) when the window is closed.
 # Import required libraries
 import asyncio
 import hmac
+import os
 import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -36,8 +37,11 @@ TOKEN_FILE_NAME = "engine_token"  # noqa: S105
 TOKEN_HEADER = "X-Autopilot-Token"  # noqa: S105
 """Header that carries the engine token."""
 
-ENGINE_VERSION = "0.1.0"
+ENGINE_VERSION = "0.2.0"
 """Engine version reported by /health."""
+
+MIN_TOKEN_CHARS = 32
+"""Shortest engine token accepted (file or AUTOPILOT_ENGINE_TOKEN)."""
 
 # Function to return the path of the engine token file
 def token_path() -> Path:
@@ -46,12 +50,17 @@ def token_path() -> Path:
 
 # Function to return the engine token, creating a random 256-bit one on first start
 def load_or_create_token() -> str:
-    """Return the engine token, creating a random 256-bit one on first start."""
+    """Return the engine token: AUTOPILOT_ENGINE_TOKEN (cloud, from Key Vault) or a random 256-bit file token."""
+    from_env = os.getenv("AUTOPILOT_ENGINE_TOKEN", "").strip()
+    if from_env:
+        if len(from_env) < MIN_TOKEN_CHARS:
+            raise RuntimeError(f"AUTOPILOT_ENGINE_TOKEN must have at least {MIN_TOKEN_CHARS} characters")
+        return from_env
     path = token_path()
     try:
         if path.is_file():
             token = path.read_text(encoding="utf-8").strip()
-            if len(token) >= 32:
+            if len(token) >= MIN_TOKEN_CHARS:
                 return token
         token = secrets.token_urlsafe(32)
         path.write_text(token, encoding="utf-8")
