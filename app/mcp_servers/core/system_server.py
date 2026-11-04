@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import winreg
+from typing import Any
 
 import psutil
 from mcp.server.mcpserver import MCPServer
@@ -45,31 +46,36 @@ PRIORITY_APPX = (
 server = MCPServer("system", instructions="Windows machine health, processes, installed programs and launching apps.")
 
 
+def _registry_value(key: Any, name: str) -> str:
+    """Read one string value of a registry key ('' when missing)."""
+    try:
+        return str(winreg.QueryValueEx(key, name)[0])
+    except OSError:
+        logger.debug("Registry value %s missing", name)
+        return ""
+
+
 def read_installed_programs() -> list[dict[str, str]]:
     """Return installed programs (name, version, publisher, install location) from the registry."""
     programs: dict[str, dict[str, str]] = {}
     for hive, key_path in UNINSTALL_KEYS:
         try:
             key = winreg.OpenKey(hive, key_path)
-        except OSError:
+        except OSError as exc:
+            logger.debug("Uninstall key %s not available: %s", key_path, exc)
             continue
         with key:
             for index in range(winreg.QueryInfoKey(key)[0]):
                 try:
                     with winreg.OpenKey(key, winreg.EnumKey(key, index)) as sub:
-                        def value(name: str) -> str:
-                            """Read one string value of the uninstall entry ('' when missing)."""
-                            try:
-                                return str(winreg.QueryValueEx(sub, name)[0])
-                            except OSError:
-                                return ""
-                        name = value("DisplayName")
-                        if name and not value("SystemComponent") == "1":
+                        name = _registry_value(sub, "DisplayName")
+                        if name and not _registry_value(sub, "SystemComponent") == "1":
                             programs[name.lower()] = {
-                                "name": name, "version": value("DisplayVersion"),
-                                "publisher": value("Publisher"), "location": value("InstallLocation"),
+                                "name": name, "version": _registry_value(sub, "DisplayVersion"),
+                                "publisher": _registry_value(sub, "Publisher"), "location": _registry_value(sub, "InstallLocation"),
                             }
-                except OSError:
+                except OSError as exc:
+                    logger.debug("Skipping unreadable uninstall entry %d: %s", index, exc)
                     continue
     return sorted(programs.values(), key=lambda item: item["name"].lower())
 
@@ -120,7 +126,8 @@ def system_health() -> str:
     for part in psutil.disk_partitions(all=False):
         try:
             usage = psutil.disk_usage(part.mountpoint)
-        except OSError:
+        except OSError as exc:
+            logger.debug("Disk %s not readable: %s", part.mountpoint, exc)
             continue
         lines.append(f"Disk {part.mountpoint}: {usage.percent:.0f}% used, {usage.free / 2**30:.1f} GB free")
     battery = psutil.sensors_battery() if hasattr(psutil, "sensors_battery") else None
@@ -173,6 +180,7 @@ def open_app_or_file(target: str, arguments: str = "") -> str:
         else:
             os.startfile(target)  # noqa: S606 - user-requested launch, risk handled by policy
     except OSError as exc:
+        logger.warning("open_app_or_file %s failed: %s", target, exc)
         return f"Could not open {target}: {exc}"
     return f"Opened {target}"
 
@@ -188,6 +196,7 @@ def kill_process(pid: int) -> str:
         proc.terminate()
         proc.wait(timeout=10)
     except (psutil.Error, OSError) as exc:
+        logger.warning("kill_process %d failed: %s", pid, exc)
         return f"Could not terminate {pid}: {exc}"
     logger.info("kill_process %d (%s)", pid, name)
     return f"Terminated {name} ({pid})"

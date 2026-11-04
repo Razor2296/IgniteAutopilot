@@ -66,7 +66,7 @@ class Run:
             try:
                 await asyncio.wait_for(waiter.wait(), timeout=timeout)
             except asyncio.TimeoutError:
-                pass
+                logger.debug("Run %s: no new events within %.0fs (long poll)", self.run_id, timeout)
         return self.events[after:]
 
     async def request_approval(self, call_id: str, timeout: float) -> bool:
@@ -196,6 +196,7 @@ class ThreadStore:
             path.unlink()
             return True
         except FileNotFoundError:
+            logger.info("Thread %s was already deleted", thread_id)
             return False
         except OSError as exc:
             logger.error("Cannot delete thread %s: %s", thread_id, exc)

@@ -186,16 +186,20 @@ async def classify(path: Path) -> str:
 
 
 def read_table(path: Path) -> list[list[Any]]:
-    """Read the first sheet of an xlsx or a csv as a list of rows."""
-    if path.suffix.lower() == ".csv":
-        text = path.read_text(encoding="utf-8-sig", errors="replace")
-        dialect = csv.Sniffer().sniff(text[:4096], delimiters=",;\t") if text.strip() else csv.excel
-        return [row for row in csv.reader(text.splitlines(), dialect)]
-    book = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    """Read the first sheet of an xlsx or a csv as a list of rows (raises ToolError when unreadable)."""
     try:
-        return [list(row) for row in book.worksheets[0].iter_rows(values_only=True)]
-    finally:
-        book.close()
+        if path.suffix.lower() == ".csv":
+            text = path.read_text(encoding="utf-8-sig", errors="replace")
+            dialect = csv.Sniffer().sniff(text[:4096], delimiters=",;\t") if text.strip() else csv.excel
+            return [row for row in csv.reader(text.splitlines(), dialect)]
+        book = openpyxl.load_workbook(path, read_only=True, data_only=True)
+        try:
+            return [list(row) for row in book.worksheets[0].iter_rows(values_only=True)]
+        finally:
+            book.close()
+    except (OSError, ValueError, KeyError, csv.Error) as exc:
+        logger.error("Cannot read table %s: %s", path.name, exc)
+        raise ToolError(f"No pude leer {path.name}: {exc}") from exc
 
 
 async def extract_rows(path: Path, template: str) -> tuple[list[dict[str, Any]], str]:
@@ -488,7 +492,8 @@ def contract_deadlines(record: dict[str, Any]) -> list[tuple[str, date]]:
     deadlines = [("vence", end)]
     try:
         notice = int(record.get("preaviso_dias") or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError) as exc:
+        logger.warning("Contract %s has an invalid notice period: %s", record.get("archivo"), exc)
         notice = 0
     if notice:
         deadlines.append(("último día para avisar la no renovación" if record.get("renovacion_automatica") else "último día de preaviso",
@@ -552,6 +557,7 @@ async def process_inbox(max_files: int = INBOX_BATCH) -> str:
         try:
             entry = await process_file(path, "auto", ledger)
         except ToolError as exc:
+            logger.warning("Inbox file %s not processed: %s", path.name, exc)
             lines.append(f"✖ {path.name}: {exc}")
             continue
         save_ledger(ledger)
@@ -573,6 +579,7 @@ async def process_inbox(max_files: int = INBOX_BATCH) -> str:
             result, report = await run_reconciliation(list(ledger["documents"].values()), default_report(), 0.01, 60)
             lines.append("\n" + summarize(result, report))
         except ToolError as exc:
+            logger.info("Inbox reconciliation skipped: %s", exc)
             lines.append(f"\nConciliación pendiente: {exc}")
     remaining = len([p for p in candidates if file_hash(p) not in set(ledger["documents"])])
     if remaining:

@@ -95,6 +95,7 @@ def parse_amount(value: Any) -> float | None:
     try:
         amount = float(digits)
     except ValueError:
+        logger.debug("Not an amount: %r", text)
         return None
     return -amount if negative else amount
 
@@ -113,6 +114,7 @@ def parse_date(value: Any) -> date | None:
         try:
             return datetime.strptime(text, fmt).date()
         except ValueError:
+            logger.debug("Date %r does not match %s", text, fmt)
             continue
     return None
 

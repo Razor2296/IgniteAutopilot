@@ -4,6 +4,7 @@ import logging
 
 import pytest
 
+from backend.core.settings import get_settings
 from backend.processors.brains import (
     BrainError,
     from_gemini,
@@ -37,7 +38,6 @@ def test_parse_model_and_catalog(monkeypatch):
     with pytest.raises(BrainError):
         parse_model("mystery:model")
     monkeypatch.setenv("AUTOPILOT_MODELS", "anthropic:claude-opus-5-5,openai:gpt-4.1-mini")
-    from backend.core.settings import get_settings
     get_settings.cache_clear()
     assert [m["label"] for m in model_catalog()] == ["Claude Opus 5.5", "GPT-4.1 Mini"]
 

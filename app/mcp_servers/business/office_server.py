@@ -15,8 +15,6 @@ import docx
 import openpyxl
 import pptx
 import pypdf
-import pythoncom
-import win32com.client
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
@@ -24,6 +22,13 @@ from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter
 
 from mcp_servers.shared.common import backup_file, confine, setup_server_logging
+
+try:
+    import pythoncom
+    import win32com.client
+except ImportError:  # Microsoft 365 automation only exists on Windows with pywin32
+    pythoncom = None
+    win32com = None
 
 logger = setup_server_logging("office")
 
@@ -310,6 +315,8 @@ def convert_to_pdf(source: Path, target: Path) -> None:
 @server.tool(annotations=REVERSIBLE_WRITE)
 def export_pdf(path: str, output_path: str = "") -> str:
     """Export a Word, Excel or PowerPoint file to PDF with Microsoft 365 (same folder and name by default)."""
+    if pythoncom is None:
+        raise ToolError("Exportar a PDF necesita Microsoft 365 en Windows (pywin32).")
     source = _existing(path, PDF_EXPORT_SUFFIXES)
     target = confine(output_path) if output_path else source.with_suffix(".pdf")
     if target.suffix.lower() != ".pdf":

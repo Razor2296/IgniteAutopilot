@@ -10,8 +10,10 @@ requests>=2.31
 psutil>=6.0
 psycopg[binary]>=3.2
 PyJWT[crypto]>=2.8
+cryptography>=50.0.2; platform_machine != "ARM64"
+cryptography>=42.0.0,<47; platform_machine == "ARM64"
 segno>=1.6
 openpyxl>=3.1
 python-docx>=1.1
 python-pptx>=1.0
-pypdf>=5.0
+pypdf>=6.21.2

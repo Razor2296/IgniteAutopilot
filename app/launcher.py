@@ -48,7 +48,8 @@ def engine_alive() -> bool:
     """True when the engine answers /health."""
     try:
         return requests.get(engine_url("/health"), timeout=2).ok
-    except requests.RequestException:
+    except requests.RequestException as exc:
+        logger.debug("Engine not answering /health yet: %s", exc)
         return False
 
 
@@ -107,6 +108,7 @@ class DesktopBridge:
             try:
                 detail = response.json().get("detail", response.text)
             except ValueError:
+                logger.debug("Engine error body is not JSON (%s)", response.status_code)
                 detail = response.text
             return {"error": str(detail)[:300], "status": response.status_code}
         return response.json()
@@ -172,7 +174,11 @@ class DesktopBridge:
         if not str(url).lower().startswith(("http://", "https://")):
             logger.warning("Blocked non-http link: %s", str(url)[:80])
             return False
-        return webbrowser.open(url)
+        try:
+            return webbrowser.open(url)
+        except webbrowser.Error as exc:
+            logger.error("Browser could not open %s: %s", url[:80], exc)
+            return False
 
 
 def main() -> None:

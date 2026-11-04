@@ -58,7 +58,8 @@ async def open_app() -> str:
         _open("zoommtg://zoom.us/start")
         logger.info("Opened Zoom via zoommtg protocol")
         return "Zoom abierto."
-    except ToolError:
+    except ToolError as exc:
+        logger.warning("Zoom protocol unavailable (%s); opening the web client", exc)
         opened = _open("https://zoom.us/start/videomeeting")
         return f"Zoom abierto en el navegador ({opened})."
 

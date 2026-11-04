@@ -150,7 +150,8 @@ def snapshot_folder(folder: str) -> dict[str, float]:
             path = os.path.join(root, name)
             try:
                 files[path] = os.path.getmtime(path)
-            except OSError:
+            except OSError as exc:
+                logger.debug("Skipping %s during folder scan: %s", path, exc)
                 continue
             if len(files) >= FOLDER_SCAN_MAX_FILES:
                 logger.warning("Folder %s exceeds %d files; scan truncated", folder, FOLDER_SCAN_MAX_FILES)
@@ -202,9 +203,17 @@ def health_snapshot() -> dict[str, Any]:
     for part in psutil.disk_partitions(all=False):
         try:
             disks[part.mountpoint] = psutil.disk_usage(part.mountpoint).percent
-        except (PermissionError, OSError):
+        except OSError as exc:
+            logger.debug("Disk %s not readable: %s", part.mountpoint, exc)
             continue
     return {"cpu": psutil.cpu_percent(interval=0.5), "memory": psutil.virtual_memory().percent, "disks": disks}
+
+
+def health_text(snapshot: dict[str, Any]) -> str:
+    """Readable health summary: 'CPU 20% · RAM 93% · Disco C:\\ 92%'."""
+    parts = [f"CPU {snapshot.get('cpu', 0):.0f}%", f"RAM {snapshot.get('memory', 0):.0f}%"]
+    parts += [f"Disco {mount} {percent:.0f}%" for mount, percent in (snapshot.get("disks") or {}).items()]
+    return " · ".join(parts)
 
 
 class HealthWatcher:
@@ -235,7 +244,9 @@ class HealthWatcher:
         for key, title in alerts:
             if not self._cooled_down(key):
                 continue
-            await self.activity.record(ActivityRecord(kind="watcher", title=title, detail=json.dumps(self.latest, indent=2), meta={"watcher": "health", "key": key}))
+            await self.activity.record(ActivityRecord(
+                kind="watcher", title=title, detail=health_text(self.latest), meta={"watcher": "health", "key": key, **self.latest},
+            ))
             self.state.data.setdefault("health_alerts", {})[key] = datetime.now(timezone.utc).timestamp()
             raised += 1
         if raised:

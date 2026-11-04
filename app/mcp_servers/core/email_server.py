@@ -1,16 +1,23 @@
 """Email MCP server (Gmail via IMAP/SMTP with an app password).
 
 `notify_me` writes only to the user (policy: auto). `send_email` reaches third
-parties (open world, policy: approval unless "Approve for me").
+parties (open world, policy: approval unless "Approve for me"). Watcher alerts are
+not emailed automatically: `activity_report` reads them from the activity log and
+`send_activity_report` emails them to the user on demand.
 """
 
 import email
+import html
 import imaplib
+import sqlite3
+from datetime import datetime, timedelta, timezone
 from email.header import decode_header, make_header
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
+from backend.core.logging_setup import data_dir
 from backend.core.settings import get_secret, get_settings
 from backend.integrations.notifier import EmailNotifier
 from mcp_servers.shared.common import setup_server_logging
@@ -19,6 +26,9 @@ logger = setup_server_logging("email")
 
 READ = ToolAnnotations(read_only_hint=True, open_world_hint=True)
 """Annotation of tools that only read the mailbox."""
+
+READ_LOCAL = ToolAnnotations(read_only_hint=True)
+"""Reading Autopilot's own activity log."""
 
 TO_SELF = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False)
 """Writing to the user's own inbox (policy: auto)."""
@@ -31,6 +41,15 @@ IMAP_TIMEOUT_SECONDS = 30
 
 BODY_PREVIEW_CHARS = 6000
 """Characters of a message body returned by read_email."""
+
+REPORT_MAX_RECORDS = 200
+"""Most activity records included in one report."""
+
+REPORT_DETAIL_CHARS = 600
+"""Characters of each record's detail shown in a report."""
+
+ACTIVITY_KINDS = {"watcher": "Avisos automáticos", "run": "Tareas", "action": "Acciones del agente"}
+"""Record kinds a report can include, with their section titles."""
 
 server = MCPServer("email", instructions="The user's Gmail: read the inbox, notify the user, send emails.")
 notifier = EmailNotifier()
@@ -63,12 +82,21 @@ def _plain_body(message: email.message.Message) -> str:
     return payload.decode(message.get_content_charset() or "utf-8", errors="replace")
 
 
+def _logout(client: imaplib.IMAP4_SSL) -> None:
+    """Close an IMAP session; a failing logout is logged, never raised."""
+    try:
+        client.logout()
+    except (imaplib.IMAP4.error, OSError) as exc:
+        logger.debug("IMAP logout failed: %s", exc)
+
+
 @server.tool(annotations=READ)
 def list_inbox(limit: int = 10, unread_only: bool = False) -> str:
     """List the newest inbox messages: uid, date, sender, subject."""
     try:
         client = _imap()
     except (RuntimeError, imaplib.IMAP4.error, OSError) as exc:
+        logger.warning("Inbox unavailable: %s", exc)
         return f"Inbox unavailable: {exc}"
     try:
         client.select("INBOX", readonly=True)
@@ -83,10 +111,7 @@ def list_inbox(limit: int = 10, unread_only: bool = False) -> str:
         logger.error("list_inbox failed: %s", exc)
         return f"Inbox read failed: {exc}"
     finally:
-        try:
-            client.logout()
-        except (imaplib.IMAP4.error, OSError):
-            pass
+        _logout(client)
     return "\n".join(rows) or "inbox empty"
 
 
@@ -96,6 +121,7 @@ def read_email(uid: str) -> str:
     try:
         client = _imap()
     except (RuntimeError, imaplib.IMAP4.error, OSError) as exc:
+        logger.warning("Inbox unavailable: %s", exc)
         return f"Inbox unavailable: {exc}"
     try:
         client.select("INBOX", readonly=True)
@@ -107,10 +133,7 @@ def read_email(uid: str) -> str:
         logger.error("read_email %s failed: %s", uid, exc)
         return f"Read failed: {exc}"
     finally:
-        try:
-            client.logout()
-        except (imaplib.IMAP4.error, OSError):
-            pass
+        _logout(client)
     body = _plain_body(message)[:BODY_PREVIEW_CHARS]
     return f"From: {_decode(message.get('From'))}\nTo: {_decode(message.get('To'))}\nDate: {message.get('Date')}\nSubject: {_decode(message.get('Subject'))}\n\n{body}"
 
@@ -120,6 +143,85 @@ async def notify_me(subject: str, body: str) -> str:
     """Email the user (their own address) a note, reminder or report."""
     ok = await notifier.send(notifier.recipient, f"[Ignite Autopilot] {subject}"[:180], body)
     return "Sent to you." if ok else "Not sent: Gmail is not configured (app password missing)."
+
+
+def load_activity(hours: int, kinds: list[str]) -> list[dict[str, str]]:
+    """Read activity records of `kinds` from the last `hours` (read-only, newest first)."""
+    since = (datetime.now(timezone.utc) - timedelta(hours=max(1, min(hours, 24 * 31)))).isoformat()
+    marks = ",".join("?" for _ in kinds)
+    path = data_dir() / "activity.db"
+    if not path.is_file():
+        return []
+    try:
+        with sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True) as conn:
+            rows = conn.execute(
+                f"select at, kind, title, detail, meta from activity where kind in ({marks}) and at >= ? order by id desc limit ?",  # noqa: S608 - placeholders only
+                (*kinds, since, REPORT_MAX_RECORDS),
+            ).fetchall()
+    except sqlite3.Error as exc:
+        logger.error("Activity log not readable: %s", exc)
+        raise ToolError(f"No pude leer el registro de actividad: {exc}") from exc
+    return [{"at": r[0], "kind": r[1], "title": r[2], "detail": r[3], "meta": r[4]} for r in rows]
+
+
+def _when(iso: str) -> str:
+    """Local 'DD/MM HH:MM' of an ISO timestamp."""
+    try:
+        return datetime.fromisoformat(iso).astimezone().strftime("%d/%m %H:%M")
+    except ValueError:
+        logger.debug("Unreadable activity timestamp %r", iso)
+        return iso[:16]
+
+
+def _parse_kinds(kinds: str) -> list[str]:
+    """Validate a comma-separated list of record kinds."""
+    chosen = [k.strip() for k in kinds.split(",") if k.strip()] or ["watcher"]
+    unknown = [k for k in chosen if k not in ACTIVITY_KINDS]
+    if unknown:
+        raise ToolError(f"Tipos desconocidos: {', '.join(unknown)}. Usa: {', '.join(ACTIVITY_KINDS)}.")
+    return chosen
+
+
+def render_report(records: list[dict[str, str]], hours: int, kinds: list[str]) -> tuple[str, str]:
+    """Return (plain text, HTML) of an activity report grouped by kind."""
+    if not records:
+        text = f"Sin {', '.join(ACTIVITY_KINDS[k].lower() for k in kinds)} en las últimas {hours} h."
+        return text, f"<p>{html.escape(text)}</p>"
+    plain, rich = [f"Actividad de las últimas {hours} h ({len(records)} registros)"], []
+    for kind in kinds:
+        group = [r for r in records if r["kind"] == kind]
+        if not group:
+            continue
+        plain.append(f"\n{ACTIVITY_KINDS[kind]} ({len(group)})")
+        items = []
+        for record in group:
+            detail = record["detail"][:REPORT_DETAIL_CHARS]
+            plain.append(f"• {_when(record['at'])} — {record['title']}\n  {detail}")
+            items.append(f"<li><b>{html.escape(_when(record['at']))}</b> — {html.escape(record['title'])}"
+                         f"<div style='color:#667781;white-space:pre-wrap'>{html.escape(detail)}</div></li>")
+        rich.append(f"<h3>{html.escape(ACTIVITY_KINDS[kind])} ({len(group)})</h3><ul>{''.join(items)}</ul>")
+    body = f"<div style='font-family:Segoe UI,Arial,sans-serif;max-width:680px'><p>{html.escape(plain[0])}</p>{''.join(rich)}</div>"
+    return "\n".join(plain), body
+
+
+@server.tool(annotations=READ_LOCAL)
+def activity_report(hours: int = 24, kinds: str = "watcher") -> str:
+    """Show recent activity: kinds is a comma list of watcher (automatic alerts), run (tasks) and action (agent actions)."""
+    chosen = _parse_kinds(kinds)
+    text, _ = render_report(load_activity(hours, chosen), hours, chosen)
+    return text
+
+
+@server.tool(annotations=TO_SELF)
+async def send_activity_report(hours: int = 24, kinds: str = "watcher") -> str:
+    """Email the user a report of recent activity (on demand; by default the automatic alerts of the last 24 h)."""
+    chosen = _parse_kinds(kinds)
+    records = load_activity(hours, chosen)
+    plain, rich = render_report(records, hours, chosen)
+    subject = f"[Ignite Autopilot] {', '.join(ACTIVITY_KINDS[k] for k in chosen)} · últimas {hours} h ({len(records)})"
+    ok = await notifier.send(notifier.recipient, subject[:180], plain, rich)
+    logger.info("send_activity_report %s %dh -> %d records, sent=%s", ",".join(chosen), hours, len(records), ok)
+    return f"Te envié el reporte ({len(records)} registros)." if ok else "No se envió: Gmail no está configurado."
 
 
 @server.tool(annotations=TO_OTHERS)

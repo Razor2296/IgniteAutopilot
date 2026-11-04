@@ -93,7 +93,11 @@ async def _poll(client: httpx.AsyncClient, url: str, key: str, job_id: str, dead
 async def extract(path: Path, template: str) -> dict[str, Any]:
     """Extract one file with an Ignite API template; returns the raw response (with `extracted_info`)."""
     url, key = _config()
-    data = path.read_bytes()
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        logger.error("Cannot read %s for Ignite API: %s", path, exc)
+        raise ToolError(f"No pude leer {path.name}: {exc}") from exc
     if not data:
         raise ToolError(f"{path.name} está vacío.")
     if len(data) > MAX_UPLOAD_BYTES:

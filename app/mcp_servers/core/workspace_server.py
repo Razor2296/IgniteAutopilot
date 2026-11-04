@@ -12,6 +12,7 @@ import subprocess
 from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 from mcp_servers.shared.common import NO_WINDOW, backup_file, confine, setup_server_logging, workspace_roots
@@ -78,7 +79,8 @@ def list_dir(path: str, depth: int = 1) -> str:
         for name in sorted(files):
             try:
                 size = os.path.getsize(os.path.join(current, name))
-            except OSError:
+            except OSError as exc:
+                logger.debug("Size of %s unavailable: %s", name, exc)
                 size = -1
             lines.append(f"{indent}{name} ({size} B)")
         if len(lines) > 1500:
@@ -92,9 +94,13 @@ def list_dir(path: str, depth: int = 1) -> str:
 def read_file(path: str, start_line: int = 1, max_lines: int = 400) -> str:
     """Read a text file with line numbers, from `start_line` (1-based), up to `max_lines`."""
     target = confine(path)
-    if target.stat().st_size > MAX_FILE_BYTES:
-        return f"{target} is larger than {MAX_FILE_BYTES // (1024 * 1024)} MB; read it in another way"
-    lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+    try:
+        if target.stat().st_size > MAX_FILE_BYTES:
+            return f"{target} is larger than {MAX_FILE_BYTES // (1024 * 1024)} MB; read it in another way"
+        lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError as exc:
+        logger.warning("read_file %s failed: %s", target, exc)
+        raise ToolError(f"Cannot read {target}: {exc}") from exc
     start = max(1, start_line)
     end = min(len(lines), start - 1 + max(1, min(max_lines, MAX_READ_LINES)))
     body = "\n".join(f"{index:>6}|{lines[index - 1]}" for index in range(start, end + 1))
@@ -106,7 +112,11 @@ def read_file(path: str, start_line: int = 1, max_lines: int = 400) -> str:
 def search_text(path: str, pattern: str, glob: str = "*", max_results: int = 50) -> str:
     """Search a regex in text files under `path` matching `glob`; returns file:line: text."""
     root = confine(path)
-    regex = re.compile(pattern)
+    try:
+        regex = re.compile(pattern)
+    except re.error as exc:
+        logger.warning("search_text invalid regex %r: %s", pattern, exc)
+        raise ToolError(f"Invalid regex: {exc}") from exc
     limit = max(1, min(max_results, MAX_SEARCH_RESULTS))
     hits: list[str] = []
     for current, dirs, files in os.walk(root):
@@ -124,7 +134,8 @@ def search_text(path: str, pattern: str, glob: str = "*", max_results: int = 50)
                             hits.append(f"{file_path}:{number}: {line.strip()[:240]}")
                             if len(hits) >= limit:
                                 return "\n".join(hits) + "\n… (limit reached)"
-            except OSError:
+            except OSError as exc:
+                logger.debug("search_text skipped %s: %s", file_path, exc)
                 continue
     logger.info("search_text %r under %s -> %d hits", pattern, root, len(hits))
     return "\n".join(hits) or "no matches"
@@ -134,9 +145,13 @@ def search_text(path: str, pattern: str, glob: str = "*", max_results: int = 50)
 def write_file(path: str, content: str) -> str:
     """Create or overwrite a text file (the previous version is backed up)."""
     target = confine(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    backup = _backup(target)
-    target.write_text(content, encoding="utf-8")
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        backup = _backup(target)
+        target.write_text(content, encoding="utf-8")
+    except OSError as exc:
+        logger.error("write_file %s failed: %s", target, exc)
+        raise ToolError(f"Cannot write {target}: {exc}") from exc
     logger.info("write_file %s (%d chars, backup=%s)", target, len(content), bool(backup))
     return f"Wrote {target} ({len(content)} chars)." + (f" Backup: {backup}" if backup else " New file.")
 
@@ -145,12 +160,16 @@ def write_file(path: str, content: str) -> str:
 def edit_file(path: str, old_text: str, new_text: str) -> str:
     """Replace one exact, unique occurrence of `old_text` with `new_text` (backup kept)."""
     target = confine(path)
-    original = target.read_text(encoding="utf-8")
-    count = original.count(old_text)
-    if count != 1:
-        return f"old_text must match exactly once; found {count} matches. Read the file and use a longer snippet."
-    backup = _backup(target)
-    target.write_text(original.replace(old_text, new_text, 1), encoding="utf-8")
+    try:
+        original = target.read_text(encoding="utf-8")
+        count = original.count(old_text)
+        if count != 1:
+            return f"old_text must match exactly once; found {count} matches. Read the file and use a longer snippet."
+        backup = _backup(target)
+        target.write_text(original.replace(old_text, new_text, 1), encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        logger.error("edit_file %s failed: %s", target, exc)
+        raise ToolError(f"Cannot edit {target}: {exc}") from exc
     logger.info("edit_file %s (backup %s)", target, backup)
     return f"Edited {target}. Backup: {backup}"
 
@@ -167,8 +186,10 @@ def run_command(command: str, cwd: str, timeout_seconds: int = 120) -> str:
             cwd=folder, capture_output=True, text=True, timeout=timeout, encoding="utf-8", errors="replace", creationflags=NO_WINDOW,
         )
     except subprocess.TimeoutExpired:
+        logger.warning("run_command timed out after %ds", timeout)
         return f"Command timed out after {timeout}s"
     except OSError as exc:
+        logger.error("run_command could not start: %s", exc)
         return f"Command could not start: {exc}"
     output = (proc.stdout or "") + (("\n[stderr]\n" + proc.stderr) if proc.stderr else "")
     if len(output) > COMMAND_OUTPUT_CHARS:
@@ -182,12 +203,16 @@ def delete_path(path: str) -> str:
     target = confine(path)
     if target in workspace_roots():
         return "Refusing to delete a workspace root."
-    if target.is_dir():
-        target.rmdir()
-        logger.info("delete_path removed empty folder %s", target)
-        return f"Deleted empty folder {target}"
-    backup = _backup(target)
-    target.unlink()
+    try:
+        if target.is_dir():
+            target.rmdir()
+            logger.info("delete_path removed empty folder %s", target)
+            return f"Deleted empty folder {target}"
+        backup = _backup(target)
+        target.unlink()
+    except OSError as exc:
+        logger.error("delete_path %s failed: %s", target, exc)
+        raise ToolError(f"Cannot delete {target}: {exc}") from exc
     logger.info("delete_path removed %s (backup %s)", target, backup)
     return f"Deleted {target}. Backup: {backup}"
 

@@ -90,7 +90,11 @@ def write_qr_page(challenge_url: str, message: str = "", done: bool = False) -> 
         f"<!DOCTYPE html><html lang='es'><head><meta charset='utf-8'>{refresh}<title>Steam · Ignite Autopilot</title></head>"
         f"<body style='font-family:Segoe UI,sans-serif;background:#1b2838;color:#c7d5e0;padding:40px;text-align:center'>{body}</body></html>"
     )
-    path.write_text(page, encoding="utf-8")
+    try:
+        path.write_text(page, encoding="utf-8")
+    except OSError as exc:
+        logger.error("Cannot write the Steam sign-in page: %s", exc)
+        raise ToolError(f"No pude preparar la página de inicio de sesión de Steam: {exc}") from exc
     return path
 
 
@@ -110,7 +114,8 @@ async def _post(path: str, data: dict[str, Any]) -> dict[str, Any]:
         raise ToolError(f"Steam rechazó {path.split('/')[-1]} (HTTP {response.status_code}, código {eresult}).")
     try:
         return (response.json() or {}).get("response") or {}
-    except ValueError:
+    except ValueError as exc:
+        logger.warning("Steam service %s returned non-JSON: %s", path, exc)
         return {}
 
 

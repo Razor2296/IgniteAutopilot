@@ -11,19 +11,30 @@ import os
 import re
 import sqlite3
 import subprocess
-import winreg
 from typing import Any
 
 import psutil
 import psycopg
-import pyodbc
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 from mcp_servers.shared.common import NO_WINDOW, confine, setup_server_logging
 
+try:
+    import winreg
+except ImportError:  # SQL Server discovery is Windows-only; Neon and SQLite work anywhere
+    winreg = None
+
+try:
+    import pyodbc
+except ImportError:  # SQL Server needs the ODBC driver and pyodbc
+    pyodbc = None
+
 logger = setup_server_logging("databases")
+
+DB_ERRORS: tuple[type[Exception], ...] = (psycopg.Error, sqlite3.Error) + ((pyodbc.Error,) if pyodbc is not None else ())
+"""Driver errors a query can raise (pyodbc only when installed)."""
 
 READ = ToolAnnotations(read_only_hint=True)
 """Annotation of tools that only read."""
@@ -90,7 +101,10 @@ def _safe_name(name: str) -> str:
 
 def sqlserver_instances() -> list[dict[str, str]]:
     """Return local SQL Server instances with their ODBC server name and service status."""
-    instances = []
+    instances: list[dict[str, str]] = []
+    if winreg is None:
+        logger.info("SQL Server discovery skipped: not on Windows")
+        return instances
     try:
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Microsoft SQL Server\Instance Names\SQL") as key:
             for index in range(winreg.QueryInfoKey(key)[1]):
@@ -98,7 +112,8 @@ def sqlserver_instances() -> list[dict[str, str]]:
                 service = "MSSQLSERVER" if name == "MSSQLSERVER" else f"MSSQL${name}"
                 try:
                     status = psutil.win_service_get(service).status()
-                except (psutil.Error, OSError):
+                except (psutil.Error, OSError) as exc:
+                    logger.warning("Service %s status unknown: %s", service, exc)
                     status = "desconocido"
                 server_name = "localhost" if name == "MSSQLSERVER" else f"localhost\\{name}"
                 instances.append({"instance": name, "server": server_name, "service": service, "status": status})
@@ -109,6 +124,8 @@ def sqlserver_instances() -> list[dict[str, str]]:
 
 def _sqlserver_driver() -> str:
     """Return the best installed SQL Server ODBC driver."""
+    if pyodbc is None:
+        raise ToolError("SQL Server necesita pyodbc y el driver ODBC de Microsoft en este equipo.")
     installed = set(pyodbc.drivers())
     for driver in SQLSERVER_DRIVERS:
         if driver in installed:
@@ -151,7 +168,11 @@ def _sqlite(path: str, read_only: bool) -> sqlite3.Connection:
     if not target.is_file():
         raise ToolError(f"No existe {target}.")
     mode = "ro" if read_only else "rw"
-    return sqlite3.connect(f"file:{target.as_posix()}?mode={mode}", uri=True, timeout=CONNECT_TIMEOUT_SECONDS)
+    try:
+        return sqlite3.connect(f"file:{target.as_posix()}?mode={mode}", uri=True, timeout=CONNECT_TIMEOUT_SECONDS)
+    except sqlite3.Error as exc:
+        logger.error("Cannot open SQLite %s: %s", target, exc)
+        raise ToolError(f"No pude abrir {target.name}: {exc}") from exc
 
 
 def _open(connection: str, database: str, read_only: bool) -> tuple[Any, str]:
@@ -196,7 +217,7 @@ def run_sql(connection: str, sql: str, database: str = "", params: tuple = (), m
         elif not read_only:
             conn.commit()
         return result
-    except (pyodbc.Error, psycopg.Error, sqlite3.Error) as exc:
+    except DB_ERRORS as exc:
         conn.rollback()
         logger.warning("SQL on %s failed: %s", kind, exc)
         raise ToolError(f"{kind} rechazó la consulta: {str(exc)[:400]}") from exc

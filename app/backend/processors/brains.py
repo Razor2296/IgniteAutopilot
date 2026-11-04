@@ -184,7 +184,8 @@ def from_openai(message: dict[str, Any]) -> BrainReply:
     for call in message.get("tool_calls") or []:
         try:
             arguments = json.loads(call["function"].get("arguments") or "{}")
-        except ValueError:
+        except ValueError as exc:
+            logger.warning("Tool call %s has invalid JSON arguments (%s); sending {}", call["function"].get("name"), exc)
             arguments = {}
         blocks.append({"type": "tool_use", "id": call.get("id") or f"call_{uuid.uuid4().hex[:16]}", "name": call["function"]["name"], "input": arguments})
     if message.get("reasoning_content") and blocks:
