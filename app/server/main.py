@@ -16,9 +16,10 @@ import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 
 from backend.core.activity import ActivityLog
+from backend.core.attachments import AttachmentError, grant, save_upload
 from backend.core.logging_setup import configure_logging, data_dir, get_logger
 from backend.core.runs import RunStore, ThreadStore, is_safe_id, new_id
-from backend.core.schemas import ApprovalDecision, RunRequest, TranscribeRequest
+from backend.core.schemas import ApprovalDecision, AttachRequest, RunRequest, TranscribeRequest, UploadRequest
 from backend.core.settings import get_settings, load_mcp_registry
 from backend.integrations.notifier import EmailNotifier
 from backend.integrations.watchers import WatcherManager
@@ -243,6 +244,26 @@ async def voice_note(voice_id: str) -> dict:
     if note is None:
         raise HTTPException(status_code=404, detail="voice note not found")
     return {"audio_base64": note[0], "mime_type": note[1]}
+
+
+# Endpoint to attach local files or folders (picked, dropped or pasted) and grant the MCP servers access.
+@app.post("/api/attachments", dependencies=[Depends(require_token)])
+async def attach(request: AttachRequest) -> dict:
+    """Attach existing local files or folders and return their chip records."""
+    try:
+        return {"attachments": await asyncio.to_thread(grant, request.paths)}
+    except AttachmentError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+# Endpoint to store pasted or dropped bytes that have no disk path (screenshots, browser images).
+@app.post("/api/uploads", dependencies=[Depends(require_token)])
+async def upload(request: UploadRequest) -> dict:
+    """Store pasted or dropped bytes under the uploads folder and return the chip record."""
+    try:
+        return {"attachment": await asyncio.to_thread(save_upload, request.name, request.data_base64)}
+    except AttachmentError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 # Endpoint to return the newest activity records.

@@ -112,6 +112,7 @@ class Settings(BaseModel):
     model: str = Field(description="Default `provider:model` that drives the agent loop.")
     models: list[str] = Field(description="Selectable `provider:model` ids shown in the model picker.")
     azure_openai_api_version: str = Field(description="Azure OpenAI Chat Completions api-version.")
+    openai_responses_models: list[str] = Field(description="Azure OpenAI deployments called through the Responses API (models whose tool calling is Responses-only).")
     max_tokens: int = Field(description="Max output tokens per Claude call.")
     max_steps: int = Field(description="Max tool-use iterations per run.")
     approval_timeout_seconds: int = Field(description="How long a run waits for an approval decision.")
@@ -151,6 +152,9 @@ def get_settings() -> Settings:
         model=os.getenv("AUTOPILOT_MODEL", "anthropic:claude-sonnet-5-5"),
         models=[item.strip() for item in os.getenv("AUTOPILOT_MODELS", "anthropic:claude-sonnet-5-5").split(",") if item.strip()],
         azure_openai_api_version=os.getenv("AUTOPILOT_AZURE_OPENAI_API_VERSION", "2024-10-21"),
+        openai_responses_models=[
+            item.strip() for item in os.getenv("AUTOPILOT_OPENAI_RESPONSES_MODELS", "gpt-6.1-sol").split(",") if item.strip()
+        ],
         max_tokens=_env_int("AUTOPILOT_MAX_TOKENS", 8192),
         max_steps=_env_int("AUTOPILOT_MAX_STEPS", 25),
         approval_timeout_seconds=_env_int("AUTOPILOT_APPROVAL_TIMEOUT_SECONDS", 900),

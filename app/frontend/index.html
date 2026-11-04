@@ -62,6 +62,12 @@
 
     <!-- Main -->
     <main class="main">
+        <div class="drop-overlay" id="drop-overlay" hidden>
+            <div class="drop-card">
+                <svg viewBox="0 0 24 24"><path d="M12 15V3M7 8l5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+                <div>Suelta archivos o carpetas para adjuntarlos</div>
+            </div>
+        </div>
         <!-- Chat view -->
         <section class="view active" id="view-chats">
             <header class="chat-header" id="chat-header" hidden>
@@ -119,11 +125,25 @@
                             <svg class="send-icon" viewBox="0 0 24 24"><path d="M2.01 21 23 12 2.01 3 2 10l15 2-15 2z"/></svg>
                         </button>
                     </div>
+                    <div class="attachments" id="attachments" hidden></div>
                     <textarea id="input" rows="1" placeholder="Pídele lo que sea a Autopilot" autocomplete="off"></textarea>
                     <div class="composer-bar">
-                        <button class="icon-btn round" id="attach-btn" title="Agregar carpeta o archivo al contexto">
-                            <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
-                        </button>
+                        <div class="attach-wrap">
+                            <button class="icon-btn round" id="attach-btn" title="Adjuntar archivos o carpetas">
+                                <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+                            </button>
+                            <div class="attach-menu" id="attach-menu" role="menu" hidden>
+                                <button class="attach-item" data-attach="files" role="menuitem">
+                                    <span class="attach-item-icon files"><svg viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/></svg></span>
+                                    <span>Archivos</span>
+                                </button>
+                                <button class="attach-item" data-attach="folder" role="menuitem">
+                                    <span class="attach-item-icon folder"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></span>
+                                    <span>Carpeta</span>
+                                </button>
+                                <div class="attach-hint">También puedes arrastrarlos aquí o pegarlos con Ctrl+V</div>
+                            </div>
+                        </div>
                         <label class="approve-toggle" title="Ejecutar acciones destructivas y externas sin preguntar">
                             <input type="checkbox" id="approve-for-me">
                             <span class="toggle-track"><span class="toggle-thumb"></span></span>

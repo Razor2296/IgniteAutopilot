@@ -4,6 +4,8 @@ Your personal autonomous agent for Windows, the **agent** of the Ignite family (
 
 Everything it can touch goes through **MCP**. The window looks like **Codex** and behaves like **WhatsApp** (voice notes, read-aloud replies, call mode), keeping the essence of Ignite Chat.
 
+Attach **files or folders** with the composer's "+" (Archivos / Carpeta), by **dragging** them onto the window or by **pasting** (Ctrl+V, including screenshots). Attaching gives Autopilot access to that path, even outside your workspace folders; screenshots and other pasted bytes are kept in `%LOCALAPPDATA%\IgniteAutopilot\uploads`.
+
 ## Install it
 
 Download `IgniteAutopilot_Setup.exe` from the **installer-latest** pre-release of this repository (rebuilt on every PR) and run it: per-user install (no admin) in `%LOCALAPPDATA%\Programs\Ignite Autopilot`, optional desktop icon and **engine autostart with Windows** (watchers and notifications run in the background, no window). Your data in `%LOCALAPPDATA%\IgniteAutopilot` survives reinstalls. Build it locally with `.\packaging\build_installer.ps1` (needs Inno Setup 6).
@@ -47,10 +49,10 @@ The model is chosen in the composer (Codex-style picker). Each provider translat
 | Provider | Models | Key (Key Vault) |
 |---|---|---|
 | Anthropic | Claude Sonnet 5.5 (default), Opus 5.5, Fable 5.1, Haiku 5.5 | `ANTHROPIC-API-KEY` |
-| Azure OpenAI | GPT-4.1 Mini | `AZURE-OPENAI-API-KEY`, `AZURE-OPENAI-ENDPOINT` |
+| Azure OpenAI | GPT-4.1 Mini (GPT-6.1 Terra and Sol pending quota; Sol goes through the Responses API) | `AZURE-OPENAI-API-KEY`, `AZURE-OPENAI-ENDPOINT` |
 | Google Gemini | Gemini 4 Argon, Gemini 3.8 Flash | `GEMINI-API-KEY` |
 | xAI Grok | Grok 4.7, Grok 4.6 | `GROK-API-KEY` |
-| DeepSeek | DeepSeek Flash, DeepSeek V4 Pro | `DEEPSEEK-API-KEY` |
+| DeepSeek | DeepSeek V4.1 Flash, DeepSeek V4 Pro | `DEEPSEEK-API-KEY` |
 
 ## What is connected
 
@@ -119,7 +121,7 @@ Merging to `main` builds the Linux image (`Dockerfile`) and deploys the **headle
 
 ## Data on this PC
 
-`%LOCALAPPDATA%\IgniteAutopilot`: `activity.db`, threads, logs, `backups/` (every file Autopilot overwrites), voice notes, `documents/` (extraction ledger, contracts registry), Steam wishlist tracking, encrypted tokens, engine token, venv.
+`%LOCALAPPDATA%\IgniteAutopilot`: `activity.db`, threads, logs, `backups/` (every file Autopilot overwrites), voice notes, `uploads/` (pasted or dropped bytes) and `attachment_grants.json` (paths you attached), `documents/` (extraction ledger, contracts registry), Steam wishlist tracking, encrypted tokens, engine token, venv.
 
 ## Tests
 

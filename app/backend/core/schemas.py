@@ -2,7 +2,7 @@
 
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -47,6 +47,28 @@ class ServerStatus(BaseModel):
     tools: list[ToolInfo] = Field(default_factory=list, description="Tools the server exposes.")
 
 
+class Attachment(BaseModel):
+    """A file or folder attached in the composer (already granted to the MCP servers)."""
+
+    path: str = Field(min_length=1, max_length=1024, description="Absolute local path.")
+    name: str = Field(default="", max_length=260, description="File or folder name shown on the chip.")
+    kind: Literal["file", "folder"] = Field(default="file", description="Whether the path is a file or a folder.")
+    size: int = Field(default=0, ge=0, description="File size in bytes (0 for folders).")
+
+
+class AttachRequest(BaseModel):
+    """Paths picked, dropped or pasted in the composer."""
+
+    paths: list[str] = Field(min_length=1, max_length=50, description="Existing local files or folders to attach.")
+
+
+class UploadRequest(BaseModel):
+    """Bytes pasted or dropped without a disk path (screenshots, images from a browser)."""
+
+    name: str = Field(min_length=1, max_length=260, description="Original file name.")
+    data_base64: str = Field(min_length=1, max_length=36_000_000, description="Base64 bytes (a data: URL prefix is accepted).")
+
+
 class RunRequest(BaseModel):
     """A user instruction that starts an agent run."""
 
@@ -58,6 +80,7 @@ class RunRequest(BaseModel):
     voice_id: str = Field(default="", pattern=r"^(vn_[0-9a-f]{20})?$", description="Stored voice note replayed in the history.")
     voice_seconds: float = Field(default=0, ge=0, le=3600, description="Duration of the voice note.")
     model: str = Field(default="", max_length=80, description="`provider:model` chosen in the picker; empty uses the default.")
+    attachments: list[Attachment] = Field(default_factory=list, max_length=50, description="Files and folders attached to this message.")
 
 
 class TranscribeRequest(BaseModel):

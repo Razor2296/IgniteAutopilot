@@ -10,6 +10,7 @@ from pathlib import Path
 
 from mcp.server.mcpserver.exceptions import ToolError
 
+from backend.core.attachments import granted_roots
 from backend.core.logging_setup import quiet_third_party_loggers
 
 logger = logging.getLogger(__name__)
@@ -49,7 +50,7 @@ def backup_file(path: Path) -> str:
     return str(target)
 
 
-def workspace_roots() -> list[Path]:
+def configured_roots() -> list[Path]:
     """Return the resolved workspace roots from `AUTOPILOT_WORKSPACE_ROOTS`."""
     roots = []
     for raw in os.getenv("AUTOPILOT_WORKSPACE_ROOTS", "").split(";"):
@@ -59,6 +60,12 @@ def workspace_roots() -> list[Path]:
             except OSError as exc:
                 logger.warning("Ignoring workspace root %r: %s", raw, exc)
     return roots
+
+
+def workspace_roots() -> list[Path]:
+    """Return the configured roots plus the uploads folder and every path the user attached (read on each call)."""
+    roots = configured_roots()
+    return roots + [path for path in granted_roots() if path not in roots]
 
 
 def confine(path: str, roots: list[Path] | None = None) -> Path:
