@@ -39,9 +39,9 @@ HTTP_TIMEOUT_SECONDS = 180
 MODEL_LABELS = {
     "claude-fable-5-1": "Claude Fable 5.1", "claude-opus-5-5": "Claude Opus 5.5",
     "claude-sonnet-5-5": "Claude Sonnet 5.5", "claude-haiku-5-5": "Claude Haiku 5.5",
-    "gpt-4.1-mini": "GPT-4.1 Mini", "gpt-6.1-sol": "GPT-6.1 Sol",
+    "gpt-4.1-mini": "GPT-4.1 Mini", "gpt-6.1-sol": "GPT-6.1 Sol", "gpt-6.1-terra": "GPT-6.1 Terra",
     "gemini-4-argon": "Gemini 4 Argon", "gemini-3.8-flash": "Gemini 3.8 Flash",
-    "grok-4.7": "Grok 4.7", "grok-4.6": "Grok 4.6", "deepseek-flash": "DeepSeek Flash", "deepseek-v4-pro": "DeepSeek V4 Pro",
+    "grok-4.7": "Grok 4.7", "grok-4.6": "Grok 4.6", "deepseek-flash": "DeepSeek V4.1 Flash", "deepseek-v4-pro": "DeepSeek V4 Pro",
 }
 """Friendly names shown in the model picker."""
 
@@ -202,8 +202,73 @@ def openai_target(endpoint: str, model: str) -> tuple[str, dict[str, str]]:
     return f"{base}/openai/deployments/{model}/chat/completions", {"api-version": get_settings().azure_openai_api_version}
 
 
+def responses_url(endpoint: str) -> str:
+    """Return the Responses API URL; it only exists on the v1 surface (`.../openai/v1/responses`)."""
+    return f"{endpoint.rstrip('/').split('/openai', 1)[0]}/openai/v1/responses"
+
+
+def to_responses(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Convert the history to Responses API input items.
+
+    Reasoning items kept in `_openai_reasoning` go back before the turn's function calls:
+    with `store: false`, reasoning models need their encrypted reasoning within a tool-calling turn.
+    """
+    items: list[dict[str, Any]] = []
+    for message in messages:
+        content = message.get("content")
+        if isinstance(content, str):
+            items.append({"role": message["role"], "content": content})
+            continue
+        if message["role"] == "assistant":
+            for block in content:
+                items.extend(block.get("_openai_reasoning") or [])
+            text = "\n".join(b["text"] for b in content if b.get("type") == "text" and b.get("text"))
+            if text:
+                items.append({"role": "assistant", "content": text})
+            items.extend(
+                {"type": "function_call", "call_id": b["id"], "name": b["name"], "arguments": json.dumps(b.get("input") or {})}
+                for b in content if b.get("type") == "tool_use"
+            )
+        else:
+            for block in content:
+                if block.get("type") == "tool_result":
+                    items.append({"type": "function_call_output", "call_id": block["tool_use_id"], "output": _result_text(block)})
+                elif block.get("type") == "text":
+                    items.append({"role": "user", "content": block.get("text", "")})
+    return items
+
+
+def from_responses(data: dict[str, Any]) -> BrainReply:
+    """Convert a Responses API result to Anthropic-style blocks (reasoning items ride on the first block)."""
+    blocks: list[dict[str, Any]] = []
+    reasoning: list[dict[str, Any]] = []
+    for item in data.get("output") or []:
+        kind = item.get("type")
+        if kind == "reasoning":
+            reasoning.append({k: item[k] for k in ("type", "id", "summary", "encrypted_content") if k in item})
+        elif kind == "message":
+            text = "".join(part.get("text", "") for part in item.get("content") or [] if part.get("type") == "output_text")
+            if text:
+                blocks.append({"type": "text", "text": text})
+        elif kind == "function_call":
+            try:
+                arguments = json.loads(item.get("arguments") or "{}")
+            except ValueError as exc:
+                logger.warning("Tool call %s has invalid JSON arguments (%s); sending {}", item.get("name"), exc)
+                arguments = {}
+            blocks.append({"type": "tool_use", "id": item.get("call_id") or f"call_{uuid.uuid4().hex[:16]}", "name": item["name"], "input": arguments})
+    if reasoning and blocks:
+        blocks[0]["_openai_reasoning"] = reasoning
+    if any(b["type"] == "tool_use" for b in blocks):
+        return BrainReply(blocks, "tool_use")
+    return BrainReply(blocks, "max_tokens" if data.get("status") == "incomplete" else "end_turn")
+
+
 class OpenAIBrain:
-    """Azure OpenAI (Foundry) Chat Completions with function calling; model id = deployment name."""
+    """Azure OpenAI (Foundry) with function calling; model id = deployment name.
+
+    Chat Completions by default; deployments in `openai_responses_models` use the Responses API.
+    """
 
     async def step(self, model: str, system: str, tools: list[dict], messages: list[dict], max_tokens: int) -> BrainReply:
         """Run one Azure OpenAI turn."""
@@ -211,6 +276,8 @@ class OpenAIBrain:
         key = get_secret("AZURE_OPENAI_API_KEY")
         if not (endpoint and key):
             raise BrainError("Azure OpenAI no está configurado (endpoint o clave faltante).")
+        if model in get_settings().openai_responses_models:
+            return await self._responses_step(endpoint, key, model, system, tools, messages, max_tokens)
         body: dict[str, Any] = {
             "messages": to_openai(system, messages),
             "tools": [{"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["input_schema"]}} for t in tools],
@@ -230,6 +297,30 @@ class OpenAIBrain:
             logger.error("Azure OpenAI call failed: %s", detail)
             raise BrainError(f"Azure OpenAI no respondió: {detail[:200]}") from exc
         return from_openai(message)
+
+    async def _responses_step(
+        self, endpoint: str, key: str, model: str, system: str, tools: list[dict], messages: list[dict], max_tokens: int,
+    ) -> BrainReply:
+        """Run one turn through the Responses API (stateless: `store` off, encrypted reasoning echoed back)."""
+        body: dict[str, Any] = {
+            "model": model,
+            "instructions": system,
+            "input": to_responses(messages),
+            "tools": [{"type": "function", "name": t["name"], "description": t["description"], "parameters": t["input_schema"]} for t in tools],
+            "max_output_tokens": max_tokens,
+            "store": False,
+            "include": ["reasoning.encrypted_content"],
+        }
+        try:
+            async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SECONDS) as client:
+                response = await client.post(responses_url(endpoint), json=body, headers={"api-key": key})
+            response.raise_for_status()
+            data = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            detail = exc.response.text[:200] if isinstance(exc, httpx.HTTPStatusError) else str(exc)
+            logger.error("Azure OpenAI Responses call failed: %s", detail)
+            raise BrainError(f"Azure OpenAI no respondió: {detail[:200]}") from exc
+        return from_responses(data)
 
 
 # ---------------------------------------------------------------- xAI Grok / DeepSeek (OpenAI-compatible)
