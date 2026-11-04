@@ -35,7 +35,7 @@ Tests live in `app/tests/unit/<layer>/`, one folder per backend layer (same as I
 - `processors/` — `test_agent_loop.py`, `test_brains.py`, `test_compatible_brains.py` (Grok/DeepSeek), `test_action_tracking.py` (every tool call tracked, per-action email policy, run summary lists all actions, friendly approval fields). `server/` — `test_server_auth.py`, `test_cloud_runtime.py`. `voice/` — `test_voice_processor.py`.
 - `tools/` — `test_mcp_host.py`, `test_memory.py`, `test_guardrails.py` (PII redacted, business data kept). `integrations/` — `test_notifier.py`, `test_watchers.py` (MCP tool watches: no approval-needing tools, empty output silent).
 - `mcp_servers/` — `test_confinement.py`, `test_spotify.py`, `test_apple_music.py`, `test_steam.py`, `test_steam_wishlist.py`, `test_steam_session.py`, `test_whatsapp_zoom.py`, `test_office.py`, `test_databases.py` (read-only SQL guard), `test_reconciliation.py`, `test_documents.py` (Ignite API mocked).
-- `frontend/` — `test_frontend_assets.py` (assets resolve, sanitizer before app.js, no `innerHTML +=`, every enabled connector has a thinking phrase).
+- `frontend/` — `test_window_and_welcome.py` (window fits the screen, composer never off-screen, horizontal send icon, display-only welcome), `test_frontend_assets.py` (assets resolve, sanitizer before app.js, no `innerHTML +=`, every enabled connector has a thinking phrase).
 - Pre-push gate: `& "$env:LOCALAPPDATA\IgniteAutopilot\venv\Scripts\python.exe" -m pytest` → 0 failed and `... -m ruff check app` → clean. CI repeats both on Windows plus a Linux container smoke test.
 
 ## Related skills

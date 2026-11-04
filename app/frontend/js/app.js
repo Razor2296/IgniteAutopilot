@@ -74,6 +74,18 @@
         destructive: 'puede cambiar o borrar algo que no se deshace solo',
         external: 'sale de tu PC: afecta a otras personas, servicios o dinero',
     };
+    // What the welcome bubble offers, filtered by the connectors that are actually connected.
+    const WELCOME_CAPABILITIES = [
+        ['workspace', 'Trabajar en tus archivos y tu código'],
+        ['office', 'Crear y leer Word, Excel, PowerPoint y PDF'],
+        ['documents', 'Procesar facturas, conciliar pagos y vigilar contratos con Ignite API'],
+        ['databases', 'Consultar tus bases de datos (SQL Server, Neon, SQLite)'],
+        ['email', 'Revisar tu Gmail y mandarte reportes cuando los pidas'],
+        ['system', 'Revisar tu equipo y abrir tus programas'],
+        ['spotify', 'Armar playlists y poner música en Spotify'],
+        ['steam', 'Cuidar tu wishlist y tu carrito de Steam'],
+        ['memory', 'Recordar lo que hacemos juntos'],
+    ];
     const PHRASE_ROTATE_MS = 2400;
     const MAX_RECORD_MS = 5 * 60 * 1000;
     const VOICE_BARS = [6, 10, 16, 12, 22, 14, 8, 20, 18, 12, 24, 16, 10, 18, 14, 22, 8, 12, 16, 10, 6, 14, 20, 9, 13, 7];
@@ -332,19 +344,48 @@
     function buildEmptyState() {
         const node = el('div', 'empty-state');
         node.id = 'empty-state';
-        node.innerHTML = '<div class="empty-logo"><img src="logo.png" alt="Ignite Autopilot"></div><h1 id="empty-title"></h1><div class="suggestions" id="suggestions"></div>';
+        node.innerHTML = '<div class="empty-logo"><img src="logo.png" alt="Ignite Autopilot"></div><div class="welcome" id="welcome"></div><div class="suggestions" id="suggestions"></div>';
         return node;
     }
 
-    function renderEmptyTitle() {
-        const title = $('#empty-title');
-        if (!title) return;
+    function greetingWord() {
+        const hour = new Date().getHours();
+        return hour < 12 ? 'Buenos días' : hour < 19 ? 'Buenas tardes' : 'Buenas noches';
+    }
+
+    // Welcome bubble for an empty task (like Ignite Chat): shown only, never stored in the thread nor sent to the model.
+    function renderWelcome() {
+        const box = $('#welcome');
+        if (!box) return;
         const name = state.status && state.status.profile && state.status.profile.name;
-        if (state.project) {
-            title.innerHTML = `¿Qué hacemos en <u id="empty-project">${escapeHtml(baseName(state.project))}</u>?`;
-        } else {
-            title.textContent = name ? `¿Qué hacemos hoy, ${name}?` : '¿Qué hacemos hoy?';
+        const connected = new Set(((state.status && state.status.servers) || []).filter((s) => s.connected).map((s) => s.id));
+        const items = WELCOME_CAPABILITIES.filter(([id]) => !connected.size || connected.has(id));
+        const row = el('div', 'msg-row ai first');
+        const bubble = el('div', 'bubble');
+        const hello = el('p');
+        hello.textContent = `${greetingWord()}${name ? `, ${name}` : ''} 👋 Soy Autopilot, tu agente en esta PC. Esto es lo que puedo hacer por ti:`;
+        const list = el('ul');
+        for (const [, text] of items) {
+            const li = el('li');
+            li.textContent = text;
+            list.appendChild(li);
         }
+        const ask = el('p');
+        if (state.project) {
+            const link = el('u');
+            link.id = 'empty-project';
+            link.textContent = baseName(state.project);
+            ask.append('¿Qué hacemos en ', link, '?');
+        } else {
+            ask.textContent = '¿Qué hacemos hoy? Escríbeme, mándame una nota de voz o elige una idea de abajo.';
+        }
+        bubble.append(hello, list, ask);
+        row.appendChild(bubble);
+        box.replaceChildren(row);
+    }
+
+    function renderEmptyTitle() {
+        renderWelcome();
         const box = $('#suggestions');
         if (box && !box.childElementCount) {
             for (const text of SUGGESTIONS) {

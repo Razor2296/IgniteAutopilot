@@ -36,7 +36,31 @@ WINDOW_SIZE = (1320, 840)
 """Initial window size."""
 
 WINDOW_MIN_SIZE = (960, 620)
-"""Smallest window size."""
+"""Smallest window size (reduced on screens that cannot hold it)."""
+
+SCREEN_FILL = 0.9
+"""Largest share of the screen the window may take when it opens, so the composer is never off-screen."""
+
+
+def window_geometry(screen_width: int, screen_height: int) -> dict[str, Any]:
+    """Size and centered position that fit the screen (default size when it fits)."""
+    width = min(WINDOW_SIZE[0], int(screen_width * SCREEN_FILL))
+    height = min(WINDOW_SIZE[1], int(screen_height * SCREEN_FILL))
+    return {
+        "width": width, "height": height,
+        "x": max(0, (screen_width - width) // 2), "y": max(0, (screen_height - height) // 2),
+        "min_size": (min(WINDOW_MIN_SIZE[0], width), min(WINDOW_MIN_SIZE[1], height)),
+    }
+
+
+def screen_size() -> tuple[int, int]:
+    """Primary screen size in window units (the default window size when it cannot be read)."""
+    try:
+        screen = webview.screens[0]
+        return int(screen.width), int(screen.height)
+    except (IndexError, AttributeError, OSError) as exc:
+        logger.warning("Screen size unavailable (%s); using the default window size", exc)
+        return WINDOW_SIZE[0] * 2, WINDOW_SIZE[1] * 2
 
 
 def engine_url(path: str) -> str:
@@ -186,9 +210,11 @@ def main() -> None:
     if not start_engine():
         logger.error("Opening the window without engine; the page will retry")
     bridge = DesktopBridge()
+    geometry = window_geometry(*screen_size())
+    logger.info("Window %sx%s at (%s, %s)", geometry["width"], geometry["height"], geometry["x"], geometry["y"])
     webview.create_window(
         "Ignite Autopilot", str(APP_DIR / "frontend" / "index.html"), js_api=bridge,
-        width=WINDOW_SIZE[0], height=WINDOW_SIZE[1], min_size=WINDOW_MIN_SIZE, background_color="#161717",
+        background_color="#161717", **geometry,
     )
     webview.start(debug=os.getenv("AUTOPILOT_DEBUG") == "1")
 
