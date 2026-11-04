@@ -23,7 +23,7 @@ def pytest_configure(config) -> None:
 @pytest.fixture(autouse=True)
 def isolated_env(tmp_path, monkeypatch):
     """Point the data dir to a temp folder, disable secrets/RAG and reset cached settings."""
-    from engine import settings
+    from backend.core import settings
 
     monkeypatch.setenv("AUTOPILOT_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("AUTOPILOT_RAG_ENABLED", "false")

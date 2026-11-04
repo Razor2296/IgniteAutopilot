@@ -1,0 +1,120 @@
+"""Documents MCP server with Ignite API and Gemini mocked: ledger cache, reconciliation report, contracts, inbox."""
+
+import logging
+from datetime import date, timedelta
+
+import openpyxl
+import pytest
+
+from backend.core.policy import resolve_risk
+from backend.core.schemas import Risk
+from mcp_servers.business import documents_server as docs
+from mcp_servers.business import ignite_client
+
+logger = logging.getLogger(__name__)
+
+INVOICE = {"row_1": {"Numero_Factura": {"value": "F001-123"}, "Fecha_Factura": {"value": "01/10/2026"}, "Emisor": {"value": "Servicios Andinos SAC"},
+                     "Importe_Total": {"value": "150.00"}, "IVA": {"value": "27.00"}, "Moneda": {"value": "PEN"}}}
+"""Ignite API answer for an invoice."""
+
+STATEMENT = {"row_1": {"Fecha_Movimiento": {"value": "05/10/2026"}, "Descripcion_Transaccion": {"value": "TRANSF SERVICIOS ANDINOS F001-123"},
+                       "Retiro": {"value": "177.00"}, "Deposito": {"value": "NO_ENCONTRADO"}}}
+"""Ignite API answer for a bank statement."""
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    """Temp workspace, data dir, inbox and reports; Gemini off; Ignite API mocked by template."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    monkeypatch.setenv("AUTOPILOT_WORKSPACE_ROOTS", str(ws))
+    monkeypatch.setenv("AUTOPILOT_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("AUTOPILOT_DOCUMENTS_INBOX", str(ws / "Entrada"))
+    monkeypatch.setenv("AUTOPILOT_DOCUMENTS_REPORTS", str(ws / "Reportes"))
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    calls = []
+
+    async def fake_extract(path, template):
+        """Answer like Ignite API depending on the template."""
+        calls.append((path.name, template))
+        answers = {"Invoice_Standard": INVOICE, "Bank_Statement": STATEMENT,
+                   "Employment_Contract": {"row_1": {"Nombre_Empleado": {"value": "Ana"}, "Nombre_Empleador": {"value": "Ignite SAC"},
+                                                     "Fecha_Fin_Contrato": {"value": (date.today() + timedelta(days=5)).strftime("%d/%m/%Y")}}}}
+        return {"extracted_info": answers.get(template, {})}
+
+    monkeypatch.setattr(ignite_client, "extract", fake_extract)
+    return ws, calls
+
+
+def test_normalize_rows_shapes():
+    """row_N maps (ordered), lists of maps, `fields` and raw values are all flattened."""
+    rows = ignite_client.normalize_rows([{"row_2": {"A": {"value": "2"}}, "row_10": {"A": "10"}, "row_1": {"A": {"value": "1"}}}])
+    assert [r["A"] for r in rows] == ["1", "2", "10"]
+    assert ignite_client.normalize_rows({"fields": {"B": {"value": "x"}}}) == [{"B": "x"}]
+    assert ignite_client.normalize_rows({}) == []
+
+
+def test_classify_by_name():
+    """Without Gemini, names and extensions decide the type."""
+    assert docs.classify_by_name(docs.Path("Factura F001-123.pdf")) == "factura"
+    assert docs.classify_by_name(docs.Path("estado de cuenta octubre.pdf")) == "estado_cuenta"
+    assert docs.classify_by_name(docs.Path("voucher yape.jpg")) == "comprobante_pago"
+    assert docs.classify_by_name(docs.Path("pagos.xlsx")) == "pagos_excel"
+    assert docs.classify_by_name(docs.Path("IMG_2041.jpg")) == "imagen"
+
+
+@pytest.mark.asyncio
+async def test_extraction_is_cached_by_hash(env):
+    """The same file is sent to Ignite API once; later calls use the ledger."""
+    ws, calls = env
+    path = ws / "factura1.pdf"
+    path.write_bytes(b"%PDF-1 factura")
+    first = await docs.extract_document(str(path))
+    await docs.extract_document(str(path))
+    assert "F001-123" in first and calls == [("factura1.pdf", "Invoice_Standard")]
+
+
+@pytest.mark.asyncio
+async def test_reconcile_payments_writes_excel_report(env):
+    """An invoice and a statement that pays it produce a matched row in the Excel report."""
+    ws, _ = env
+    (ws / "factura.pdf").write_bytes(b"inv")
+    (ws / "estado de cuenta.pdf").write_bytes(b"bank")
+    text = await docs.reconcile_payments([str(ws / "factura.pdf")], [str(ws / "estado de cuenta.pdf")])
+    assert "1 conciliadas" in text and "0 facturas pendientes" in text
+    report = next((ws / "Reportes").glob("Conciliacion_*.xlsx"))
+    book = openpyxl.load_workbook(report)
+    assert book.sheetnames == ["Conciliados", "Revisar", "Facturas pendientes", "Pagos sin identificar"]
+    assert book["Conciliados"]["A2"].value == "F001-123"
+
+
+@pytest.mark.asyncio
+async def test_inbox_processes_new_files_once_and_registers_contracts(env):
+    """New inbox files are processed (contract registered, invoice + statement reconciled), then ignored."""
+    ws, _ = env
+    inbox = ws / "Entrada"
+    inbox.mkdir()
+    (inbox / "factura F001-123.pdf").write_bytes(b"inv")
+    (inbox / "estado de cuenta oct.pdf").write_bytes(b"bank")
+    (inbox / "contrato de trabajo Ana.pdf").write_bytes(b"ctr")
+    text = await docs.process_inbox()
+    assert "Procesé 3" in text and "contrato registrado" in text and "1 conciliadas" in text
+    assert await docs.process_inbox() == ""
+    assert "Ana" in docs.contracts_list()
+
+
+@pytest.mark.asyncio
+async def test_contract_due_alerts_once_per_milestone(env):
+    """A contract ending in 5 days triggers one alert, not repeated on the next check."""
+    ws, _ = env
+    (ws / "contrato de trabajo.pdf").write_bytes(b"ctr")
+    await docs.register_contract(str(ws / "contrato de trabajo.pdf"), kind="laboral")
+    first = docs.contracts_due(30)
+    assert "vence" in first and "en 5 días" in first
+    assert docs.contracts_due(30) == ""
+
+
+def test_document_risks():
+    """Extraction/analysis run alone (own APIs, nothing of the user changes); registries and reports are reversible writes."""
+    assert resolve_risk(docs.READ) is Risk.READ
+    assert resolve_risk(docs.REVERSIBLE_WRITE) is Risk.WRITE

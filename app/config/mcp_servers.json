@@ -4,52 +4,125 @@
       "title": "Archivos y código",
       "transport": "stdio",
       "command": "{python}",
-      "args": ["-m", "mcp_servers.workspace_server"],
+      "args": ["-m", "mcp_servers.core.workspace_server"],
       "cwd": "{app}"
     },
     "system": {
       "title": "Este equipo",
       "transport": "stdio",
       "command": "{python}",
-      "args": ["-m", "mcp_servers.system_server"],
+      "args": ["-m", "mcp_servers.core.system_server"],
       "cwd": "{app}"
     },
     "email": {
       "title": "Gmail",
       "transport": "stdio",
       "command": "{python}",
-      "args": ["-m", "mcp_servers.email_server"],
+      "args": ["-m", "mcp_servers.core.email_server"],
       "cwd": "{app}"
     },
     "memory": {
       "title": "Memoria (Neon)",
       "transport": "stdio",
       "command": "{python}",
-      "args": ["-m", "mcp_servers.memory_server"],
+      "args": ["-m", "mcp_servers.core.memory_server"],
       "cwd": "{app}"
     },
     "spotify": {
       "title": "Spotify",
       "transport": "stdio",
       "command": "{python}",
-      "args": ["-m", "mcp_servers.spotify_server"],
+      "args": ["-m", "mcp_servers.media.spotify_server"],
       "cwd": "{app}",
       "env": {"SPOTIFY_CLIENT_ID": "{secret:SPOTIFY_CLIENT_ID}", "SPOTIFY_REDIRECT_URI": "http://127.0.0.1:8766/callback"}
     },
-    "postgres": {
-      "title": "PostgreSQL / Neon",
-      "enabled": false,
+    "apple_music": {
+      "title": "Apple Music",
       "transport": "stdio",
-      "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-postgres", "{secret:AUTOPILOT_DATABASE_URL}"],
-      "risk_overrides": {"query": "read"}
+      "command": "{python}",
+      "args": ["-m", "mcp_servers.media.apple_music_server"],
+      "cwd": "{app}",
+      "env": {
+        "APPLE_MUSIC_TEAM_ID": "{secret:APPLE_MUSIC_TEAM_ID}",
+        "APPLE_MUSIC_KEY_ID": "{secret:APPLE_MUSIC_KEY_ID}",
+        "APPLE_MUSIC_PRIVATE_KEY": "{secret:APPLE_MUSIC_PRIVATE_KEY}",
+        "APPLE_MUSIC_REDIRECT_URI": "http://127.0.0.1:8767/callback"
+      }
     },
-    "sqlite": {
-      "title": "SQLite",
-      "enabled": false,
+    "steam": {
+      "title": "Steam",
       "transport": "stdio",
-      "command": "uvx",
-      "args": ["mcp-server-sqlite", "--db-path", "{data}/activity.db"]
+      "command": "{python}",
+      "args": ["-m", "mcp_servers.apps.steam_server"],
+      "cwd": "{app}",
+      "env": {
+        "STEAM_API_KEY": "{secret:STEAM_API_KEY}",
+        "STEAM_CC": "PE"
+      },
+      "watch": [
+        {
+          "tool": "wishlist_deals",
+          "interval_seconds": 21600,
+          "title": "Ofertas en tu wishlist de Steam",
+          "description": "Revisa los precios de tu wishlist de Autopilot y te avisa cuando algo baja."
+        }
+      ]
+    },
+    "whatsapp": {
+      "title": "WhatsApp",
+      "transport": "stdio",
+      "command": "{python}",
+      "args": ["-m", "mcp_servers.apps.whatsapp_server"],
+      "cwd": "{app}"
+    },
+    "zoom": {
+      "title": "Zoom",
+      "transport": "stdio",
+      "command": "{python}",
+      "args": ["-m", "mcp_servers.apps.zoom_server"],
+      "cwd": "{app}"
+    },
+    "office": {
+      "title": "Microsoft 365 (Excel, Word, PowerPoint)",
+      "transport": "stdio",
+      "command": "{python}",
+      "args": ["-m", "mcp_servers.business.office_server"],
+      "cwd": "{app}"
+    },
+    "databases": {
+      "title": "Bases de datos (SQL Server, Neon, SQLite)",
+      "transport": "stdio",
+      "command": "{python}",
+      "args": ["-m", "mcp_servers.business.database_server"],
+      "cwd": "{app}",
+      "env": {"AUTOPILOT_DATABASE_URL": "{secret:AUTOPILOT_DATABASE_URL}"}
+    },
+    "documents": {
+      "title": "Documentos (Ignite API)",
+      "transport": "stdio",
+      "command": "{python}",
+      "args": ["-m", "mcp_servers.business.documents_server"],
+      "cwd": "{app}",
+      "env": {
+        "IGNITE_API_URL": "https://ignite-api.orangefield-53e31d49.eastus2.azurecontainerapps.io",
+        "IGNITE_API_KEY": "{secret:IGNITE_API_KEY}",
+        "GEMINI_API_KEY": "{secret:GEMINI_API_KEY}",
+        "AUTOPILOT_VISION_MODEL": "gemini-3.8-flash"
+      },
+      "watch": [
+        {
+          "tool": "process_inbox",
+          "interval_seconds": 900,
+          "title": "Bandeja de documentos (Ignite API)",
+          "description": "Procesa solo lo que dejes en Documentos\\Autopilot\\Entrada: facturas, pagos, contratos e imágenes, y concilia."
+        },
+        {
+          "tool": "contracts_due",
+          "interval_seconds": 43200,
+          "title": "Vencimientos de contratos",
+          "description": "Te avisa 30, 7 y 1 día antes del vencimiento o del último día de preaviso."
+        }
+      ]
     }
   }
 }

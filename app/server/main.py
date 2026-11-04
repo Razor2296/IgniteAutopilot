@@ -1,0 +1,259 @@
+"""Local Autopilot engine: FastAPI on 127.0.0.1 with token auth (fail closed).
+
+The desktop window talks to this process through its Python bridge; the engine
+keeps running (watchers, notifications) when the window is closed.
+"""
+
+# Import required libraries
+import asyncio
+import hmac
+import secrets
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import uvicorn
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
+
+from backend.core.activity import ActivityLog
+from backend.core.logging_setup import configure_logging, data_dir, get_logger
+from backend.core.runs import RunStore, ThreadStore, is_safe_id, new_id
+from backend.core.schemas import ApprovalDecision, RunRequest, TranscribeRequest
+from backend.core.settings import get_settings, load_mcp_registry
+from backend.integrations.notifier import EmailNotifier
+from backend.integrations.watchers import WatcherManager
+from backend.processors.agent import AgentRunner
+from backend.processors.brains import model_catalog
+from backend.tools.mcp_host import MCPHost
+from backend.tools.memory import MemoryStore
+from backend.voice.voice_processor import TranscriptionError, decode_audio, load_voice_note, save_voice_note, transcribe
+
+# Initialize logger
+logger = get_logger("server")
+
+TOKEN_FILE_NAME = "engine_token"  # noqa: S105
+"""File in the data dir holding the shared secret between window and engine."""
+
+TOKEN_HEADER = "X-Autopilot-Token"  # noqa: S105
+"""Header that carries the engine token."""
+
+ENGINE_VERSION = "0.1.0"
+"""Engine version reported by /health."""
+
+# Function to return the path of the engine token file
+def token_path() -> Path:
+    """Return the path of the engine token file."""
+    return data_dir() / TOKEN_FILE_NAME
+
+# Function to return the engine token, creating a random 256-bit one on first start
+def load_or_create_token() -> str:
+    """Return the engine token, creating a random 256-bit one on first start."""
+    path = token_path()
+    try:
+        if path.is_file():
+            token = path.read_text(encoding="utf-8").strip()
+            if len(token) >= 32:
+                return token
+        token = secrets.token_urlsafe(32)
+        path.write_text(token, encoding="utf-8")
+        logger.info("New engine token created at %s", path)
+        return token
+    except OSError as exc:
+        logger.error("Engine token unavailable: %s", exc)
+        raise
+
+# Class to represent the engine
+class Engine:
+    """Process-wide collaborators created in the lifespan."""
+
+    host: MCPHost
+    runs: RunStore
+    threads: ThreadStore
+    memory: MemoryStore
+    activity: ActivityLog
+    notifier: EmailNotifier
+    runner: AgentRunner
+    watchers: WatcherManager
+    token: str = ""
+    tasks: set = set()
+
+
+engine = Engine()
+
+
+# Async context manager to start MCP servers, memory, watchers; stop them in the same task on shutdown.
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Start MCP servers, memory, watchers; stop them in the same task on shutdown."""
+    configure_logging()
+    engine.token = load_or_create_token()
+    engine.host = MCPHost(load_mcp_registry())
+    await engine.host.start()
+    engine.runs = RunStore()
+    engine.threads = ThreadStore()
+    engine.memory = MemoryStore()
+    engine.notifier = EmailNotifier()
+    engine.activity = ActivityLog(engine.memory, engine.notifier)
+    engine.runner = AgentRunner(engine.host, engine.threads, engine.activity, engine.memory)
+    engine.watchers = WatcherManager(engine.activity, engine.host)
+    memory_task = asyncio.create_task(engine.memory.ensure_schema())
+    engine.watchers.start()
+    logger.info("Autopilot engine %s ready", ENGINE_VERSION)
+    try:
+        yield
+    finally:
+        memory_task.cancel()
+        await engine.watchers.stop()
+        await engine.host.stop()
+        logger.info("Autopilot engine stopped")
+
+
+app = FastAPI(title="Ignite Autopilot engine", version=ENGINE_VERSION, lifespan=lifespan, docs_url=None, redoc_url=None)
+
+# Function to require the engine token
+def require_token(x_autopilot_token: str = Header(default="")) -> None:
+    """Reject requests without the engine token (constant-time compare)."""
+    if not engine.token or not hmac.compare_digest(x_autopilot_token.encode(), engine.token.encode()):
+        logger.warning("Rejected request with missing/invalid engine token")
+        raise HTTPException(status_code=401, detail="unauthorized")
+
+# Function to return a run or raise 404
+def _run_or_404(run_id: str):
+    """Return a run or raise 404."""
+    run = engine.runs.get(run_id) if is_safe_id(run_id) else None
+    if run is None:
+        raise HTTPException(status_code=404, detail="run not found")
+    return run
+
+# Endpoint to return the health of the engine
+@app.get("/health")
+async def health() -> dict:
+    """Liveness probe (no auth, no data)."""
+    return {"ok": True, "version": ENGINE_VERSION}
+
+# Endpoint to return the status of the engine
+@app.get("/api/status", dependencies=[Depends(require_token)])
+async def status() -> dict:
+    """Return servers, watchers, memory and notification state for the UI."""
+    settings = get_settings()
+    return {
+        "version": ENGINE_VERSION,
+        "model": settings.model,
+        "models": model_catalog(),
+        "profile": settings.profile.model_dump(),
+        "servers": [server.model_dump() for server in engine.host.statuses()],
+        "watchers": engine.watchers.status,
+        "health": engine.watchers.health.latest,
+        "memory_ready": engine.memory.ready,
+        "email_configured": engine.notifier.configured(),
+        "workspace_roots": settings.workspace_roots,
+        "active_runs": [run.summary().model_dump(mode="json") for run in engine.runs.active()],
+    }
+
+# Endpoint to return the threads of the engine
+@app.get("/api/threads", dependencies=[Depends(require_token)])
+async def list_threads() -> list[dict]:
+    """Return thread headers, newest first."""
+    return engine.threads.list()
+
+# Endpoint to return one thread's transcript
+@app.get("/api/threads/{thread_id}", dependencies=[Depends(require_token)])
+async def get_thread(thread_id: str) -> dict:
+    """Return one thread's transcript (Claude messages stay server-side)."""
+    if not is_safe_id(thread_id):
+        raise HTTPException(status_code=400, detail="invalid thread id")
+    thread = engine.threads.load(thread_id)
+    return {key: thread.get(key) for key in ("id", "title", "project", "model", "transcript", "updated_at")}
+
+# Endpoint to delete a thread
+@app.delete("/api/threads/{thread_id}", dependencies=[Depends(require_token)])
+async def delete_thread(thread_id: str) -> dict:
+    """Delete a thread."""
+    if not is_safe_id(thread_id):
+        raise HTTPException(status_code=400, detail="invalid thread id")
+    return {"deleted": engine.threads.delete(thread_id)}
+
+# Endpoint to start a run
+@app.post("/api/runs", dependencies=[Depends(require_token)])
+async def start_run(request: RunRequest) -> dict:
+    """Start an agent run in the background and return its ids."""
+    thread_id = request.thread_id or new_id("thr")
+    if not is_safe_id(thread_id):
+        raise HTTPException(status_code=400, detail="invalid thread id")
+    if any(run.thread_id == thread_id for run in engine.runs.active()):
+        raise HTTPException(status_code=409, detail="this thread already has a running task")
+    if request.model and request.model not in {item["id"] for item in model_catalog()}:
+        raise HTTPException(status_code=422, detail=f"Modelo no disponible: {request.model}")
+    run = engine.runs.create(thread_id)
+    task = asyncio.create_task(engine.runner.execute(run, request))
+    engine.tasks.add(task)
+    task.add_done_callback(engine.tasks.discard)
+    return run.summary().model_dump(mode="json")
+
+# Endpoint to long-poll the events of a run from index `after`
+@app.get("/api/runs/{run_id}/events", dependencies=[Depends(require_token)])
+async def run_events(run_id: str, after: int = Query(default=0, ge=0)) -> dict:
+    """Long-poll the events of a run from index `after`."""
+    run = _run_or_404(run_id)
+    events = await run.wait_events(after)
+    return {"state": run.state.value, "events": [event.model_dump(mode="json") for event in events]}
+
+# Endpoint to approve or deny a pending tool call
+@app.post("/api/runs/{run_id}/approvals/{call_id}", dependencies=[Depends(require_token)])
+async def decide(run_id: str, call_id: str, decision: ApprovalDecision) -> dict:
+    """Approve or deny a pending tool call."""
+    run = _run_or_404(run_id)
+    if not run.resolve_approval(call_id, decision.approved):
+        raise HTTPException(status_code=409, detail="no pending approval for this call")
+    logger.info("Run %s call %s %s by user", run_id, call_id, "approved" if decision.approved else "denied")
+    return {"ok": True}
+
+# Endpoint to cancel a run
+@app.post("/api/runs/{run_id}/cancel", dependencies=[Depends(require_token)])
+async def cancel(run_id: str) -> dict:
+    """Cancel a run (pending approvals are denied)."""
+    _run_or_404(run_id).cancel()
+    return {"ok": True}
+
+# Endpoint to transcribe a composer voice note (Gemini) and keep the audio for the history.
+@app.post("/api/transcribe", dependencies=[Depends(require_token)])
+async def transcribe_voice(request: TranscribeRequest) -> dict:
+    """Transcribe a composer voice note (Gemini) and keep the audio for the history."""
+    try:
+        text = await transcribe(request.audio_base64, request.mime_type)
+    except TranscriptionError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    voice_id = save_voice_note(decode_audio(request.audio_base64, request.mime_type), request.mime_type) if text else ""
+    return {"text": text, "voice_id": voice_id}
+
+
+# Endpoint to return a stored voice note so a reopened chat can play it.
+@app.get("/api/voice/{voice_id}", dependencies=[Depends(require_token)])
+async def voice_note(voice_id: str) -> dict:
+    """Return a stored voice note so a reopened chat can play it."""
+    note = load_voice_note(voice_id)
+    if note is None:
+        raise HTTPException(status_code=404, detail="voice note not found")
+    return {"audio_base64": note[0], "mime_type": note[1]}
+
+
+# Endpoint to return the newest activity records.
+@app.get("/api/activity", dependencies=[Depends(require_token)])
+async def activity(limit: int = Query(default=100, ge=1, le=200)) -> list[dict]:
+    """Return the newest activity records."""
+    return engine.activity.list(limit)
+
+
+# Function to run the engine with uvicorn on the configured local address
+def main() -> None:
+    """Run the engine with uvicorn on the configured local address."""
+    configure_logging()
+    settings = get_settings()
+    if settings.host not in ("127.0.0.1", "localhost", "::1"):
+        logger.warning("Engine bound to %s: it will be reachable from the network", settings.host)
+    uvicorn.run(app, host=settings.host, port=settings.port, log_config=None)
+
+
+# Main function to run the engine
+if __name__ == "__main__":
+    """Main function to run the engine."""
+    main()

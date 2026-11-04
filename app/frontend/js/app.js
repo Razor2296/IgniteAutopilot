@@ -37,6 +37,42 @@
     const SERVER_PHRASES = {
         workspace: 'Trabajando en tus archivos…', system: 'Revisando tu equipo…', email: 'Consultando tu Gmail…',
         memory: 'Buscando en tu memoria…', spotify: 'Hablando con Spotify (si se abrió el navegador, autoriza tu cuenta)…',
+        apple_music: 'Hablando con Apple Music (si se abrió el navegador, autoriza tu cuenta)…',
+        steam: 'Consultando Steam…', whatsapp: 'Abriendo WhatsApp…', zoom: 'Abriendo Zoom…',
+        office: 'Trabajando en Excel, Word o PowerPoint…', databases: 'Consultando tus bases de datos…',
+        documents: 'Procesando documentos con Ignite API…',
+    };
+    // Approval cards: what the action does in plain words, labelled arguments, raw JSON only under "Detalles técnicos".
+    const ACTION_LABELS = {
+        workspace__run_command: 'Ejecutar un comando en tu PC',
+        workspace__delete_path: 'Eliminar un archivo o carpeta',
+        system__kill_process: 'Cerrar un programa',
+        email__send_email: 'Enviar un correo',
+        databases__execute: 'Cambiar datos en una base de datos',
+        steam__checkout: 'Abrir el pago de tu carrito de Steam',
+        steam__buy_game: 'Comprar un juego en Steam',
+        steam__wishlist_remove: 'Quitar juegos de tu wishlist de Steam',
+        steam__open_store_page: 'Abrir una ficha de la tienda de Steam',
+        steam__open_store_pages: 'Abrir fichas de la tienda de Steam',
+        spotify__remove_from_playlist: 'Quitar canciones de una playlist de Spotify',
+        apple_music__remove_from_playlist: 'Quitar canciones de una playlist de Apple Music',
+        whatsapp__open_chat: 'Abrir un chat de WhatsApp',
+        whatsapp__draft_message: 'Preparar un mensaje de WhatsApp',
+        zoom__join_meeting: 'Unirte a una reunión de Zoom',
+        zoom__join_from_url: 'Unirte a una reunión de Zoom',
+    };
+    const ARG_LABELS = {
+        command: 'Comando', cwd: 'En la carpeta', path: 'Archivo', target: 'Abrir', to: 'Para', subject: 'Asunto', body: 'Mensaje',
+        sql: 'Consulta', connection: 'Base de datos', database: 'Base', appid: 'Juego (appid)', appids: 'Juegos (appid)',
+        phone: 'Teléfono', text: 'Texto', meeting_id: 'Reunión', url: 'Enlace', pid: 'Proceso', playlist_id: 'Playlist',
+        track_uris: 'Canciones', track_ids: 'Canciones', password: 'Contraseña', display_name: 'Tu nombre',
+    };
+    const CODE_ARGS = new Set(['command', 'sql']);
+    const PATH_ARGS = new Set(['cwd', 'path']);
+    const HIDDEN_ARGS = new Set(['timeout_seconds']);
+    const RISK_NOTES = {
+        destructive: 'puede cambiar o borrar algo que no se deshace solo',
+        external: 'sale de tu PC: afecta a otras personas, servicios o dinero',
     };
     const PHRASE_ROTATE_MS = 2400;
     const MAX_RECORD_MS = 5 * 60 * 1000;
@@ -85,7 +121,10 @@
     };
 
     // ---------- Provider icons + user avatar (same assets as Ignite Chat) ----------
-    const PROVIDER_ICONS = { anthropic: 'assets/anthropic-color.svg', openai: 'assets/openai-color.svg', gemini: 'assets/gemini-color.svg' };
+    const PROVIDER_ICONS = {
+        anthropic: 'assets/anthropic-color.svg', openai: 'assets/openai-color.svg', gemini: 'assets/gemini-color.svg',
+        grok: 'assets/grok-color.svg', deepseek: 'assets/deepseek-color.svg',
+    };
     const AVATAR_KEY = 'autopilot.avatar';
     const AVATAR_SIZE = 256;
 
@@ -152,7 +191,7 @@
         if (!state.threadId) setHeaderAvatar(current && current.id);
         const menu = $('#model-menu');
         menu.replaceChildren();
-        const groups = { anthropic: 'Anthropic', openai: 'OpenAI (Azure)', gemini: 'Google Gemini' };
+        const groups = { anthropic: 'Anthropic', openai: 'OpenAI (Azure)', gemini: 'Google Gemini', grok: 'xAI Grok', deepseek: 'DeepSeek' };
         for (const [provider, title] of Object.entries(groups)) {
             const models = ((state.status && state.status.models) || []).filter((m) => m.provider === provider);
             if (!models.length) continue;
@@ -293,7 +332,7 @@
     function buildEmptyState() {
         const node = el('div', 'empty-state');
         node.id = 'empty-state';
-        node.innerHTML = `<div class="empty-logo">${ICONS.bolt}</div><h1 id="empty-title"></h1><div class="suggestions" id="suggestions"></div>`;
+        node.innerHTML = '<div class="empty-logo"><img src="logo.png" alt="Ignite Autopilot"></div><h1 id="empty-title"></h1><div class="suggestions" id="suggestions"></div>';
         return node;
     }
 
@@ -428,23 +467,86 @@
         node.querySelector('.step-out').textContent = output || '';
     }
 
+    function approvalArguments(data) {
+        if (data.arguments && typeof data.arguments === 'object') return data.arguments;
+        return window.safeJsonParse(data.input, null);
+    }
+
+    function argumentValueNode(key, value) {
+        if (CODE_ARGS.has(key) && typeof value === 'string') {
+            const pre = el('pre', 'approval-code');
+            pre.textContent = value;
+            return pre;
+        }
+        const span = el('span', 'approval-value');
+        if (PATH_ARGS.has(key) && typeof value === 'string') {
+            const parts = value.split(/[\\/]/).filter(Boolean);
+            const strong = el('b');
+            strong.textContent = parts[parts.length - 1] || value;
+            const full = el('span', 'approval-path');
+            full.textContent = value;
+            span.append(strong, full);
+            return span;
+        }
+        if (Array.isArray(value)) span.textContent = value.map((item) => (typeof item === 'object' ? JSON.stringify(item) : String(item))).join(', ');
+        else if (value && typeof value === 'object') span.textContent = JSON.stringify(value);
+        else if (typeof value === 'boolean') span.textContent = value ? 'sí' : 'no';
+        else span.textContent = String(value);
+        return span;
+    }
+
+    function markApprovalResolved(node, approved) {
+        if (!node || node.classList.contains('resolved')) return;
+        node.classList.add('resolved', approved ? 'approved' : 'denied');
+        node.querySelector('.approval-outcome').textContent = approved ? '✔ Aprobado' : '✖ Rechazado';
+        node.addEventListener('click', (event) => {
+            if (event.target.closest('summary, .approval-tech')) return;
+            node.classList.toggle('open');
+        });
+    }
+
     function appendApproval(runId, data) {
         removeTyping();
-        const node = el('div', 'approval');
+        const node = el('div', `approval risk-${escapeHtml(data.risk || '')}`);
         node.innerHTML = `
-            <div class="approval-title">${ICONS.shield}<span>Autopilot quiere ejecutar <code></code></span></div>
-            <pre></pre>
+            <div class="approval-head">
+                <span class="approval-icon">${ICONS.shield}</span>
+                <div class="approval-heading"><div class="approval-title"></div><div class="approval-sub"></div></div>
+                <span class="approval-outcome"></span>
+            </div>
+            <div class="approval-args"></div>
+            <details class="approval-tech"><summary>Detalles técnicos</summary><pre></pre></details>
             <div class="approval-actions">
                 <button class="btn ghost" data-ok="0">Rechazar</button>
                 <button class="btn primary" data-ok="1">Aprobar</button>
             </div>`;
-        node.querySelector('code').textContent = String(data.name || '').replace('__', ' · ');
-        node.querySelector('pre').textContent = data.input || '';
+        const tool = data.tool || String(data.name || '').split('__')[1] || data.name;
+        const serverTitle = data.server_title || data.server || String(data.name || '').split('__')[0];
+        node.querySelector('.approval-title').textContent = ACTION_LABELS[data.name] || data.description || `Usar ${tool} en ${serverTitle}`;
+        node.querySelector('.approval-sub').textContent = [serverTitle, RISK_NOTES[data.risk]].filter(Boolean).join(' · ');
+        const args = approvalArguments(data);
+        const box = node.querySelector('.approval-args');
+        if (args && typeof args === 'object') {
+            for (const [key, value] of Object.entries(args)) {
+                if (HIDDEN_ARGS.has(key) || value === '' || value == null) continue;
+                const row = el('div', 'approval-row');
+                const label = el('span', 'approval-label');
+                label.textContent = ARG_LABELS[key] || key.replace(/_/g, ' ');
+                row.append(label, argumentValueNode(key, value));
+                box.appendChild(row);
+            }
+        }
+        node.querySelector('.approval-tech pre').textContent = args ? JSON.stringify(args, null, 2) : (data.input || '');
         node.querySelectorAll('button[data-ok]').forEach((btn) => btn.addEventListener('click', async () => {
             const approved = btn.dataset.ok === '1';
-            node.classList.add('resolved');
+            node.querySelectorAll('button[data-ok]').forEach((b) => { b.disabled = true; });
             const result = await api('decide', runId, data.call_id, approved);
-            if (result.error) { node.classList.remove('resolved'); toast(result.error); }
+            if (result.error) {
+                node.querySelectorAll('button[data-ok]').forEach((b) => { b.disabled = false; });
+                toast(result.error);
+                return;
+            }
+            markApprovalResolved(node, approved);
         }));
         $('#messages').appendChild(node);
         state.approvalNodes[data.call_id] = node;
@@ -937,8 +1039,7 @@
             case 'approval_resolved': {
                 run.waiting = false;
                 updateHeaderStatus();
-                const node = state.approvalNodes[data.call_id];
-                if (node) node.classList.add('resolved');
+                markApprovalResolved(state.approvalNodes[data.call_id], !!data.approved);
                 showTyping();
                 break;
             }
@@ -1034,6 +1135,9 @@
             + meter('CPU', health.cpu, 90) + meter('RAM', health.memory, 92) + disks;
         box.appendChild(healthCard);
         const labels = { ignite: ['Ignite API', 'Cada archivo procesado por Ignite API te llega por correo.'], folders: ['Carpetas', 'Archivos nuevos o modificados.'], health: ['Alertas de salud', 'Disco lleno o RAM al límite.'] };
+        for (const [key, info] of Object.entries(watchers)) {
+            if (key.startsWith('mcp:')) labels[key] = [info.title || key.slice(4), info.description || 'Vigilante de un conector MCP.'];
+        }
         for (const [key, [title, sub]] of Object.entries(labels)) {
             const info = watchers[key];
             const card = el('div', 'card');

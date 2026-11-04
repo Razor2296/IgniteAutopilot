@@ -11,6 +11,14 @@ pythonnet==3.1.0
 requests>=2.31
 psutil>=6.0
 psycopg[binary]>=3.2
+PyJWT[crypto]>=2.8
+segno>=1.6
+openpyxl>=3.1
+python-docx>=1.1
+python-pptx>=1.0
+pyodbc>=5.1
+pypdf>=5.0
+pywin32>=306
 
 # dev
 pytest>=8
