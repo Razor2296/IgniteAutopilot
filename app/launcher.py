@@ -17,11 +17,11 @@ import requests
 import webview
 
 APP_DIR = Path(__file__).resolve().parent
-"""The `app/` folder (engine package, frontend)."""
+"""The `app/` folder (backend, server, frontend)."""
 sys.path.insert(0, str(APP_DIR))
 
-from engine.logging_setup import configure_logging, data_dir, get_logger  # noqa: E402
-from engine.settings import get_settings  # noqa: E402
+from backend.core.logging_setup import configure_logging, data_dir, get_logger  # noqa: E402
+from backend.core.settings import get_settings  # noqa: E402
 
 logger = get_logger("launcher")
 
@@ -58,7 +58,7 @@ def start_engine() -> bool:
         return True
     python = Path(sys.executable)
     pythonw = python.with_name("pythonw.exe")
-    command = [str(pythonw if pythonw.exists() else python), "-m", "engine.server"]
+    command = [str(pythonw if pythonw.exists() else python), "-m", "server.main"]
     flags = 0x00000008 | 0x00000200 | 0x08000000 if os.name == "nt" else 0  # DETACHED | NEW_GROUP | NO_WINDOW
     try:
         subprocess.Popen(command, cwd=APP_DIR, creationflags=flags, close_fds=True,
@@ -142,6 +142,14 @@ class DesktopBridge:
     def cancel(self, run_id: str) -> Any:
         """Cancel a run."""
         return self._call("POST", f"/api/runs/{run_id}/cancel")
+
+    def transcribe(self, audio_base64: str, mime_type: str) -> Any:
+        """Send a voice note to the engine and return {'text': ...} or {'error': ...}."""
+        return self._call("POST", "/api/transcribe", payload={"audio_base64": audio_base64, "mime_type": mime_type})
+
+    def voice_note(self, voice_id: str) -> Any:
+        """Return a stored voice note {'audio_base64', 'mime_type'} for the chat history player."""
+        return self._call("GET", f"/api/voice/{voice_id}")
 
     def activity(self) -> Any:
         """Return the activity log."""

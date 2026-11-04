@@ -1,0 +1,34 @@
+"""MCP host helpers: tool name qualification, result flattening and child env isolation."""
+
+import logging
+from types import SimpleNamespace
+
+from backend.tools.mcp_host import build_child_env, qualify, result_to_text
+
+logger = logging.getLogger(__name__)
+
+
+def test_qualify_is_claude_safe():
+    """Qualified names only use [a-zA-Z0-9_-] and stay within 64 chars."""
+    assert qualify("workspace", "read_file") == "workspace__read_file"
+    assert qualify("my.server", "do it!") == "my_server__do_it_"
+    assert len(qualify("s" * 40, "t" * 40)) == 64
+
+
+def test_result_to_text_flattens_blocks_and_errors():
+    """Text, images and structured content become one string; is_error is kept."""
+    blocks = [SimpleNamespace(type="text", text="hola"), SimpleNamespace(type="image", mime_type="image/png")]
+    result = SimpleNamespace(content=blocks, is_error=True, structured_content=None)
+    assert result_to_text(result) == ("hola\n[image image/png]", True)
+    structured = SimpleNamespace(content=[], is_error=False, structured_content={"a": 1})
+    assert result_to_text(structured) == ('{"a": 1}', False)
+
+
+def test_child_env_carries_no_parent_secrets(monkeypatch):
+    """Stdio servers only inherit allowlisted vars; secrets need an explicit registry entry."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-should-not-leak")
+    monkeypatch.setenv("PATH", "C:/bin")
+    env = build_child_env({"EXTRA": "1"})
+    assert "ANTHROPIC_API_KEY" not in env
+    assert env["PATH"] == "C:/bin" and env["EXTRA"] == "1"
+    assert "AUTOPILOT_WORKSPACE_ROOTS" in env

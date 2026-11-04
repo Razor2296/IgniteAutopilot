@@ -22,6 +22,61 @@
         ticks: '<svg viewBox="0 0 16 11"><path d="M1 6l3 3 6-7M6 9l1 1 6-8"/></svg>',
         clock: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
     };
+    // Ignite Chat-style dynamic thinking phrases; tool events replace them with what is really happening.
+    const PHRASES_START = ['Leyendo tu pedido…', 'Entendiendo lo que necesitas…', 'Analizando la tarea…'];
+    const PHRASES_MIDDLE = ['Planificando los pasos…', 'Reuniendo contexto…', 'Revisando opciones…'];
+    const PHRASES_END = ['Preparando la respuesta…', 'Afinando detalles…', 'Casi listo…'];
+    const PHRASES_BY_TOPIC = [
+        [/c[oó]digo|proyecto|funci[oó]n|bug|test|python|script/i, ['Revisando el código…', 'Buscando en el proyecto…']],
+        [/correo|gmail|email|bandeja|mail/i, ['Abriendo tu correo…', 'Leyendo tus mensajes…']],
+        [/spotify|m[uú]sica|canci[oó]n|playlist|lista/i, ['Buscando música…', 'Revisando tus gustos…']],
+        [/disco|ram|memoria|cpu|equipo|lento|proceso/i, ['Revisando tu equipo…', 'Midiendo recursos…']],
+        [/carpeta|archivo|descargas|documentos|ordena|limpia/i, ['Explorando tus carpetas…', 'Revisando archivos…']],
+        [/recuerda|record|anterior|antes|memoria/i, ['Buscando en tu memoria…']],
+    ];
+    const SERVER_PHRASES = {
+        workspace: 'Trabajando en tus archivos…', system: 'Revisando tu equipo…', email: 'Consultando tu Gmail…',
+        memory: 'Buscando en tu memoria…', spotify: 'Hablando con Spotify (si se abrió el navegador, autoriza tu cuenta)…',
+        apple_music: 'Hablando con Apple Music (si se abrió el navegador, autoriza tu cuenta)…',
+        steam: 'Consultando Steam…', whatsapp: 'Abriendo WhatsApp…', zoom: 'Abriendo Zoom…',
+        office: 'Trabajando en Excel, Word o PowerPoint…', databases: 'Consultando tus bases de datos…',
+        documents: 'Procesando documentos con Ignite API…',
+    };
+    // Approval cards: what the action does in plain words, labelled arguments, raw JSON only under "Detalles técnicos".
+    const ACTION_LABELS = {
+        workspace__run_command: 'Ejecutar un comando en tu PC',
+        workspace__delete_path: 'Eliminar un archivo o carpeta',
+        system__kill_process: 'Cerrar un programa',
+        email__send_email: 'Enviar un correo',
+        databases__execute: 'Cambiar datos en una base de datos',
+        steam__checkout: 'Abrir el pago de tu carrito de Steam',
+        steam__buy_game: 'Comprar un juego en Steam',
+        steam__wishlist_remove: 'Quitar juegos de tu wishlist de Steam',
+        steam__open_store_page: 'Abrir una ficha de la tienda de Steam',
+        steam__open_store_pages: 'Abrir fichas de la tienda de Steam',
+        spotify__remove_from_playlist: 'Quitar canciones de una playlist de Spotify',
+        apple_music__remove_from_playlist: 'Quitar canciones de una playlist de Apple Music',
+        whatsapp__open_chat: 'Abrir un chat de WhatsApp',
+        whatsapp__draft_message: 'Preparar un mensaje de WhatsApp',
+        zoom__join_meeting: 'Unirte a una reunión de Zoom',
+        zoom__join_from_url: 'Unirte a una reunión de Zoom',
+    };
+    const ARG_LABELS = {
+        command: 'Comando', cwd: 'En la carpeta', path: 'Archivo', target: 'Abrir', to: 'Para', subject: 'Asunto', body: 'Mensaje',
+        sql: 'Consulta', connection: 'Base de datos', database: 'Base', appid: 'Juego (appid)', appids: 'Juegos (appid)',
+        phone: 'Teléfono', text: 'Texto', meeting_id: 'Reunión', url: 'Enlace', pid: 'Proceso', playlist_id: 'Playlist',
+        track_uris: 'Canciones', track_ids: 'Canciones', password: 'Contraseña', display_name: 'Tu nombre',
+    };
+    const CODE_ARGS = new Set(['command', 'sql']);
+    const PATH_ARGS = new Set(['cwd', 'path']);
+    const HIDDEN_ARGS = new Set(['timeout_seconds']);
+    const RISK_NOTES = {
+        destructive: 'puede cambiar o borrar algo que no se deshace solo',
+        external: 'sale de tu PC: afecta a otras personas, servicios o dinero',
+    };
+    const PHRASE_ROTATE_MS = 2400;
+    const MAX_RECORD_MS = 5 * 60 * 1000;
+    const VOICE_BARS = [6, 10, 16, 12, 22, 14, 8, 20, 18, 12, 24, 16, 10, 18, 14, 22, 8, 12, 16, 10, 6, 14, 20, 9, 13, 7];
     const SUGGESTIONS = [
         '¿Cómo está mi equipo? Revisa disco, RAM y procesos pesados',
         'Ordena mi carpeta Descargas por tipo de archivo',
@@ -41,7 +96,7 @@
     window.escapeHtml = escapeHtml;
 
     const state = {
-        prefs: Object.assign({ theme: 'dark', accent: ACCENTS[0], projects: [], unread: {}, lastActivitySeen: 0 },
+        prefs: Object.assign({ theme: 'dark', accent: ACCENTS[0], projects: [], unread: {}, lastActivitySeen: 0, tts: true, showSteps: false },
             window.safeJsonParse(localStorage.getItem(PREFS_KEY), {})),
         threads: [],
         threadId: '',
@@ -52,7 +107,115 @@
         approvalNodes: {},
         typingNode: null,
         lastRole: '',
+        phrases: [],
+        phraseIndex: 0,
+        phraseTimer: null,
+        recorder: null,
+        toolPhrase: '',
+        voiceLoop: false,
+        callActive: false,
+        muted: false,
+        speaking: false,
+        bargeIn: null,
+        callTimer: null,
     };
+
+    // ---------- Provider icons + user avatar (same assets as Ignite Chat) ----------
+    const PROVIDER_ICONS = {
+        anthropic: 'assets/anthropic-color.svg', openai: 'assets/openai-color.svg', gemini: 'assets/gemini-color.svg',
+        grok: 'assets/grok-color.svg', deepseek: 'assets/deepseek-color.svg',
+    };
+    const AVATAR_KEY = 'autopilot.avatar';
+    const AVATAR_SIZE = 256;
+
+    function providerOf(modelId) {
+        const provider = String(modelId || '').split(':')[0];
+        return PROVIDER_ICONS[provider] ? provider : '';
+    }
+
+    function providerIconHtml(modelId, cls = 'prov-icon') {
+        const provider = providerOf(modelId);
+        return provider ? `<img class="${cls}" src="${PROVIDER_ICONS[provider]}" alt="${provider}">` : ICONS.bolt;
+    }
+
+    function setHeaderAvatar(modelId) {
+        $('#chat-avatar').innerHTML = providerIconHtml(modelId || (selectedModel() || {}).id, 'avatar-img');
+        $('#chat-avatar').classList.toggle('has-logo', !!providerOf(modelId || (selectedModel() || {}).id));
+    }
+
+    function renderUserAvatar() {
+        const photo = localStorage.getItem(AVATAR_KEY) || '';
+        const rail = $('#rail-avatar');
+        const name = state.status && state.status.profile && state.status.profile.name;
+        if (photo.startsWith('data:image/')) {
+            rail.innerHTML = '';
+            const img = el('img');
+            img.src = photo;
+            img.alt = 'Tu foto';
+            rail.appendChild(img);
+        } else {
+            rail.textContent = name ? name.charAt(0).toUpperCase() : 'J';
+        }
+    }
+
+    function resizePhoto(file) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onerror = () => reject(reader.error);
+            reader.onload = () => {
+                const img = new Image();
+                img.onerror = () => reject(new Error('imagen inválida'));
+                img.onload = () => {
+                    const side = Math.min(img.width, img.height);
+                    const canvas = document.createElement('canvas');
+                    canvas.width = canvas.height = AVATAR_SIZE;
+                    canvas.getContext('2d').drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, AVATAR_SIZE, AVATAR_SIZE);
+                    resolve(canvas.toDataURL('image/jpeg', 0.85));
+                };
+                img.src = String(reader.result);
+            };
+            reader.readAsDataURL(file);
+        });
+    }
+
+    // ---------- Model picker ----------
+    function selectedModel() {
+        const models = (state.status && state.status.models) || [];
+        const wanted = state.prefs.model || (state.status && state.status.model) || '';
+        return models.find((m) => m.id === wanted) || models.find((m) => m.id === (state.status && state.status.model)) || models[0] || null;
+    }
+
+    function renderModelPicker() {
+        const current = selectedModel();
+        $('#model-label').innerHTML = current ? `${providerIconHtml(current.id)}<span>${escapeHtml(current.label)}</span>` : 'Claude';
+        if (!state.threadId) setHeaderAvatar(current && current.id);
+        const menu = $('#model-menu');
+        menu.replaceChildren();
+        const groups = { anthropic: 'Anthropic', openai: 'OpenAI (Azure)', gemini: 'Google Gemini', grok: 'xAI Grok', deepseek: 'DeepSeek' };
+        for (const [provider, title] of Object.entries(groups)) {
+            const models = ((state.status && state.status.models) || []).filter((m) => m.provider === provider);
+            if (!models.length) continue;
+            menu.appendChild(el('div', 'model-group', escapeHtml(title)));
+            for (const model of models) {
+                const item = el('button', 'model-item' + (current && current.id === model.id ? ' active' : ''));
+                item.innerHTML = `<span class="model-name">${providerIconHtml(model.id)}<span>${escapeHtml(model.label)}</span></span>`;
+                item.addEventListener('click', () => {
+                    state.prefs.model = model.id;
+                    savePrefs();
+                    menu.hidden = true;
+                    renderModelPicker();
+                });
+                menu.appendChild(item);
+            }
+        }
+    }
+
+    function thinkingPhrases(text) {
+        const pick = (list) => list[Math.floor(Math.random() * list.length)];
+        const topical = [];
+        for (const [pattern, phrases] of PHRASES_BY_TOPIC) if (pattern.test(text || '')) topical.push(...phrases);
+        return [...new Set([pick(PHRASES_START), ...topical.slice(0, 3), pick(PHRASES_MIDDLE), pick(PHRASES_END)])];
+    }
 
     function savePrefs() { localStorage.setItem(PREFS_KEY, JSON.stringify(state.prefs)); }
     function toast(text) {
@@ -92,6 +255,7 @@
     // ---------- Theme & personalization ----------
     function applyTheme() {
         document.body.classList.toggle('light', state.prefs.theme === 'light');
+        document.body.classList.toggle('show-steps', !!state.prefs.showSteps);
         document.documentElement.style.setProperty('--accent', state.prefs.accent);
         document.documentElement.style.setProperty('--accent-soft', state.prefs.accent + '29');
     }
@@ -129,7 +293,8 @@
             if (query && !(`${thread.title} ${thread.preview}`.toLowerCase().includes(query))) continue;
             const unread = state.prefs.unread[thread.id] || 0;
             const row = el('li', 'thread-row' + (thread.id === state.threadId ? ' active' : ''));
-            const initial = thread.project ? escapeHtml(baseName(thread.project).charAt(0).toUpperCase()) : ICONS.bolt;
+            const initial = thread.model ? providerIconHtml(thread.model, 'avatar-img')
+                : (thread.project ? escapeHtml(baseName(thread.project).charAt(0).toUpperCase()) : ICONS.bolt);
             const typing = thread.id === runningThread;
             row.innerHTML = `
                 <div class="thread-avatar">${initial}</div>
@@ -167,7 +332,7 @@
     function buildEmptyState() {
         const node = el('div', 'empty-state');
         node.id = 'empty-state';
-        node.innerHTML = `<div class="empty-logo">${ICONS.bolt}</div><h1 id="empty-title"></h1><div class="suggestions" id="suggestions"></div>`;
+        node.innerHTML = '<div class="empty-logo"><img src="logo.png" alt="Ignite Autopilot"></div><h1 id="empty-title"></h1><div class="suggestions" id="suggestions"></div>';
         return node;
     }
 
@@ -231,18 +396,40 @@
         row.ticksNode.innerHTML = mode === 'sent' ? ICONS.tick : ICONS.ticks;
     }
 
-    function showTyping() {
-        if (state.typingNode) return;
-        hideEmpty();
-        const row = el('div', 'msg-row ai typing-row' + (state.lastRole !== 'ai' ? ' first' : ''));
-        row.innerHTML = '<div class="bubble"><span class="dots"><i></i><i></i><i></i></span></div>';
-        $('#messages').appendChild(row);
-        state.typingNode = row;
-        scrollBottom();
+    function setTypingPhrase(text) {
+        const node = state.typingNode && state.typingNode.querySelector('.typing-phrase');
+        if (node) node.textContent = text;
+        const sub = $('#chat-sub');
+        if (sub && state.run && state.run.threadId === state.threadId && !state.run.waiting) sub.textContent = text;
+        if (!state.speaking && !state.recorder) setCallStatus(text);
+    }
+
+    function showTyping(phrase) {
+        if (!state.typingNode) {
+            hideEmpty();
+            const row = el('div', 'msg-row ai typing-row' + (state.lastRole !== 'ai' ? ' first' : ''));
+            row.innerHTML = '<div class="bubble"><span class="dots"><i></i><i></i><i></i></span><span class="typing-phrase"></span></div>';
+            $('#messages').appendChild(row);
+            state.typingNode = row;
+            scrollBottom();
+        }
+        if (phrase) {
+            setTypingPhrase(phrase);
+        } else if (state.phrases.length) {
+            setTypingPhrase(state.phrases[Math.min(state.phraseIndex, state.phrases.length - 1)]);
+        }
+        if (!state.phraseTimer) {
+            state.phraseTimer = setInterval(() => {
+                if (!state.phrases.length || state.toolPhrase) return;
+                state.phraseIndex = Math.min(state.phraseIndex + 1, state.phrases.length - 1);
+                setTypingPhrase(state.phrases[state.phraseIndex]);
+            }, PHRASE_ROTATE_MS);
+        }
     }
 
     function removeTyping() {
         if (state.typingNode) { state.typingNode.remove(); state.typingNode = null; }
+        if (state.phraseTimer) { clearInterval(state.phraseTimer); state.phraseTimer = null; }
     }
 
     function appendStep(data, done) {
@@ -266,7 +453,7 @@
         $('#messages').appendChild(node);
         if (data.call_id) state.stepNodes[data.call_id] = node;
         if (done) finishStep(node, data.status, data.output);
-        state.lastRole = 'step';
+        if (state.prefs.showSteps) state.lastRole = 'step';
         scrollBottom();
         return node;
     }
@@ -280,23 +467,86 @@
         node.querySelector('.step-out').textContent = output || '';
     }
 
+    function approvalArguments(data) {
+        if (data.arguments && typeof data.arguments === 'object') return data.arguments;
+        return window.safeJsonParse(data.input, null);
+    }
+
+    function argumentValueNode(key, value) {
+        if (CODE_ARGS.has(key) && typeof value === 'string') {
+            const pre = el('pre', 'approval-code');
+            pre.textContent = value;
+            return pre;
+        }
+        const span = el('span', 'approval-value');
+        if (PATH_ARGS.has(key) && typeof value === 'string') {
+            const parts = value.split(/[\\/]/).filter(Boolean);
+            const strong = el('b');
+            strong.textContent = parts[parts.length - 1] || value;
+            const full = el('span', 'approval-path');
+            full.textContent = value;
+            span.append(strong, full);
+            return span;
+        }
+        if (Array.isArray(value)) span.textContent = value.map((item) => (typeof item === 'object' ? JSON.stringify(item) : String(item))).join(', ');
+        else if (value && typeof value === 'object') span.textContent = JSON.stringify(value);
+        else if (typeof value === 'boolean') span.textContent = value ? 'sí' : 'no';
+        else span.textContent = String(value);
+        return span;
+    }
+
+    function markApprovalResolved(node, approved) {
+        if (!node || node.classList.contains('resolved')) return;
+        node.classList.add('resolved', approved ? 'approved' : 'denied');
+        node.querySelector('.approval-outcome').textContent = approved ? '✔ Aprobado' : '✖ Rechazado';
+        node.addEventListener('click', (event) => {
+            if (event.target.closest('summary, .approval-tech')) return;
+            node.classList.toggle('open');
+        });
+    }
+
     function appendApproval(runId, data) {
         removeTyping();
-        const node = el('div', 'approval');
+        const node = el('div', `approval risk-${escapeHtml(data.risk || '')}`);
         node.innerHTML = `
-            <div class="approval-title">${ICONS.shield}<span>Autopilot quiere ejecutar <code></code></span></div>
-            <pre></pre>
+            <div class="approval-head">
+                <span class="approval-icon">${ICONS.shield}</span>
+                <div class="approval-heading"><div class="approval-title"></div><div class="approval-sub"></div></div>
+                <span class="approval-outcome"></span>
+            </div>
+            <div class="approval-args"></div>
+            <details class="approval-tech"><summary>Detalles técnicos</summary><pre></pre></details>
             <div class="approval-actions">
                 <button class="btn ghost" data-ok="0">Rechazar</button>
                 <button class="btn primary" data-ok="1">Aprobar</button>
             </div>`;
-        node.querySelector('code').textContent = String(data.name || '').replace('__', ' · ');
-        node.querySelector('pre').textContent = data.input || '';
+        const tool = data.tool || String(data.name || '').split('__')[1] || data.name;
+        const serverTitle = data.server_title || data.server || String(data.name || '').split('__')[0];
+        node.querySelector('.approval-title').textContent = ACTION_LABELS[data.name] || data.description || `Usar ${tool} en ${serverTitle}`;
+        node.querySelector('.approval-sub').textContent = [serverTitle, RISK_NOTES[data.risk]].filter(Boolean).join(' · ');
+        const args = approvalArguments(data);
+        const box = node.querySelector('.approval-args');
+        if (args && typeof args === 'object') {
+            for (const [key, value] of Object.entries(args)) {
+                if (HIDDEN_ARGS.has(key) || value === '' || value == null) continue;
+                const row = el('div', 'approval-row');
+                const label = el('span', 'approval-label');
+                label.textContent = ARG_LABELS[key] || key.replace(/_/g, ' ');
+                row.append(label, argumentValueNode(key, value));
+                box.appendChild(row);
+            }
+        }
+        node.querySelector('.approval-tech pre').textContent = args ? JSON.stringify(args, null, 2) : (data.input || '');
         node.querySelectorAll('button[data-ok]').forEach((btn) => btn.addEventListener('click', async () => {
             const approved = btn.dataset.ok === '1';
-            node.classList.add('resolved');
+            node.querySelectorAll('button[data-ok]').forEach((b) => { b.disabled = true; });
             const result = await api('decide', runId, data.call_id, approved);
-            if (result.error) { node.classList.remove('resolved'); toast(result.error); }
+            if (result.error) {
+                node.querySelectorAll('button[data-ok]').forEach((b) => { b.disabled = false; });
+                toast(result.error);
+                return;
+            }
+            markApprovalResolved(node, approved);
         }));
         $('#messages').appendChild(node);
         state.approvalNodes[data.call_id] = node;
@@ -313,10 +563,357 @@
         scrollBottom();
     }
 
+    // ---------- Voice notes (Ignite Chat WhatsApp player) ----------
+    const fmtDuration = (seconds) => {
+        const s = Math.max(0, Math.round(seconds || 0));
+        return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+    };
+    const MIC_ICON = '<svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>';
+    const PLAY_ICON = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
+    const PAUSE_ICON = '<svg viewBox="0 0 24 24"><path d="M6 19h4V5H6zm8-14v14h4V5z"/></svg>';
+
+    function voiceLoader(voiceId) {
+        if (!voiceId) return null;
+        return async () => {
+            const note = await api('voice_note', voiceId);
+            return note && note.audio_base64 ? `data:${note.mime_type};base64,${note.audio_base64}` : '';
+        };
+    }
+
+    function buildVoiceNote(audioUrl, durationSeconds, loader) {
+        const wrap = el('div', 'voice-note');
+        wrap.innerHTML = `
+            <button class="voice-play" title="Reproducir">${PLAY_ICON}</button>
+            <div class="voice-wave">${VOICE_BARS.map((h) => `<i style="height:${h}px"></i>`).join('')}</div>
+            <div class="voice-side"><span class="voice-mic">${MIC_ICON}</span><span class="voice-speed">1x</span></div>`;
+        const bars = [...wrap.querySelectorAll('.voice-wave i')];
+        const playBtn = wrap.querySelector('.voice-play');
+        const speedBtn = wrap.querySelector('.voice-speed');
+        const duration = el('div', 'voice-duration', escapeHtml(fmtDuration(durationSeconds)));
+        if (!audioUrl && !loader) {
+            playBtn.disabled = true;
+            playBtn.style.opacity = '.4';
+            return { node: wrap, duration };
+        }
+        const audio = new Audio(audioUrl || undefined);
+        let loaded = !!audioUrl;
+        const paint = () => {
+            const total = isFinite(audio.duration) && audio.duration > 0 ? audio.duration : durationSeconds || 1;
+            const ratio = audio.currentTime / total;
+            bars.forEach((bar, index) => bar.classList.toggle('played', index / bars.length < ratio));
+            duration.textContent = fmtDuration(audio.paused && audio.currentTime === 0 ? total : audio.currentTime);
+        };
+        audio.addEventListener('timeupdate', paint);
+        audio.addEventListener('ended', () => { playBtn.innerHTML = PLAY_ICON; audio.currentTime = 0; paint(); });
+        playBtn.addEventListener('click', async () => {
+            if (!loaded) {
+                const src = await loader();
+                if (!src) { toast('Esta nota de voz ya no está guardada.'); return; }
+                audio.src = src;
+                loaded = true;
+            }
+            if (audio.paused) {
+                document.querySelectorAll('audio').forEach((other) => other !== audio && other.pause());
+                window.speechSynthesis && window.speechSynthesis.cancel();
+                audio.play();
+                playBtn.innerHTML = PAUSE_ICON;
+            } else {
+                audio.pause();
+                playBtn.innerHTML = PLAY_ICON;
+            }
+        });
+        wrap.querySelector('.voice-wave').addEventListener('click', (ev) => {
+            const rect = ev.currentTarget.getBoundingClientRect();
+            const total = isFinite(audio.duration) ? audio.duration : durationSeconds;
+            if (total) { audio.currentTime = ((ev.clientX - rect.left) / rect.width) * total; paint(); }
+        });
+        speedBtn.addEventListener('click', () => {
+            const next = { 1: 1.5, 1.5: 2, 2: 1 }[audio.playbackRate] || 1;
+            audio.playbackRate = next;
+            speedBtn.textContent = `${next}x`;
+        });
+        return { node: wrap, duration };
+    }
+
+    function appendVoiceBubble(audioUrl, durationSeconds, loader, opts = {}) {
+        hideEmpty();
+        removeTyping();
+        const row = el('div', 'msg-row user' + (state.lastRole !== 'user' ? ' first' : ''));
+        const bubble = el('div', 'bubble');
+        const { node, duration } = buildVoiceNote(audioUrl, durationSeconds, loader);
+        bubble.appendChild(node);
+        const meta = el('span', 'bubble-meta', escapeHtml(opts.time ?? nowTime()));
+        const ticks = el('span', 'ticks' + (opts.ticks === 'read' ? ' read' : ''), opts.ticks === 'sent' ? ICONS.tick : ICONS.ticks);
+        meta.appendChild(ticks);
+        const footer = el('div');
+        footer.appendChild(duration);
+        footer.appendChild(meta);
+        footer.style.display = 'flex';
+        footer.style.justifyContent = 'space-between';
+        footer.style.alignItems = 'center';
+        bubble.appendChild(footer);
+        row.appendChild(bubble);
+        row.ticksNode = ticks;
+        $('#messages').appendChild(row);
+        state.lastRole = 'user';
+        scrollBottom();
+        return row;
+    }
+
+    function blobToBase64(blob) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(blob);
+        });
+    }
+
+    // Ignite Chat mic behaviour: VAD auto-send on silence, continuous voice loop, barge-in, call mode.
+    const VOICE = {
+        rmsThreshold: 0.018,        // speech energy (time-domain RMS)
+        speechFrames: 4,            // 4 x 50 ms of sound = the user started talking
+        silenceMs: 1800,            // pause after speech that sends the note
+        silenceCallMs: 1200,        // shorter in call mode
+        noSpeechMs: 12000,          // loop listening with no speech gives up (not in calls)
+        bargeInRms: 0.06,           // louder threshold while Autopilot is speaking (echo-cancelled mic)
+        bargeInFrames: 6,
+    };
+    let micStream = null;
+
+    async function getMicStream() {
+        if (micStream && micStream.getAudioTracks().some((t) => t.readyState === 'live')) {
+            micStream.getAudioTracks().forEach((t) => { t.enabled = true; });
+            return micStream;
+        }
+        micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+        return micStream;
+    }
+
+    function releaseMic() {
+        if (micStream) micStream.getTracks().forEach((t) => t.stop());
+        micStream = null;
+    }
+
+    function rmsOf(analyser, buffer) {
+        analyser.getFloatTimeDomainData(buffer);
+        let sum = 0;
+        for (let i = 0; i < buffer.length; i++) sum += buffer[i] * buffer[i];
+        return Math.sqrt(sum / buffer.length);
+    }
+
+    function pushWaveBar(container, rms, maxHeight, keep) {
+        if (!container) return;
+        const bar = el('i');
+        bar.style.height = `${Math.max(3, Math.min(maxHeight, rms * 900))}px`;
+        container.appendChild(bar);
+        while (container.childElementCount > keep) container.firstChild.remove();
+    }
+
+    async function startRecording(opts = {}) {
+        if (state.recorder || state.run) return;
+        stopBargeInMonitor();
+        window.speechSynthesis && window.speechSynthesis.cancel();
+        state.speaking = false;
+        let stream;
+        try {
+            stream = await getMicStream();
+        } catch (err) {
+            console.warn('[voice] microphone unavailable', err);
+            state.voiceLoop = false;
+            toast('No pude usar el micrófono. Revisa los permisos de micrófono de Windows.');
+            if (state.callActive) endCall();
+            return;
+        }
+        if (!opts.fromLoop) state.voiceLoop = true;
+        const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
+        const recorder = new MediaRecorder(stream, { mimeType: mime });
+        const chunks = [];
+        recorder.ondataavailable = (ev) => { if (ev.data && ev.data.size) chunks.push(ev.data); };
+        const ctx = new AudioContext();
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 1024;
+        ctx.createMediaStreamSource(stream).connect(analyser);
+        const buffer = new Float32Array(analyser.fftSize);
+        const started = Date.now();
+        const rec = { recorder, ctx, chunks, started, mime, hasSpoken: false, speechRun: 0, lastSound: Date.now() };
+        $('#rec-wave').replaceChildren();
+        rec.tick = setInterval(() => {
+            const rms = state.muted ? 0 : rmsOf(analyser, buffer);
+            pushWaveBar($('#rec-wave'), rms, 28, 90);
+            pushWaveBar($('#call-wave'), rms, 40, 32);
+            $('#rec-time').textContent = fmtDuration((Date.now() - started) / 1000);
+            if (rms > VOICE.rmsThreshold) {
+                rec.speechRun += 1;
+                if (rec.speechRun >= VOICE.speechFrames) rec.hasSpoken = true;
+                if (rec.hasSpoken) rec.lastSound = Date.now();
+            } else {
+                rec.speechRun = 0;
+            }
+            const silence = Date.now() - rec.lastSound;
+            if (rec.hasSpoken && silence > (state.callActive ? VOICE.silenceCallMs : VOICE.silenceMs)) stopRecording(true);
+            else if (!rec.hasSpoken && !state.callActive && opts.fromLoop && Date.now() - started > VOICE.noSpeechMs) { state.voiceLoop = false; stopRecording(false); }
+            else if (Date.now() - started > MAX_RECORD_MS) stopRecording(true);
+        }, 50);
+        state.recorder = rec;
+        recorder.start(250);
+        setCallStatus('Escuchando…');
+        if (!state.callActive) {
+            $('#composer').classList.add('recording');
+            $('#recording-bar').hidden = false;
+        }
+        $('#mic-btn').classList.toggle('loop', state.voiceLoop);
+    }
+
+    async function stopRecording(sendIt) {
+        const rec = state.recorder;
+        if (!rec) return;
+        state.recorder = null;
+        clearInterval(rec.tick);
+        $('#composer').classList.remove('recording');
+        $('#recording-bar').hidden = true;
+        const stopped = new Promise((resolve) => { rec.recorder.onstop = resolve; });
+        try { rec.recorder.stop(); } catch (err) { console.warn('[voice] stop failed', err); }
+        await stopped;
+        rec.ctx.close();
+        if (!sendIt) {
+            if (!state.callActive) { state.voiceLoop = false; releaseMic(); }
+            $('#mic-btn').classList.remove('loop');
+            return;
+        }
+        const seconds = (Date.now() - rec.started) / 1000;
+        const blob = new Blob(rec.chunks, { type: rec.mime });
+        if (!rec.hasSpoken || seconds < 0.6 || blob.size < 1500) {
+            // Silent capture: keep listening in the loop / call, like Ignite Chat.
+            if (state.voiceLoop || state.callActive) setTimeout(() => startRecording({ fromLoop: true }), 250);
+            return;
+        }
+        setCallStatus('Pensando…');
+        const row = appendVoiceBubble(URL.createObjectURL(blob), seconds, null, { ticks: 'sent' });
+        const result = await api('transcribe', await blobToBase64(blob), rec.mime);
+        const text = (result && result.text || '').trim();
+        if (result.error || !text) {
+            row.remove();
+            toast(result.error || 'No se entendió el audio. Inténtalo de nuevo.');
+            if (state.voiceLoop || state.callActive) setTimeout(() => startRecording({ fromLoop: true }), 400);
+            return;
+        }
+        send(text, { voice: true, userRow: row, voiceId: result.voice_id || '', seconds });
+    }
+
+    function resumeVoiceLoop() {
+        if (!(state.voiceLoop || state.callActive) || state.run || state.recorder) return;
+        startRecording({ fromLoop: true });
+    }
+
+    // While Autopilot speaks, keep "ears" open so the user can interrupt (barge-in).
+    async function startBargeInMonitor() {
+        if (state.bargeIn || !(state.voiceLoop || state.callActive)) return;
+        let stream;
+        try { stream = await getMicStream(); } catch (err) { return; }
+        const ctx = new AudioContext();
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 1024;
+        ctx.createMediaStreamSource(stream).connect(analyser);
+        const buffer = new Float32Array(analyser.fftSize);
+        let loud = 0;
+        const tick = setInterval(() => {
+            if (state.muted) return;
+            const rms = rmsOf(analyser, buffer);
+            pushWaveBar($('#call-wave'), rms, 40, 32);
+            loud = rms > VOICE.bargeInRms ? loud + 1 : 0;
+            if (loud >= VOICE.bargeInFrames) {
+                stopBargeInMonitor();
+                startRecording({ fromLoop: true });
+            }
+        }, 50);
+        state.bargeIn = { ctx, tick };
+    }
+
+    function stopBargeInMonitor() {
+        if (!state.bargeIn) return;
+        clearInterval(state.bargeIn.tick);
+        state.bargeIn.ctx.close();
+        state.bargeIn = null;
+    }
+
+    // ---------- Call mode (WhatsApp call overlay) ----------
+    function setCallStatus(text) {
+        const node = $('#call-status');
+        if (node && state.callActive) node.textContent = text;
+    }
+
+    function startCall() {
+        if (state.callActive) return;
+        state.callActive = true;
+        state.voiceLoop = true;
+        state.muted = false;
+        $('#call-overlay').hidden = false;
+        $('#call-btn').classList.add('on');
+        $('#call-mute').classList.remove('muted');
+        $('#call-wave').replaceChildren();
+        const started = Date.now();
+        state.callTimer = setInterval(() => { $('#call-timer').textContent = fmtDuration((Date.now() - started) / 1000); }, 500);
+        setCallStatus(state.run ? 'Pensando…' : 'Escuchando…');
+        if (!state.run) startRecording({ fromLoop: true });
+    }
+
+    function endCall() {
+        state.callActive = false;
+        state.voiceLoop = false;
+        clearInterval(state.callTimer);
+        stopBargeInMonitor();
+        window.speechSynthesis && window.speechSynthesis.cancel();
+        state.speaking = false;
+        if (state.recorder) stopRecording(false);
+        releaseMic();
+        $('#call-overlay').hidden = true;
+        $('#call-btn').classList.remove('on');
+        $('#mic-btn').classList.remove('loop');
+    }
+
+    // ---------- Read replies aloud (speechSynthesis, like Ignite Chat) ----------
+    function plainForSpeech(markdown) {
+        return String(markdown || '')
+            .replace(/```[\s\S]*?```/g, ' (bloque de código) ')
+            .replace(/`([^`]+)`/g, '$1')
+            .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+            .replace(/https?:\/\/\S+/g, 'enlace')
+            .replace(/[*_#>|~]/g, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+    }
+
+    function speak(text, onDone) {
+        const clean = plainForSpeech(text);
+        const finish = () => { state.speaking = false; stopBargeInMonitor(); if (onDone) onDone(); };
+        if (!window.speechSynthesis || !(state.prefs.tts || state.callActive) || !clean) { finish(); return; }
+        const lang = (state.status && state.status.profile && state.status.profile.language) || 'es';
+        const utterance = new SpeechSynthesisUtterance(clean);
+        const voices = window.speechSynthesis.getVoices();
+        utterance.voice = voices.find((v) => v.lang && v.lang.toLowerCase().startsWith(lang) && /natural|online/i.test(v.name))
+            || voices.find((v) => v.lang && v.lang.toLowerCase().startsWith(lang)) || null;
+        utterance.lang = utterance.voice ? utterance.voice.lang : (lang === 'es' ? 'es-MX' : 'en-US');
+        utterance.onend = finish;
+        utterance.onerror = finish;
+        state.speaking = true;
+        setCallStatus('Hablando…');
+        window.speechSynthesis.cancel();
+        window.speechSynthesis.speak(utterance);
+        setTimeout(startBargeInMonitor, 700);
+    }
+
+    function renderTtsButton() {
+        const btn = $('#tts-btn');
+        btn.classList.toggle('on', !!state.prefs.tts);
+        btn.title = state.prefs.tts ? 'Leer en voz alta las respuestas a tus notas de voz (activado)' : 'Leer respuestas en voz alta (desactivado)';
+    }
+
     function renderTranscript(transcript) {
         clearMessages();
         for (const item of transcript || []) {
-            if (item.role === 'user') appendBubble('user', item.text, { time: timeLabel(item.at), ticks: 'read' });
+            if (item.role === 'user' && item.voice) appendVoiceBubble(null, item.voice_seconds || 0, voiceLoader(item.voice_id), { time: timeLabel(item.at), ticks: 'read' });
+            else if (item.role === 'user') appendBubble('user', item.text, { time: timeLabel(item.at), ticks: 'read' });
             else if (item.role === 'assistant') appendBubble('ai', item.text, { time: '' });
             else if (item.role === 'tool') appendStep({ name: item.name, risk: item.risk, input: item.input, status: item.status, output: item.output }, true);
         }
@@ -333,6 +930,7 @@
         if (data.error) { toast(data.error); return; }
         $('#chat-header').hidden = false;
         $('#chat-title-text').textContent = data.title || 'Tarea';
+        setHeaderAvatar(data.model);
         setProject(data.project || '');
         renderTranscript(data.transcript);
         updateHeaderStatus();
@@ -362,20 +960,30 @@
     }
 
     // ---------- Runs ----------
-    async function send() {
+    async function send(voiceText, voiceOpts) {
         const input = $('#input');
-        const text = input.value.trim();
+        const voice = typeof voiceText === 'string';
+        const text = voice ? voiceText.trim() : input.value.trim();
         if (!text || state.run) return;
-        input.value = '';
-        onInput();
-        const userRow = appendBubble('user', text, { ticks: 'sent' });
+        window.speechSynthesis && window.speechSynthesis.cancel();
+        if (!voice) {
+            input.value = '';
+            onInput();
+        }
+        const userRow = voice && voiceOpts && voiceOpts.userRow ? voiceOpts.userRow : appendBubble('user', text, { ticks: 'sent' });
         const result = await api('start_run', {
-            thread_id: state.threadId, text, project: state.project, approve_for_me: $('#approve-for-me').checked,
+            thread_id: state.threadId, text, project: state.project, approve_for_me: $('#approve-for-me').checked, voice,
+            model: (selectedModel() || {}).id || '',
+            voice_id: (voiceOpts && voiceOpts.voiceId) || '',
+            voice_seconds: Math.round(((voiceOpts && voiceOpts.seconds) || 0) * 10) / 10,
         });
         if (result.error) { appendError(result.error); return; }
         setTicks(userRow, 'delivered');
         state.threadId = result.thread_id;
-        state.run = { id: result.run_id, threadId: result.thread_id, after: 0, waiting: false, userRow };
+        state.run = { id: result.run_id, threadId: result.thread_id, after: 0, waiting: false, userRow, voice };
+        state.phrases = thinkingPhrases(text);
+        state.phraseIndex = 0;
+        setHeaderAvatar((selectedModel() || {}).id);
         $('#chat-header').hidden = false;
         if ($('#chat-title-text').textContent === 'Nueva tarea' || !state.threads.some((t) => t.id === result.thread_id)) {
             $('#chat-title-text').textContent = text.slice(0, 60);
@@ -403,7 +1011,13 @@
         }
         removeTyping();
         setTicks(run.userRow, 'read');
+        if (run.voice && run.threadId === state.threadId) {
+            if (run.lastText) speak(run.lastText, resumeVoiceLoop);
+            else setTimeout(resumeVoiceLoop, 300);
+        }
         state.run = null;
+        state.phrases = [];
+        state.toolPhrase = '';
         savePrefs();
         updateHeaderStatus();
         refreshThreads();
@@ -413,18 +1027,23 @@
     function handleEvent(run, event) {
         const data = event.data || {};
         switch (event.type) {
-            case 'assistant_text': appendBubble('ai', data.text); showTyping(); break;
-            case 'tool_call': appendStep(data, false); if (!data.needs_approval) showTyping(); break;
+            case 'assistant_text': run.lastText = data.text; appendBubble('ai', data.text); showTyping(); break;
+            case 'tool_call': {
+                appendStep(data, false);
+                const server = data.server || String(data.name || '').split('__')[0];
+                state.toolPhrase = SERVER_PHRASES[server] || `Usando ${server}…`;
+                if (!data.needs_approval) showTyping(state.toolPhrase);
+                break;
+            }
             case 'approval_required': run.waiting = true; updateHeaderStatus(); appendApproval(run.id, data); break;
             case 'approval_resolved': {
                 run.waiting = false;
                 updateHeaderStatus();
-                const node = state.approvalNodes[data.call_id];
-                if (node) node.classList.add('resolved');
+                markApprovalResolved(state.approvalNodes[data.call_id], !!data.approved);
                 showTyping();
                 break;
             }
-            case 'tool_result': finishStep(state.stepNodes[data.call_id], data.status, data.output); showTyping(); break;
+            case 'tool_result': state.toolPhrase = ''; finishStep(state.stepNodes[data.call_id], data.status, data.output); showTyping(); break;
             case 'error': appendError(data.text); break;
             case 'done': removeTyping(); break;
             default: break;
@@ -436,7 +1055,10 @@
         const input = $('#input');
         input.style.height = 'auto';
         input.style.height = Math.min(input.scrollHeight, 200) + 'px';
-        $('#send-btn').disabled = !input.value.trim() || !!state.run;
+        $('#composer').classList.toggle('has-content', !!input.value.trim());
+        if (input.value.trim() && !state.callActive) state.voiceLoop = false;
+        $('#send-btn').disabled = !!state.run;
+        $('#mic-btn').disabled = !!state.run;
     }
 
     // ---------- Views ----------
@@ -513,6 +1135,9 @@
             + meter('CPU', health.cpu, 90) + meter('RAM', health.memory, 92) + disks;
         box.appendChild(healthCard);
         const labels = { ignite: ['Ignite API', 'Cada archivo procesado por Ignite API te llega por correo.'], folders: ['Carpetas', 'Archivos nuevos o modificados.'], health: ['Alertas de salud', 'Disco lleno o RAM al límite.'] };
+        for (const [key, info] of Object.entries(watchers)) {
+            if (key.startsWith('mcp:')) labels[key] = [info.title || key.slice(4), info.description || 'Vigilante de un conector MCP.'];
+        }
         for (const [key, [title, sub]] of Object.entries(labels)) {
             const info = watchers[key];
             const card = el('div', 'card');
@@ -541,6 +1166,38 @@
             ['Modelo', escapeHtml((state.status && state.status.model) || '')],
         ];
         for (const [label, value] of rows) box.appendChild(el('div', 'form-row', `<span class="card-sub">${label}</span><span>${value || '—'}</span>`));
+        const photoRow = el('div', 'form-row', '<span class="card-sub">Tu foto</span><div class="photo-edit"><div class="photo-preview" id="photo-preview"></div><button class="btn ghost" id="photo-change">Cambiar foto</button><button class="btn ghost" id="photo-remove">Quitar</button><input type="file" id="photo-input" accept="image/*" hidden></div>');
+        box.appendChild(photoRow);
+        const preview = photoRow.querySelector('#photo-preview');
+        const photo = localStorage.getItem(AVATAR_KEY) || '';
+        if (photo.startsWith('data:image/')) {
+            const img = el('img');
+            img.src = photo;
+            img.alt = 'Tu foto';
+            preview.appendChild(img);
+        } else {
+            preview.textContent = (profile.name || 'J').charAt(0).toUpperCase();
+        }
+        photoRow.querySelector('#photo-remove').hidden = !photo;
+        photoRow.querySelector('#photo-change').addEventListener('click', () => photoRow.querySelector('#photo-input').click());
+        photoRow.querySelector('#photo-input').addEventListener('change', async (ev) => {
+            const file = ev.target.files && ev.target.files[0];
+            if (!file) return;
+            try {
+                localStorage.setItem(AVATAR_KEY, await resizePhoto(file));
+            } catch (err) {
+                console.warn('[avatar] photo rejected', err);
+                toast('No pude usar esa imagen.');
+                return;
+            }
+            renderUserAvatar();
+            renderSettings();
+        });
+        photoRow.querySelector('#photo-remove').addEventListener('click', () => {
+            localStorage.removeItem(AVATAR_KEY);
+            renderUserAvatar();
+            renderSettings();
+        });
         const accentRow = el('div', 'form-row', '<span class="card-sub">Color de acento</span><div class="swatches"></div>');
         const swatches = accentRow.querySelector('.swatches');
         for (const color of ACCENTS) {
@@ -550,6 +1207,15 @@
             swatches.appendChild(sw);
         }
         box.appendChild(accentRow);
+        const stepsRow = el('div', 'form-row', '<span class="card-sub">Pasos de herramientas</span>');
+        const stepsToggle = el('label', 'approve-toggle', `<input type="checkbox" ${state.prefs.showSteps ? 'checked' : ''}><span class="toggle-track"><span class="toggle-thumb"></span></span><span>Mostrar en el chat</span>`);
+        stepsToggle.querySelector('input').addEventListener('change', (ev) => {
+            state.prefs.showSteps = ev.target.checked;
+            savePrefs();
+            applyTheme();
+        });
+        stepsRow.appendChild(stepsToggle);
+        box.appendChild(stepsRow);
         box.appendChild(el('div', 'card-sub', 'Nombre, correo e idioma se cambian en <code>%LOCALAPPDATA%\\IgniteAutopilot\\.env</code> (AUTOPILOT_USER_NAME, AUTOPILOT_USER_EMAIL, AUTOPILOT_LANGUAGE).'));
     }
 
@@ -568,9 +1234,8 @@
         dot.title = `Motor ${status.version} en línea`;
         const tools = (status.servers || []).reduce((sum, s) => sum + (s.connected ? s.tools.length : 0), 0);
         $('#tools-chip').textContent = `${tools} herramientas`;
-        $('#model-label').textContent = String(status.model || 'Claude').replace(/^claude-/, 'Claude ').replace(/-(\d+)-(\d+)$/, ' $1.$2').replace(/-/g, ' ');
-        const name = status.profile && status.profile.name;
-        if (name) $('#rail-avatar').textContent = name.charAt(0).toUpperCase();
+        renderModelPicker();
+        renderUserAvatar();
         renderProjects();
         renderEmptyTitle();
         const activity = await api('activity');
@@ -589,7 +1254,31 @@
         $('#input').addEventListener('keydown', (ev) => {
             if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); send(); }
         });
-        $('#send-btn').addEventListener('click', send);
+        $('#send-btn').addEventListener('click', () => send());
+        $('#mic-btn').addEventListener('click', () => (state.recorder ? stopRecording(true) : startRecording()));
+        $('#rec-cancel').addEventListener('click', () => stopRecording(false));
+        $('#rec-send').addEventListener('click', () => stopRecording(true));
+        $('#call-btn').addEventListener('click', () => (state.callActive ? endCall() : startCall()));
+        $('#call-end').addEventListener('click', endCall);
+        $('#call-mute').addEventListener('click', () => {
+            state.muted = !state.muted;
+            $('#call-mute').classList.toggle('muted', state.muted);
+            setCallStatus(state.muted ? 'Micrófono silenciado' : 'Escuchando…');
+        });
+        $('#model-label').addEventListener('click', (ev) => { ev.stopPropagation(); $('#model-menu').hidden = !$('#model-menu').hidden; });
+        document.addEventListener('click', (ev) => { if (!ev.target.closest('.model-picker')) $('#model-menu').hidden = true; });
+        $('#tts-btn').addEventListener('click', () => {
+            state.prefs.tts = !state.prefs.tts;
+            if (!state.prefs.tts && window.speechSynthesis) window.speechSynthesis.cancel();
+            savePrefs();
+            renderTtsButton();
+        });
+        document.addEventListener('keydown', (ev) => {
+            if (ev.key !== 'Escape') return;
+            if (state.callActive) endCall();
+            else if (state.recorder) stopRecording(false);
+            else if (state.speaking && window.speechSynthesis) { state.voiceLoop = false; window.speechSynthesis.cancel(); }
+        });
         $('#new-task-btn').addEventListener('click', newTask);
         $('#thread-search').addEventListener('input', renderThreads);
         $('#cancel-run-btn').addEventListener('click', () => { if (state.run) api('cancel', state.run.id); });
@@ -626,6 +1315,8 @@
     async function bootstrap() {
         applyTheme();
         wire();
+        renderTtsButton();
+        onInput();
         renderEmptyTitle();
         await refreshStatus();
         await refreshThreads();

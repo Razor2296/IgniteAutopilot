@@ -65,13 +65,19 @@
         <!-- Chat view -->
         <section class="view active" id="view-chats">
             <header class="chat-header" id="chat-header" hidden>
-                <div class="chat-avatar">
+                <div class="chat-avatar" id="chat-avatar">
                     <svg viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>
                 </div>
                 <div class="chat-title">
                     <div id="chat-title-text">Nueva tarea</div>
                     <div class="chat-sub" id="chat-sub">en línea</div>
                 </div>
+                <button class="icon-btn" id="call-btn" title="Llamar a Autopilot (conversación por voz)">
+                    <svg viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2z"/></svg>
+                </button>
+                <button class="icon-btn" id="tts-btn" title="Leer respuestas en voz alta">
+                    <svg viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4z"/><path class="tts-wave" d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg>
+                </button>
                 <button class="icon-btn" id="cancel-run-btn" title="Detener" hidden>
                     <svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
                 </button>
@@ -82,7 +88,7 @@
 
             <div class="messages" id="messages">
                 <div class="empty-state" id="empty-state">
-                    <div class="empty-logo"><svg viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg></div>
+                    <div class="empty-logo"><img src="logo.png" alt="Ignite Autopilot"></div>
                     <h1 id="empty-title">¿Qué hacemos hoy?</h1>
                     <div class="suggestions" id="suggestions"></div>
                 </div>
@@ -102,6 +108,17 @@
                     <span class="ctx-chip static" id="tools-chip" title="Herramientas MCP conectadas">0 herramientas</span>
                 </div>
                 <div class="composer" id="composer">
+                    <div class="recording-bar" id="recording-bar" hidden>
+                        <button class="icon-btn" id="rec-cancel" title="Descartar">
+                            <svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>
+                        </button>
+                        <span class="rec-dot"></span>
+                        <span class="rec-time" id="rec-time">0:00</span>
+                        <div class="rec-wave" id="rec-wave"></div>
+                        <button class="send-btn" id="rec-send" title="Enviar nota de voz">
+                            <svg viewBox="0 0 24 24"><path d="M4 12 20 4l-6 16-2.5-6.5z"/></svg>
+                        </button>
+                    </div>
                     <textarea id="input" rows="1" placeholder="Pídele lo que sea a Autopilot" autocomplete="off"></textarea>
                     <div class="composer-bar">
                         <button class="icon-btn round" id="attach-btn" title="Agregar carpeta o archivo al contexto">
@@ -113,8 +130,14 @@
                             <span>Aprobar por mí</span>
                         </label>
                         <span class="composer-spacer"></span>
-                        <span class="model-label" id="model-label">Claude</span>
-                        <button class="send-btn" id="send-btn" title="Enviar (Enter)" disabled>
+                        <div class="model-picker">
+                            <button class="model-label" id="model-label" title="Elegir modelo">Claude</button>
+                            <div class="model-menu" id="model-menu" hidden></div>
+                        </div>
+                        <button class="mic-btn" id="mic-btn" title="Nota de voz">
+                            <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+                        </button>
+                        <button class="send-btn" id="send-btn" title="Enviar (Enter)">
                             <svg viewBox="0 0 24 24"><path d="M4 12 20 4l-6 16-2.5-6.5z"/></svg>
                         </button>
                     </div>
@@ -146,6 +169,24 @@
             <div class="panel-body" id="settings-body"></div>
         </section>
     </main>
+</div>
+<div class="call-overlay" id="call-overlay" hidden>
+    <div class="call-top">
+        <div class="call-lock">Cifrado de extremo a extremo · tu PC</div>
+        <div class="call-avatar"><img src="logo.png" alt=""></div>
+        <div class="call-name">Ignite Autopilot</div>
+        <div class="call-status" id="call-status">Llamando…</div>
+        <div class="call-timer" id="call-timer">0:00</div>
+        <div class="call-wave" id="call-wave"></div>
+    </div>
+    <div class="call-controls">
+        <button class="call-ctl" id="call-mute" title="Silenciar micrófono">
+            <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+        </button>
+        <button class="call-ctl end" id="call-end" title="Colgar">
+            <svg viewBox="0 0 24 24"><path d="M3 15.5c5-4.7 13-4.7 18 0l-2.3 2.3a1 1 0 0 1-1.3.1l-2.4-1.7a1 1 0 0 1-.4-.8v-2a13 13 0 0 0-5.2 0v2a1 1 0 0 1-.4.8l-2.4 1.7a1 1 0 0 1-1.3-.1z"/></svg>
+        </button>
+    </div>
 </div>
 <div class="toast" id="toast" hidden></div>
 

@@ -1,0 +1,387 @@
+"""Model providers for the agent loop: Anthropic (Claude), Azure OpenAI, Google Gemini, xAI Grok and DeepSeek.
+
+The thread history is stored in Anthropic's block format (text / tool_use / tool_result).
+Each brain converts that history to its provider's format, calls the model with the MCP
+tools, and returns the reply as Anthropic-style blocks, so the loop and the UI never care
+which provider answered. Provider-only data (Gemini thought signatures) travels in block
+keys that start with `_` and is stripped for the other providers.
+"""
+
+import json
+import os
+import uuid
+from dataclasses import dataclass
+from typing import Any
+
+import anthropic
+import httpx
+
+from backend.core.logging_setup import get_logger
+from backend.core.settings import get_secret, get_settings
+
+logger = get_logger("brains")
+
+PROVIDERS = ("anthropic", "openai", "gemini", "grok", "deepseek")
+"""Supported provider prefixes in model ids (`provider:model`)."""
+
+COMPATIBLE_PROVIDERS = {
+    "grok": ("AUTOPILOT_GROK_BASE_URL", "https://api.x.ai/v1", "GROK_API_KEY", "Grok"),
+    "deepseek": ("AUTOPILOT_DEEPSEEK_BASE_URL", "https://api.deepseek.com", "DEEPSEEK_API_KEY", "DeepSeek"),
+}
+"""OpenAI-compatible providers (same as Ignite Chat): base-URL env var, default URL, secret env name, display name."""
+
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+"""Gemini generateContent endpoint (key in header)."""
+
+HTTP_TIMEOUT_SECONDS = 180
+"""Timeout of one model call over HTTP."""
+
+MODEL_LABELS = {
+    "claude-fable-5-1": "Claude Fable 5.1", "claude-opus-5-5": "Claude Opus 5.5",
+    "claude-sonnet-5-5": "Claude Sonnet 5.5", "claude-haiku-5-5": "Claude Haiku 5.5",
+    "gpt-4.1-mini": "GPT-4.1 Mini", "gpt-6.1-sol": "GPT-6.1 Sol",
+    "gemini-4-argon": "Gemini 4 Argon", "gemini-3.8-flash": "Gemini 3.8 Flash",
+    "grok-4.7": "Grok 4.7", "grok-4.6": "Grok 4.6", "deepseek-flash": "DeepSeek Flash", "deepseek-v4-pro": "DeepSeek V4 Pro",
+}
+"""Friendly names shown in the model picker."""
+
+
+class BrainError(RuntimeError):
+    """A provider call failed; the message is safe to show to the user."""
+
+
+@dataclass
+class BrainReply:
+    """One model turn as Anthropic-style blocks."""
+
+    content: list[dict[str, Any]]
+    stop_reason: str
+
+
+def parse_model(spec: str) -> tuple[str, str]:
+    """Split `provider:model` (bare ids default to anthropic)."""
+    provider, _, model = (spec or "").partition(":")
+    if not model:
+        return "anthropic", provider
+    if provider not in PROVIDERS:
+        raise BrainError(f"Proveedor desconocido: {provider}")
+    return provider, model
+
+
+def model_catalog() -> list[dict[str, str]]:
+    """Return the selectable models from settings with labels."""
+    catalog = []
+    for spec in get_settings().models:
+        provider, model = parse_model(spec)
+        catalog.append({"id": f"{provider}:{model}", "provider": provider, "model": model, "label": MODEL_LABELS.get(model, model)})
+    return catalog
+
+
+def _tool_names_by_id(messages: list[dict[str, Any]]) -> dict[str, str]:
+    """Map tool_use ids to tool names across the history (Gemini needs names in responses)."""
+    names = {}
+    for message in messages:
+        if message.get("role") == "assistant" and isinstance(message.get("content"), list):
+            for block in message["content"]:
+                if block.get("type") == "tool_use":
+                    names[block["id"]] = block["name"]
+    return names
+
+
+def _result_text(block: dict[str, Any]) -> str:
+    """Return a tool_result's content as text."""
+    content = block.get("content", "")
+    if isinstance(content, list):
+        return "\n".join(part.get("text", "") for part in content if isinstance(part, dict))
+    return str(content)
+
+
+# ---------------------------------------------------------------- Anthropic
+
+def to_anthropic(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep only the fields the Messages API accepts (history may come from other providers)."""
+    clean = []
+    for message in messages:
+        content = message.get("content")
+        if isinstance(content, str):
+            clean.append({"role": message["role"], "content": content})
+            continue
+        blocks = []
+        for block in content or []:
+            kind = block.get("type")
+            if kind == "text" and block.get("text"):
+                blocks.append({"type": "text", "text": block["text"]})
+            elif kind == "tool_use":
+                blocks.append({"type": "tool_use", "id": block["id"], "name": block["name"], "input": block.get("input") or {}})
+            elif kind == "tool_result":
+                blocks.append({"type": "tool_result", "tool_use_id": block["tool_use_id"], "content": _result_text(block), "is_error": bool(block.get("is_error"))})
+        if blocks:
+            clean.append({"role": message["role"], "content": blocks})
+    return clean
+
+
+class AnthropicBrain:
+    """Claude through the official SDK."""
+
+    def __init__(self) -> None:
+        """Create the async client with the Key Vault key."""
+        self.client = anthropic.AsyncAnthropic(api_key=get_secret("ANTHROPIC_API_KEY"))
+
+    async def step(self, model: str, system: str, tools: list[dict], messages: list[dict], max_tokens: int) -> BrainReply:
+        """Run one Claude turn."""
+        try:
+            response = await self.client.messages.create(
+                model=model, max_tokens=max_tokens, system=system, tools=tools, messages=to_anthropic(messages),
+            )
+        except anthropic.APIError as exc:
+            logger.error("Claude call failed: %s", exc)
+            raise BrainError(f"Claude no respondió: {getattr(exc, 'message', str(exc))[:300]}") from exc
+        blocks = [block.model_dump(exclude_none=True) for block in response.content]
+        return BrainReply(to_anthropic([{"role": "assistant", "content": blocks}])[0]["content"] if blocks else [], response.stop_reason or "end_turn")
+
+
+# ---------------------------------------------------------------- Azure OpenAI
+
+def to_openai(system: str, messages: list[dict[str, Any]], echo_reasoning: bool = False) -> list[dict[str, Any]]:
+    """Convert the history to Chat Completions messages.
+
+    With `echo_reasoning` (DeepSeek), an assistant turn's `reasoning_content` kept in `_reasoning`
+    is sent back, as DeepSeek's thinking mode requires within a tool-calling turn.
+    """
+    out: list[dict[str, Any]] = [{"role": "system", "content": system}]
+    for message in messages:
+        content = message.get("content")
+        if isinstance(content, str):
+            out.append({"role": message["role"], "content": content})
+            continue
+        if message["role"] == "assistant":
+            text = "\n".join(b["text"] for b in content if b.get("type") == "text" and b.get("text"))
+            calls = [
+                {"id": b["id"], "type": "function", "function": {"name": b["name"], "arguments": json.dumps(b.get("input") or {})}}
+                for b in content if b.get("type") == "tool_use"
+            ]
+            entry: dict[str, Any] = {"role": "assistant", "content": text or None}
+            if calls:
+                entry["tool_calls"] = calls
+            reasoning = next((b["_reasoning"] for b in content if b.get("_reasoning")), "")
+            if echo_reasoning and reasoning:
+                entry["reasoning_content"] = reasoning
+            out.append(entry)
+        else:
+            for block in content:
+                if block.get("type") == "tool_result":
+                    out.append({"role": "tool", "tool_call_id": block["tool_use_id"], "content": _result_text(block)})
+                elif block.get("type") == "text":
+                    out.append({"role": "user", "content": block.get("text", "")})
+    return out
+
+
+def from_openai(message: dict[str, Any]) -> BrainReply:
+    """Convert a Chat Completions message to Anthropic-style blocks."""
+    blocks: list[dict[str, Any]] = []
+    if message.get("content"):
+        blocks.append({"type": "text", "text": message["content"]})
+    for call in message.get("tool_calls") or []:
+        try:
+            arguments = json.loads(call["function"].get("arguments") or "{}")
+        except ValueError:
+            arguments = {}
+        blocks.append({"type": "tool_use", "id": call.get("id") or f"call_{uuid.uuid4().hex[:16]}", "name": call["function"]["name"], "input": arguments})
+    if message.get("reasoning_content") and blocks:
+        blocks[0]["_reasoning"] = message["reasoning_content"]
+    return BrainReply(blocks, "tool_use" if any(b["type"] == "tool_use" for b in blocks) else "end_turn")
+
+
+def openai_target(endpoint: str, model: str) -> tuple[str, dict[str, str]]:
+    """Return (url, query params) for the v1 API (`.../openai/v1`) or the classic deployments API."""
+    endpoint = endpoint.rstrip("/")
+    if endpoint.endswith("/openai/v1"):
+        return f"{endpoint}/chat/completions", {}
+    base = endpoint.split("/openai", 1)[0]
+    return f"{base}/openai/deployments/{model}/chat/completions", {"api-version": get_settings().azure_openai_api_version}
+
+
+class OpenAIBrain:
+    """Azure OpenAI (Foundry) Chat Completions with function calling; model id = deployment name."""
+
+    async def step(self, model: str, system: str, tools: list[dict], messages: list[dict], max_tokens: int) -> BrainReply:
+        """Run one Azure OpenAI turn."""
+        endpoint = get_secret("AZURE_OPENAI_ENDPOINT").rstrip("/")
+        key = get_secret("AZURE_OPENAI_API_KEY")
+        if not (endpoint and key):
+            raise BrainError("Azure OpenAI no está configurado (endpoint o clave faltante).")
+        body: dict[str, Any] = {
+            "messages": to_openai(system, messages),
+            "tools": [{"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["input_schema"]}} for t in tools],
+        }
+        token_key = "max_completion_tokens" if model.startswith(("gpt-5", "gpt-6", "o")) else "max_tokens"
+        body[token_key] = max_tokens
+        url, params = openai_target(endpoint, model)
+        if "/openai/v1" in url:
+            body["model"] = model
+        try:
+            async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SECONDS) as client:
+                response = await client.post(url, params=params, json=body, headers={"api-key": key})
+            response.raise_for_status()
+            message = response.json()["choices"][0]["message"]
+        except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
+            detail = exc.response.text[:200] if isinstance(exc, httpx.HTTPStatusError) else str(exc)
+            logger.error("Azure OpenAI call failed: %s", detail)
+            raise BrainError(f"Azure OpenAI no respondió: {detail[:200]}") from exc
+        return from_openai(message)
+
+
+# ---------------------------------------------------------------- xAI Grok / DeepSeek (OpenAI-compatible)
+
+class CompatibleBrain:
+    """OpenAI-compatible Chat Completions with function calling (xAI Grok, DeepSeek), as in Ignite Chat."""
+
+    def __init__(self, provider: str) -> None:
+        """Resolve the base URL, key and display name of the provider."""
+        url_env, default_url, secret, name = COMPATIBLE_PROVIDERS[provider]
+        self.provider = provider
+        self.name = name
+        self.base_url = (os.getenv(url_env, "").strip() or default_url).rstrip("/")
+        self.secret = secret
+
+    async def step(self, model: str, system: str, tools: list[dict], messages: list[dict], max_tokens: int) -> BrainReply:
+        """Run one turn."""
+        key = get_secret(self.secret)
+        if not key:
+            raise BrainError(f"{self.name} no está configurado (falta {self.secret.replace('_', '-')}).")
+        body: dict[str, Any] = {
+            "model": model,
+            "messages": to_openai(system, messages, echo_reasoning=self.provider == "deepseek"),
+            "max_tokens": max_tokens,
+        }
+        if tools:
+            body["tools"] = [{"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["input_schema"]}} for t in tools]
+        try:
+            async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SECONDS) as client:
+                response = await client.post(f"{self.base_url}/chat/completions", json=body, headers={"Authorization": f"Bearer {key}"})
+            response.raise_for_status()
+            message = response.json()["choices"][0]["message"]
+        except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
+            detail = exc.response.text[:200] if isinstance(exc, httpx.HTTPStatusError) else str(exc)
+            logger.error("%s call failed: %s", self.name, detail)
+            raise BrainError(f"{self.name} no respondió: {detail[:200]}") from exc
+        return from_openai(message)
+
+
+# ---------------------------------------------------------------- Gemini
+
+GEMINI_UNSUPPORTED_SCHEMA_KEYS = {"$schema", "additionalProperties", "title", "default", "examples", "$defs", "definitions"}
+"""JSON-schema keys removed for Gemini's `parameters` (OpenAPI subset) fallback."""
+
+
+def gemini_schema(schema: Any) -> Any:
+    """Reduce a JSON schema to the subset Gemini's `parameters` accepts (nullable anyOf → nullable)."""
+    if isinstance(schema, list):
+        return [gemini_schema(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    variants = schema.get("anyOf")
+    if isinstance(variants, list):
+        non_null = [v for v in variants if v.get("type") != "null"]
+        if len(non_null) == 1:
+            merged = {**gemini_schema(non_null[0]), "nullable": True}
+            if schema.get("description"):
+                merged["description"] = schema["description"]
+            return merged
+    return {key: gemini_schema(value) for key, value in schema.items() if key not in GEMINI_UNSUPPORTED_SCHEMA_KEYS}
+
+
+def to_gemini(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Convert the history to Gemini contents (functionCall / functionResponse, signatures kept)."""
+    names = _tool_names_by_id(messages)
+    contents: list[dict[str, Any]] = []
+    for message in messages:
+        content = message.get("content")
+        role = "model" if message["role"] == "assistant" else "user"
+        if isinstance(content, str):
+            contents.append({"role": role, "parts": [{"text": content}]})
+            continue
+        parts = []
+        for block in content or []:
+            kind = block.get("type")
+            if kind == "text" and block.get("text"):
+                part: dict[str, Any] = {"text": block["text"]}
+            elif kind == "tool_use":
+                part = {"functionCall": {"name": block["name"], "args": block.get("input") or {}}}
+            elif kind == "tool_result":
+                response = {"content": _result_text(block), "is_error": bool(block.get("is_error"))}
+                part = {"functionResponse": {"name": names.get(block["tool_use_id"], "tool"), "response": response}}
+            else:
+                continue
+            if block.get("_gemini_signature"):
+                part["thoughtSignature"] = block["_gemini_signature"]
+            parts.append(part)
+        if parts:
+            contents.append({"role": role, "parts": parts})
+    return contents
+
+
+def from_gemini(payload: dict[str, Any]) -> BrainReply:
+    """Convert a Gemini response to Anthropic-style blocks (ids generated, signatures kept)."""
+    candidate = (payload.get("candidates") or [{}])[0]
+    blocks: list[dict[str, Any]] = []
+    for part in candidate.get("content", {}).get("parts", []):
+        if part.get("thought"):
+            continue
+        if "functionCall" in part:
+            call = part["functionCall"]
+            block = {"type": "tool_use", "id": call.get("id") or f"call_{uuid.uuid4().hex[:16]}", "name": call["name"], "input": call.get("args") or {}}
+        elif part.get("text"):
+            block = {"type": "text", "text": part["text"]}
+        else:
+            continue
+        if part.get("thoughtSignature"):
+            block["_gemini_signature"] = part["thoughtSignature"]
+        blocks.append(block)
+    return BrainReply(blocks, "tool_use" if any(b["type"] == "tool_use" for b in blocks) else "end_turn")
+
+
+class GeminiBrain:
+    """Google Gemini generateContent with function calling."""
+
+    async def _post(self, model: str, body: dict[str, Any], key: str) -> httpx.Response:
+        """POST one generateContent request."""
+        async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SECONDS) as client:
+            return await client.post(GEMINI_URL.format(model=model), json=body, headers={"x-goog-api-key": key})
+
+    async def step(self, model: str, system: str, tools: list[dict], messages: list[dict], max_tokens: int) -> BrainReply:
+        """Run one Gemini turn (full JSON schema first, OpenAPI-subset schema as fallback)."""
+        key = get_secret("GEMINI_API_KEY")
+        if not key:
+            raise BrainError("Gemini no está configurado (falta GEMINI-API-KEY).")
+        base = {
+            "systemInstruction": {"parts": [{"text": system}]},
+            "contents": to_gemini(messages),
+            "generationConfig": {"maxOutputTokens": max_tokens},
+        }
+        declarations = [{"name": t["name"], "description": t["description"], "parametersJsonSchema": t["input_schema"]} for t in tools]
+        try:
+            response = await self._post(model, {**base, "tools": [{"functionDeclarations": declarations}]}, key)
+            if response.status_code == 400 and "parametersJsonSchema" in response.text:
+                fallback = [{"name": t["name"], "description": t["description"], "parameters": gemini_schema(t["input_schema"])} for t in tools]
+                response = await self._post(model, {**base, "tools": [{"functionDeclarations": fallback}]}, key)
+            response.raise_for_status()
+            payload = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            detail = exc.response.text[:200] if isinstance(exc, httpx.HTTPStatusError) else str(exc)
+            logger.error("Gemini call failed: %s", detail)
+            raise BrainError(f"Gemini no respondió: {detail[:200]}") from exc
+        return from_gemini(payload)
+
+
+def brain_for(provider: str):
+    """Return a brain instance for a provider."""
+    if provider == "anthropic":
+        return AnthropicBrain()
+    if provider == "openai":
+        return OpenAIBrain()
+    if provider == "gemini":
+        return GeminiBrain()
+    if provider in COMPATIBLE_PROVIDERS:
+        return CompatibleBrain(provider)
+    raise BrainError(f"Proveedor desconocido: {provider}")

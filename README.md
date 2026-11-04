@@ -1,8 +1,8 @@
 # Ignite Autopilot
 
-Your personal agent for Windows. Autopilot does Codex-style tasks on your folders and code, uses the programs on your PC, reads and writes your Gmail, remembers what it did (Neon + pgvector), watches your computer and emails you every activity, including every file that passes through Ignite API.
+Your personal autonomous agent for Windows, the **agent** of the Ignite family (Ignite Chat is the assistant; Ignite API is the extraction engine). Autopilot does Codex-style tasks on your folders and code, uses the programs installed on your PC, works with Office files, databases and documents processed by Ignite API, and acts on its own within an approval policy. Every action it takes is tracked and emailed to you.
 
-Everything it can touch goes through **MCP**. The brain is **Claude**. The window looks like **Codex** and behaves like **WhatsApp**.
+Everything it can touch goes through **MCP**. The window looks like **Codex** and behaves like **WhatsApp** (voice notes, read-aloud replies, call mode), keeping the essence of Ignite Chat.
 
 ## Run it
 
@@ -10,32 +10,121 @@ Everything it can touch goes through **MCP**. The brain is **Claude**. The windo
 .\run_autopilot.bat
 ```
 
-The launcher starts the local engine (`127.0.0.1:8765`) in the background if it is not running, then opens the window. The engine keeps watching and notifying when the window is closed.
+The launcher starts the local engine (`127.0.0.1:8765`, token-protected) in the background if it is not running, then opens the window. The engine keeps watching and notifying when the window is closed.
 
-Requirements: Python 3.11, `pip install -r requirements.txt` in `.venv`, and an Azure CLI session (`az login`) with access to Key Vault `kvigniteautopilot`.
+Requirements: Windows, Python 3.11 x64, Microsoft 365 desktop (for `export_pdf`) and an Azure CLI session (`az login`) with access to Key Vault `kvigniteautopilot`. On first run the script creates the venv in `%LOCALAPPDATA%\IgniteAutopilot\venv` and installs `requirements.txt`. The venv must stay outside OneDrive: .NET Framework will not load pythonnet's DLL from a OneDrive folder, and the window would not open.
+
+## How it works
+
+```
+app/
+  launcher.py                 pywebview window + bridge (the engine token never reaches the page)
+  config/                     autopilot.env (non-secret settings), mcp_servers.json (connectors + watches)
+  frontend/                   Codex layout, WhatsApp UX (index.html, css/, js/, assets/, vendor/)
+  server/main.py              FastAPI engine (python -m server.main)
+  backend/
+    core/                     settings, logging, schemas, approval policy, runs, activity log
+    processors/               agent loop, brains (Anthropic, Azure OpenAI, Gemini, Grok, DeepSeek)
+    tools/                    MCP host, memory (Neon pgvector)
+    integrations/             Gmail notifier, watchers (Ignite API, folders, health, MCP watches)
+    voice/                    voice notes (speech-to-text, stored audio)
+  mcp_servers/
+    shared/                   logging, path confinement, backups, DPAPI token store
+    core/                     workspace, system, email, memory
+    media/                    spotify, apple_music
+    apps/                     steam (+ QR sign-in), whatsapp, zoom
+    business/                 office, databases, documents (Ignite API, reconciliation, vision)
+  tests/unit/                 core, processors, server, tools, integrations, voice, mcp_servers, frontend
+scripts/Set-AutopilotSecret.ps1   store a secret in Key Vault without exposing it
+```
+
+The model is chosen in the composer (Codex-style picker). Each provider translates the shared thread history:
+
+| Provider | Models | Key (Key Vault) |
+|---|---|---|
+| Anthropic | Claude Sonnet 5.5 (default), Opus 5.5, Fable 5.1, Haiku 5.5 | `ANTHROPIC-API-KEY` |
+| Azure OpenAI | GPT-4.1 Mini | `AZURE-OPENAI-API-KEY`, `AZURE-OPENAI-ENDPOINT` |
+| Google Gemini | Gemini 4 Argon, Gemini 3.8 Flash | `GEMINI-API-KEY` |
+| xAI Grok | Grok 4.7, Grok 4.6 | `GROK-API-KEY` |
+| DeepSeek | DeepSeek Flash, DeepSeek V4 Pro | `DEEPSEEK-API-KEY` |
 
 ## What is connected
 
-| Connector | What it does | Approval |
+| Connector | What it does | Asks first |
 |---|---|---|
 | Archivos y código (`workspace`) | list, read, search, edit (with backups), run commands | commands and deletes |
-| Este equipo (`system`) | health, processes, installed programs, open apps | killing processes |
+| Este equipo (`system`) | health, processes, Win32 + Store apps, open apps | killing processes |
 | Gmail (`email`) | read the inbox, notify you, send emails | emails to others |
 | Memoria (`memory`) | remember, recall, index documents in Neon | — |
-| Spotify, PostgreSQL, SQLite | registered, disabled until configured | — |
+| Microsoft 365 (`office`) | read/create Excel, Word, PowerPoint (backups), read PDFs, export to PDF, open in Office | — |
+| Bases de datos (`databases`) | local SQL Server (Windows auth), Neon, SQLite files; read-only queries; start SQL Server (UAC) | `execute` (writes) |
+| Documentos (`documents`) | Ignite API extraction, payment reconciliation (Excel report), contracts registry and expiry alerts, image analysis | — |
+| Spotify (`spotify`) | your taste, search, playlists (create/add), playback | removing songs |
+| Apple Music (`apple_music`) | search, library playlists, open in the Apple Music app | removing songs |
+| Steam (`steam`) | library, store search, recommendations, real wishlist and cart (QR sign-in), launch games, price alerts | removing from wishlist, checkout / buying |
+| WhatsApp (`whatsapp`) | open Desktop, draft a chat (you still tap Send) | drafting chats |
+| Zoom (`zoom`) | open Workplace, join by meeting id or URL | joining meetings |
 
-"Aprobar por mí" in the composer runs destructive and external actions without asking, for that task only.
+Approval policy: reads and reversible writes run on their own; destructive and external actions (deleting, commands, database writes, emails to others, payments) show a friendly approval card. "Aprobar por mí" in the composer runs them without asking, for that task only. Paying is never automatic.
 
-## Pending setup
+## What it does on its own
 
-1. **Gmail**: create an app password in your Google account and store it as `AUTOPILOT-SMTP-PASSWORD` in `kvigniteautopilot`. Until then, notifications are logged but not sent.
-2. **Ignite API notifications**: set `RAG_PERSIST_ENABLED=true` in Ignite API (after the hackathon freeze on 2026-11-16) so extractions land in `ignite.extractions`.
+| Watcher | Every | What happens |
+|---|---|---|
+| Documents inbox | 15 min | files dropped in `~/Documents/Autopilot/Entrada` are classified, extracted with Ignite API (invoices, receipts, bank statements, contracts, IDs, bills of lading, images), contracts registered, and invoices reconciled against payments into `~/Documents/Autopilot/Reportes/Conciliacion_*.xlsx` |
+| Contract expiries | 12 h | alerts 30, 7 and 1 day before a contract ends or its notice deadline |
+| Steam deals | 6 h | games on your wishlist that drop in price or reach your target |
+| Ignite API | 2 min | every file Ignite API processes (`ignite.extractions` in Neon) |
+| Folders | 1 min | new or changed files in Downloads |
+| Health | 1 min | disk or RAM above threshold (6 h cooldown) |
+
+## What is tracked
+
+Every activity lands in `activity.db` (Actividad view) and in your email (`AUTOPILOT_USER_EMAIL`, sent through Gmail):
+
+| Record | When | Fields | Email |
+|---|---|---|---|
+| `action` | every tool call the agent makes | task, connector, tool, risk (read/write/destructive/external), approval (automática / aprobada por ti / Aprobar por mí / denegada), result (hecho/falló/denegado), duration, input and output preview, run and thread ids | at once for actions that change something, are denied or fail (`AUTOPILOT_NOTIFY_ACTIONS=changes`; `all` = every action, `none` = off) |
+| `run` | every finished task | instruction, model, project, voice / Aprobar por mí flags, the numbered list of all its actions, final answer, state | always (`AUTOPILOT_NOTIFY_ACTIVITY`); also remembered in Neon |
+| `watcher` | every watcher event above | what was seen or done | always (`AUTOPILOT_NOTIFY_WATCHERS`); also remembered in Neon |
+
+Long-term memory lives in Neon project **`ignite-rag`** (AWS US East 1), schema `autopilot`, table `memories` (runs and watcher events with 768-d Gemini embeddings). Browse it at [console.neon.tech](https://console.neon.tech) → ignite-rag → Tables → schema `autopilot`. The same project holds Ignite Chat (`chat`) and Ignite API (`ignite`).
+
+## Secrets and setup
+
+All secrets live in Key Vault `kvigniteautopilot` and are read through the Azure CLI; nothing secret is stored in this repository. Store or rotate one without pasting it anywhere:
+
+```powershell
+.\scripts\Set-AutopilotSecret.ps1 -Name AUTOPILOT-SMTP-PASSWORD
+.\scripts\Set-AutopilotSecret.ps1 -Name APPLE-MUSIC-PRIVATE-KEY -FromFile "$HOME\Downloads\AuthKey_XXXXXXXXXX.p8"
+```
+
+| Item | Status |
+|---|---|
+| Models (Anthropic, Azure OpenAI, Gemini, Grok, DeepSeek), Neon, Ignite API key | configured |
+| Gmail (`AUTOPILOT-SMTP-PASSWORD`, app password of julcuray@gmail.com) | configured |
+| Spotify (`SPOTIFY-CLIENT-ID`), Steam (`STEAM-API-KEY`; account from the Steam client; wishlist/cart via QR sign-in in the Steam app) | configured |
+| Apple Music (`APPLE-MUSIC-TEAM-ID`, `APPLE-MUSIC-KEY-ID`, `APPLE-MUSIC-PRIVATE-KEY` from a MusicKit key; needs the Apple Developer Program) | pending |
+| Ignite API notifications (`RAG_PERSIST_ENABLED=true` in Ignite API, after its freeze on 2026-11-16) | pending |
+
+OAuth tokens (Spotify, Apple Music, Steam) are stored per user with Windows DPAPI in the data dir.
+
+## Cloud node (Azure and Google)
+
+Merging to `main` builds the Linux image (`Dockerfile`) and deploys the **headless engine** to Azure Container Apps (`ignite-autopilot`, same environment as Ignite API) and Google Cloud Run (`ignite-autopilot`, project `ignite-502301`, europe-west1). In the cloud it runs the agent loop with every model and the Linux connectors (Gmail, memory, documents through Ignite API), protected by the engine token (`AUTOPILOT-ENGINE-TOKEN`); the window and the Windows connectors stay on the PC. Details and the one-time setup (`scripts/Setup-CloudDeploy.ps1`) are in [.github/CI.md](.github/CI.md).
+
+## Data on this PC
+
+`%LOCALAPPDATA%\IgniteAutopilot`: `activity.db`, threads, logs, `backups/` (every file Autopilot overwrites), voice notes, `documents/` (extraction ledger, contracts registry), Steam wishlist tracking, encrypted tokens, engine token, venv.
 
 ## Tests
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest
-.\.venv\Scripts\python.exe -m ruff check app
+$py = "$env:LOCALAPPDATA\IgniteAutopilot\venv\Scripts\python.exe"
+& $py -m pytest
+& $py -m ruff check app
 ```
 
-Project skills: `.agents/skills/autopilot-core` (architecture) and `.agents/skills/autopilot-coding` (rules).
+The suite enforces the project rules (logger and docstrings everywhere, no `print`, documented constants, no console windows from subprocesses) and covers the policy, the agent loop, every brain and every MCP server without network.
+
+Project skills: `.agents/skills/autopilot-core` (architecture and product decisions) and `.agents/skills/autopilot-coding` (coding rules). All work goes on the `Develop` branch.

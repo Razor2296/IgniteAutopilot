@@ -1,0 +1,67 @@
+"""Helpers shared by the built-in MCP servers: logging to stderr and root confinement."""
+
+import logging
+import os
+import shutil
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+
+from mcp.server.mcpserver.exceptions import ToolError
+
+from backend.core.logging_setup import quiet_third_party_loggers
+
+logger = logging.getLogger(__name__)
+
+
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+"""Windows flag for every console child (powershell, cmd /c start): no CMD window ever pops up."""
+
+
+class AccessDenied(ToolError, PermissionError):
+    """A path outside the workspace roots; its message reaches the model verbatim."""
+
+
+def setup_server_logging(name: str) -> logging.Logger:
+    """Log to stderr only (stdout carries the MCP protocol) and return the server logger."""
+    logging.basicConfig(stream=sys.stderr, level=os.getenv("AUTOPILOT_LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
+    quiet_third_party_loggers()
+    return logging.getLogger(f"autopilot.mcp.{name}")
+
+
+def backup_file(path: Path) -> str:
+    """Copy an existing file to `<data>/backups/<date>/` and return the backup path ('' when the file is new)."""
+    if not path.is_file():
+        return ""
+    folder = Path(os.getenv("AUTOPILOT_DATA_DIR", ".")) / "backups" / datetime.now().strftime("%Y%m%d")
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f"{datetime.now().strftime('%H%M%S_%f')}_{path.name}"
+    shutil.copy2(path, target)
+    return str(target)
+
+
+def workspace_roots() -> list[Path]:
+    """Return the resolved workspace roots from `AUTOPILOT_WORKSPACE_ROOTS`."""
+    roots = []
+    for raw in os.getenv("AUTOPILOT_WORKSPACE_ROOTS", "").split(";"):
+        if raw.strip():
+            try:
+                roots.append(Path(raw.strip()).expanduser().resolve())
+            except OSError as exc:
+                logger.warning("Ignoring workspace root %r: %s", raw, exc)
+    return roots
+
+
+def confine(path: str, roots: list[Path] | None = None) -> Path:
+    """Resolve `path` and require it to live inside a workspace root (raises AccessDenied)."""
+    roots = roots if roots is not None else workspace_roots()
+    try:
+        target = Path(path).expanduser().resolve()
+    except OSError as exc:
+        raise AccessDenied(f"invalid path {path!r}: {exc}") from exc
+    for root in roots:
+        if target == root or root in target.parents:
+            return target
+    logger.warning("Access denied outside roots: %s", target)
+    raise AccessDenied(f"{target} is outside the allowed folders: {', '.join(str(r) for r in roots) or '(none configured)'}")
