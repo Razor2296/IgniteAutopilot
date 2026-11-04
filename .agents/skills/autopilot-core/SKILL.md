@@ -97,6 +97,13 @@ Paths are confined to `AUTOPILOT_WORKSPACE_ROOTS` (`confine()` raises `AccessDen
 - Tool calls render as step cards (server · tool, status chip, collapsible input/output). Approvals are friendly amber cards (2026-11-03): plain-Spanish action (`ACTION_LABELS`, else the tool description), connector title + risk note, labelled arguments from the structured `arguments` of `approval_required` (commands/SQL as real code, paths as folder name + full path), raw JSON only under "Detalles técnicos"; once decided they collapse to one line "✔ Aprobado / ✖ Rechazado" (click to expand).
 - Security: model text only via `renderMarkdown()` (DOMPurify), everything else via `textContent`/`escapeHtml`; links open through `open_external` (http/https only); never `innerHTML +=` on a container.
 
+## Windows installer (2026-11-04, same mechanism as Ignite Chat)
+
+- One PyInstaller onedir executable `Ignite Autopilot.exe` (entry `app/autopilot.py`): no flag = window, `--engine` = engine, `--run-module <module>` = an MCP server (only `mcp_servers.*` / `server.*`). `backend/core/runtime.py` builds the commands: `engine_command()` for the launcher, `frozen_args()` rewrites registry `{python} -m <module>` to `--run-module` inside the exe, so `mcp_servers.json` is unchanged.
+- `packaging/build_installer.ps1` builds in `%TEMP%` (outside OneDrive), with `PYTHONPATH=app` (`--collect-submodules` ignores `--paths`; without it `server`/`mcp_servers` were silently left out and the exe died with 'No module named server'), checks `PYZ-00.toc` for `server.main`/servers/`launcher`, then Inno Setup `packaging/IgniteAutopilot.iss` → `release/IgniteAutopilot_Setup.exe`. Do not `--collect-all mcp` (pulls the CLI, needs typer).
+- Installer: per-user `{localappdata}\Programs\Ignite Autopilot`, no admin, optional desktop icon, optional autostart (HKCU Run `IgniteAutopilotEngine` = `"Ignite Autopilot.exe" --engine`), stops the running engine before upgrading/uninstalling, WebView2 check, never ships `.env`.
+- CI `build-windows-installer.yml`: PR (paths) + manual only, `concurrency` cancel-in-progress, publishes to the rolling pre-release `installer-latest` (never `upload-artifact`: 500 MB artifact quota). Verified locally 2026-11-04: the frozen engine starts, 12 connectors connect, Neon memory works.
+
 ## Azure (resource group `IgniteAutopilot`, eastus2)
 
 - Key Vault `kvigniteautopilot` (RBAC): ANTHROPIC-API-KEY, GEMINI-API-KEY, AUTOPILOT-DATABASE-URL, IGNITE-API-KEY, AZURE-OPENAI-API-KEY/ENDPOINT, SPOTIFY-CLIENT-ID. Add AUTOPILOT-SMTP-PASSWORD (Gmail app password), APPLE-MUSIC-TEAM-ID / KEY-ID / PRIVATE-KEY and STEAM-API-KEY when ready, always through `scripts/Set-AutopilotSecret.ps1` (hidden prompt or `-FromFile`, value never on a command line).
@@ -106,7 +113,7 @@ Paths are confined to `AUTOPILOT_WORKSPACE_ROOTS` (`confine()` raises `AccessDen
 
 ## Roadmap (not built yet)
 
-Tray icon + autostart, Windows installer, App Insights telemetry, desktop ↔ cloud node hand-off, WhatsApp Cloud API / Zoom OAuth if the owner wants send-without-tap or cloud meeting creation.
+Tray icon, App Insights telemetry, desktop ↔ cloud node hand-off, WhatsApp Cloud API / Zoom OAuth if the owner wants send-without-tap or cloud meeting creation.
 
 ## Related skills
 

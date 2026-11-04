@@ -1,0 +1,95 @@
+; Ignite Autopilot — Windows installer (Inno Setup 6), same design as Ignite Chat's packaging\setup_installer.iss.
+; Source : PyInstaller onedir folder passed as /DSourceDir (built in %TEMP% by packaging\build_installer.ps1)
+; Output : release\IgniteAutopilot_Setup.exe (gitignored; CI publishes it to the rolling "installer-latest" pre-release)
+;
+; - Per-user install under %LOCALAPPDATA%\Programs\Ignite Autopilot (no admin)
+; - User data stays in %LOCALAPPDATA%\IgniteAutopilot (threads, activity, logs, tokens) across reinstalls
+; - Optional autostart: the engine (watchers, notifications) starts with Windows, windowless
+; - No secrets ship: keys come from Key Vault through the signed-in Azure CLI
+
+#ifndef SourceDir
+  #define SourceDir "..\build\dist\Ignite Autopilot"
+#endif
+#ifndef AppVersion
+  #define AppVersion "0.0.0"
+#endif
+#define MyAppName "Ignite Autopilot"
+#define MyAppPublisher "Ignite"
+#define MyAppURL "https://github.com/Razor2296/IgniteAutopilot"
+#define MyAppExeName "Ignite Autopilot.exe"
+#define MyAppId "{{6E3B8F2A-4C1D-4E7B-9A55-2F1C0D7A9B31}"
+
+[Setup]
+AppId={#MyAppId}
+AppName={#MyAppName}
+AppVersion={#AppVersion}
+AppVerName={#MyAppName} {#AppVersion}
+AppPublisher={#MyAppPublisher}
+AppPublisherURL={#MyAppURL}
+AppSupportURL={#MyAppURL}
+DefaultDirName={localappdata}\Programs\{#MyAppName}
+DefaultGroupName={#MyAppName}
+DisableProgramGroupPage=yes
+OutputBaseFilename=IgniteAutopilot_Setup
+SetupIconFile=..\app\icon.ico
+UninstallDisplayIcon={app}\{#MyAppExeName}
+Compression=lzma2/max
+SolidCompression=yes
+WizardStyle=modern
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+PrivilegesRequired=lowest
+MinVersion=10.0
+CloseApplications=yes
+CloseApplicationsFilter={#MyAppExeName}
+RestartApplications=no
+VersionInfoVersion={#AppVersion}.0
+VersionInfoDescription={#MyAppName} Setup
+SetupLogging=yes
+
+[Languages]
+Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: checkedonce
+Name: "autostart"; Description: "Iniciar el motor de Autopilot al encender Windows (vigilantes y avisos)"; GroupDescription: "Inicio"; Flags: checkedonce
+
+[Dirs]
+Name: "{localappdata}\IgniteAutopilot"
+
+[Files]
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion; Excludes: ".env,.env.*"
+
+[Icons]
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
+Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "IgniteAutopilotEngine"; ValueData: """{app}\{#MyAppExeName}"" --engine"; Flags: uninsdeletevalue; Tasks: autostart
+
+[Run]
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent
+Filename: "https://go.microsoft.com/fwlink/p/?LinkId=2124703"; Description: "Instalar Microsoft Edge WebView2 Runtime (falta)"; Flags: postinstall shellexec skipifsilent unchecked; Check: not IsWebView2RuntimeInstalled
+
+[UninstallRun]
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /T /IM ""{#MyAppExeName}"""; Flags: runhidden; RunOnceId: "StopAutopilot"
+
+[Code]
+function IsWebView2RuntimeInstalled: Boolean;
+begin
+  Result :=
+    RegKeyExists(HKLM, 'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}') or
+    RegKeyExists(HKLM, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}') or
+    RegKeyExists(HKCU, 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}');
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+begin
+  { The engine runs in the background: stop it so its files can be replaced. }
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM "{#MyAppExeName}"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Result := '';
+end;

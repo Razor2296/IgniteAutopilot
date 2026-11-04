@@ -14,6 +14,11 @@ on:
 permissions:
   contents: read
 
+# One deploy at a time; a newer merge waits instead of cancelling a deploy halfway.
+concurrency:
+  group: deploy-aca
+  cancel-in-progress: false
+
 env:
   ACR_LOGIN_SERVER: igniteapisiuacr.azurecr.io
   IMAGE_NAME: ignite-autopilot

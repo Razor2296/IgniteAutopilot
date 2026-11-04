@@ -16,6 +16,11 @@ on:
 permissions:
   contents: read
 
+# Save Actions minutes: a newer commit on the same PR cancels the running checks.
+concurrency:
+  group: checks-pr-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   autopilot-ruff-pytest:
     name: Autopilot — Ruff & Pytest (Windows)

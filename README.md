@@ -4,7 +4,11 @@ Your personal autonomous agent for Windows, the **agent** of the Ignite family (
 
 Everything it can touch goes through **MCP**. The window looks like **Codex** and behaves like **WhatsApp** (voice notes, read-aloud replies, call mode), keeping the essence of Ignite Chat.
 
-## Run it
+## Install it
+
+Download `IgniteAutopilot_Setup.exe` from the **installer-latest** pre-release of this repository (rebuilt on every PR) and run it: per-user install (no admin) in `%LOCALAPPDATA%\Programs\Ignite Autopilot`, optional desktop icon and **engine autostart with Windows** (watchers and notifications run in the background, no window). Your data in `%LOCALAPPDATA%\IgniteAutopilot` survives reinstalls. Build it locally with `.\packaging\build_installer.ps1` (needs Inno Setup 6).
+
+## Run it from source
 
 ```powershell
 .\run_autopilot.bat

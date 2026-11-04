@@ -1,0 +1,75 @@
+"""Installer and CI quota rules (same mechanism as Ignite Chat), checked statically."""
+
+import json
+import logging
+import re
+from pathlib import Path
+
+import pytest
+
+logger = logging.getLogger(__name__)
+
+REPO_DIR = Path(__file__).resolve().parents[4]
+"""Repository root."""
+
+BUILD_SCRIPT = (REPO_DIR / "packaging" / "build_installer.ps1").read_text(encoding="utf-8")
+"""PyInstaller + Inno Setup build script."""
+
+INSTALLER = (REPO_DIR / "packaging" / "IgniteAutopilot.iss").read_text(encoding="utf-8")
+"""Inno Setup script."""
+
+WORKFLOWS = REPO_DIR / ".github" / "workflows"
+"""GitHub Actions workflows."""
+
+
+def test_build_bundles_every_registry_module():
+    """Every module the MCP registry starts lives in a package the build collects, plus config and frontend data."""
+    for package in ("backend", "server", "mcp_servers"):
+        assert f"'--collect-submodules', '{package}'" in BUILD_SCRIPT
+    assert "'--hidden-import', 'launcher'" in BUILD_SCRIPT and "config');config" in BUILD_SCRIPT and "frontend');frontend" in BUILD_SCRIPT
+    registry = json.loads((REPO_DIR / "app" / "config" / "mcp_servers.json").read_text(encoding="utf-8"))
+    for spec in registry["servers"].values():
+        if spec.get("command") == "{python}":
+            assert spec["args"][0] == "-m" and spec["args"][1].startswith("mcp_servers."), spec["args"]
+
+
+def test_build_sees_app_packages_and_verifies_them():
+    """collect-submodules runs in a child process that ignores --paths: PYTHONPATH must point at app/, and the
+    build fails if server.main or an MCP server is missing (regression: the first exe died with 'No module named server')."""
+    assert "$env:PYTHONPATH = $app" in BUILD_SCRIPT and "PYZ-00.toc" in BUILD_SCRIPT
+    for module in ("server.main", "mcp_servers.core.workspace_server", "launcher"):
+        assert f"'{module}'" in BUILD_SCRIPT
+
+
+def test_build_is_windowless_and_outside_onedrive():
+    """One windowless exe, built in %TEMP% (OneDrive locks and pythonnet both break builds inside it)."""
+    assert "'--noconsole'" in BUILD_SCRIPT and "$env:TEMP" in BUILD_SCRIPT and "autopilot.py" in BUILD_SCRIPT
+
+
+def test_installer_is_per_user_with_engine_autostart():
+    """No admin rights, data kept across reinstalls, optional Windows autostart of the engine, engine stopped before upgrades."""
+    assert "PrivilegesRequired=lowest" in INSTALLER and r"{localappdata}\Programs" in INSTALLER
+    assert re.search(r'CurrentVersion\\Run".*--engine".*Tasks: autostart', INSTALLER)
+    assert "PrepareToInstall" in INSTALLER and "taskkill" in INSTALLER and ".env" in INSTALLER
+
+
+def test_installer_workflow_saves_actions_quota():
+    """PR + manual only, newer commits cancel older builds, the installer goes to a rolling release (never an artifact)."""
+    text = (WORKFLOWS / "build-windows-installer.yml").read_text(encoding="utf-8")
+    assert "pull_request:" in text and "workflow_dispatch:" in text and "push:" not in text
+    assert "cancel-in-progress: true" in text and "installer-latest" in text and "--clobber" in text
+    assert "upload-artifact" not in text
+
+
+@pytest.mark.parametrize(("name", "cancel"), [("ci.yml", "true"), ("deploy-aca.yml", "false"), ("deploy-cloudrun.yml", "false")])
+def test_workflows_have_concurrency(name, cancel):
+    """Checks cancel superseded runs; deploys queue instead of being cut halfway."""
+    text = (WORKFLOWS / name).read_text(encoding="utf-8")
+    assert "concurrency:" in text and f"cancel-in-progress: {cancel}" in text
+
+
+def test_no_workflow_uploads_artifacts():
+    """No workflow stores artifacts (500 MB quota on GitHub Free private repos)."""
+    offenders = [p.name for p in WORKFLOWS.glob("*.yml") if "upload-artifact" in p.read_text(encoding="utf-8")]
+    logger.info("Workflows checked for artifacts: %s", offenders or "none")
+    assert not offenders
