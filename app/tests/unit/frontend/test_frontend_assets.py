@@ -44,10 +44,12 @@ def test_no_innerhtml_append():
 
 
 def test_every_enabled_connector_has_a_thinking_phrase():
-    """Each enabled MCP server in the registry has its own phrase in SERVER_PHRASES."""
+    """Each enabled MCP server in the registry has its own thinking phrase in every language of i18n.js."""
     registry = json.loads((APP_DIR / "config" / "mcp_servers.json").read_text(encoding="utf-8"))["servers"]
-    block = re.search(r"const SERVER_PHRASES = \{(.*?)\};", APP_JS, re.S)
-    assert block, "SERVER_PHRASES not found in app.js"
-    keys = set(re.findall(r"(\w+):\s*'", block.group(1)))
+    i18n = (APP_DIR / "frontend" / "js" / "i18n.js").read_text(encoding="utf-8")
+    blocks = re.findall(r"serverPhrases: \{(.*?)\},", i18n, re.S)
+    assert len(blocks) == 2, "serverPhrases must exist for English and Spanish"
     enabled = {name for name, spec in registry.items() if spec.get("enabled", True)}
-    assert enabled <= keys, f"connectors without a phrase: {sorted(enabled - keys)}"
+    for block in blocks:
+        keys = set(re.findall(r"(\w+):\s*'", block))
+        assert enabled <= keys, f"connectors without a phrase: {sorted(enabled - keys)}"

@@ -16,6 +16,7 @@ from typing import Any
 import anthropic
 import httpx
 
+from backend.core.i18n import tr
 from backend.core.logging_setup import get_logger
 from backend.core.settings import get_secret, get_settings
 
@@ -64,7 +65,7 @@ def parse_model(spec: str) -> tuple[str, str]:
     if not model:
         return "anthropic", provider
     if provider not in PROVIDERS:
-        raise BrainError(f"Proveedor desconocido: {provider}")
+        raise BrainError(tr("brain_unknown_provider", provider=provider))
     return provider, model
 
 
@@ -135,7 +136,7 @@ class AnthropicBrain:
             )
         except anthropic.APIError as exc:
             logger.error("Claude call failed: %s", exc)
-            raise BrainError(f"Claude no respondió: {getattr(exc, 'message', str(exc))[:300]}") from exc
+            raise BrainError(tr("brain_failed", name="Claude", detail=getattr(exc, "message", str(exc))[:300])) from exc
         blocks = [block.model_dump(exclude_none=True) for block in response.content]
         return BrainReply(to_anthropic([{"role": "assistant", "content": blocks}])[0]["content"] if blocks else [], response.stop_reason or "end_turn")
 
@@ -275,7 +276,7 @@ class OpenAIBrain:
         endpoint = get_secret("AZURE_OPENAI_ENDPOINT").rstrip("/")
         key = get_secret("AZURE_OPENAI_API_KEY")
         if not (endpoint and key):
-            raise BrainError("Azure OpenAI no está configurado (endpoint o clave faltante).")
+            raise BrainError(tr("brain_azure_not_configured"))
         if model in get_settings().openai_responses_models:
             return await self._responses_step(endpoint, key, model, system, tools, messages, max_tokens)
         body: dict[str, Any] = {
@@ -295,7 +296,7 @@ class OpenAIBrain:
         except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
             detail = exc.response.text[:200] if isinstance(exc, httpx.HTTPStatusError) else str(exc)
             logger.error("Azure OpenAI call failed: %s", detail)
-            raise BrainError(f"Azure OpenAI no respondió: {detail[:200]}") from exc
+            raise BrainError(tr("brain_failed", name="Azure OpenAI", detail=detail[:200])) from exc
         return from_openai(message)
 
     async def _responses_step(
@@ -319,7 +320,7 @@ class OpenAIBrain:
         except (httpx.HTTPError, ValueError) as exc:
             detail = exc.response.text[:200] if isinstance(exc, httpx.HTTPStatusError) else str(exc)
             logger.error("Azure OpenAI Responses call failed: %s", detail)
-            raise BrainError(f"Azure OpenAI no respondió: {detail[:200]}") from exc
+            raise BrainError(tr("brain_failed", name="Azure OpenAI", detail=detail[:200])) from exc
         return from_responses(data)
 
 
@@ -340,7 +341,7 @@ class CompatibleBrain:
         """Run one turn."""
         key = get_secret(self.secret)
         if not key:
-            raise BrainError(f"{self.name} no está configurado (falta {self.secret.replace('_', '-')}).")
+            raise BrainError(tr("brain_not_configured", name=self.name, key_name=self.secret.replace("_", "-")))
         body: dict[str, Any] = {
             "model": model,
             "messages": to_openai(system, messages, echo_reasoning=self.provider == "deepseek"),
@@ -356,7 +357,7 @@ class CompatibleBrain:
         except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
             detail = exc.response.text[:200] if isinstance(exc, httpx.HTTPStatusError) else str(exc)
             logger.error("%s call failed: %s", self.name, detail)
-            raise BrainError(f"{self.name} no respondió: {detail[:200]}") from exc
+            raise BrainError(tr("brain_failed", name=self.name, detail=detail[:200])) from exc
         return from_openai(message)
 
 
@@ -445,7 +446,7 @@ class GeminiBrain:
         """Run one Gemini turn (full JSON schema first, OpenAPI-subset schema as fallback)."""
         key = get_secret("GEMINI_API_KEY")
         if not key:
-            raise BrainError("Gemini no está configurado (falta GEMINI-API-KEY).")
+            raise BrainError(tr("brain_not_configured", name="Gemini", key_name="GEMINI-API-KEY"))
         base = {
             "systemInstruction": {"parts": [{"text": system}]},
             "contents": to_gemini(messages),
@@ -462,7 +463,7 @@ class GeminiBrain:
         except (httpx.HTTPError, ValueError) as exc:
             detail = exc.response.text[:200] if isinstance(exc, httpx.HTTPStatusError) else str(exc)
             logger.error("Gemini call failed: %s", detail)
-            raise BrainError(f"Gemini no respondió: {detail[:200]}") from exc
+            raise BrainError(tr("brain_failed", name="Gemini", detail=detail[:200])) from exc
         return from_gemini(payload)
 
 
@@ -476,4 +477,4 @@ def brain_for(provider: str):
         return GeminiBrain()
     if provider in COMPATIBLE_PROVIDERS:
         return CompatibleBrain(provider)
-    raise BrainError(f"Proveedor desconocido: {provider}")
+    raise BrainError(tr("brain_unknown_provider", provider=provider))

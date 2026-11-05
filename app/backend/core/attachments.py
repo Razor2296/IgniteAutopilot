@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from backend.core.i18n import tr
 from backend.core.logging_setup import data_dir, get_logger
 
 logger = get_logger("attachments")
@@ -105,7 +106,7 @@ def _save_grants(paths: list[str]) -> None:
         temp.replace(target)
     except OSError as exc:
         logger.error("Attachment grants not saved: %s", exc)
-        raise AttachmentError("No pude registrar el adjunto.") from exc
+        raise AttachmentError(tr("attach_not_saved")) from exc
 
 
 def grant(raw_paths: list[str]) -> list[dict[str, Any]]:
@@ -120,11 +121,11 @@ def grant(raw_paths: list[str]) -> list[dict[str, Any]]:
             path = Path(str(raw).strip()).expanduser().resolve()
         except (OSError, RuntimeError) as exc:
             logger.warning("Invalid attachment path %r: %s", raw, exc)
-            raise AttachmentError(f"Ruta inválida: {raw}") from exc
+            raise AttachmentError(tr("attach_invalid", path=raw)) from exc
         if not path.exists():
-            raise AttachmentError(f"No existe: {path}")
+            raise AttachmentError(tr("attach_missing", path=path))
         if path == Path(path.anchor):
-            raise AttachmentError(f"No puedo adjuntar una unidad completa ({path}); elige una carpeta.")
+            raise AttachmentError(tr("attach_drive", path=path))
         resolved.append(path)
     new = [str(path) for path in resolved]
     kept = [item for item in load_grants() if item not in new] + new
@@ -150,9 +151,9 @@ def save_upload(name: str, data_base64: str) -> dict[str, Any]:
         data = base64.b64decode(payload, validate=True)
     except (binascii.Error, ValueError) as exc:
         logger.warning("Upload %r is not valid base64: %s", name, exc)
-        raise AttachmentError("El archivo llegó dañado; vuelve a adjuntarlo.") from exc
+        raise AttachmentError(tr("attach_damaged")) from exc
     if len(data) > MAX_UPLOAD_BYTES:
-        raise AttachmentError(f"El archivo supera {MAX_UPLOAD_BYTES // (1024 * 1024)} MB; adjúntalo desde su carpeta.")
+        raise AttachmentError(tr("attach_too_big", mb=MAX_UPLOAD_BYTES // (1024 * 1024)))
     now = datetime.now()
     try:
         folder = uploads_dir() / now.strftime("%Y%m%d")
@@ -161,21 +162,21 @@ def save_upload(name: str, data_base64: str) -> dict[str, Any]:
         target.write_bytes(data)
     except OSError as exc:
         logger.error("Upload %r not saved: %s", name, exc)
-        raise AttachmentError("No pude guardar el archivo adjunto.") from exc
+        raise AttachmentError(tr("attach_upload_failed")) from exc
     logger.info("Upload saved: %s (%d bytes)", target.name, len(data))
     return describe(target)
 
 
 def attachment_note(attachments: list[Any]) -> str:
-    """Return the text appended to the user's message so the model knows what was attached."""
+    """Return the text appended to the user's message so the model knows what was attached (English, like the prompt)."""
     if not attachments:
         return ""
     lines = []
     for item in attachments:
         record = item if isinstance(item, dict) else item.model_dump()
-        kind = "carpeta" if record.get("kind") == "folder" else "archivo"
+        kind = "folder" if record.get("kind") == "folder" else "file"
         lines.append(f"- {record.get('path', '')} ({kind})")
     return (
-        "\n\n[Adjuntos del usuario: rutas locales a las que ya tienes acceso con tus herramientas "
-        "(workspace, office, documents, vision). Revísalos para responder.]\n" + "\n".join(lines)
+        "\n\n[User attachments: local paths you can already open with your tools "
+        "(workspace, office, documents, vision). Review them to answer.]\n" + "\n".join(lines)
     )

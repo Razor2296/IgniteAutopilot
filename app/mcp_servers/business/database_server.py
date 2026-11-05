@@ -148,6 +148,15 @@ def _sqlserver(database: str = "") -> Any:
         raise ToolError(f"No pude conectar a SQL Server ({server_name}).{hint}") from exc
 
 
+def connect_sqlserver(database: str = "") -> Any:
+    """Windows-authenticated local SQL Server connection for other servers (documents' reconciliation sources).
+
+    Raises:
+        ToolError: pyodbc/driver missing or the server is unreachable.
+    """
+    return _sqlserver(database)
+
+
 def _neon(read_only: bool) -> Any:
     """Open a Neon connection (read-only session when asked)."""
     url = os.getenv("AUTOPILOT_DATABASE_URL", "").strip()

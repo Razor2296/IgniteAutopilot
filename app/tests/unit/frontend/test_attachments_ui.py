@@ -60,7 +60,7 @@ def test_paste_prefers_explorer_paths_then_uploads_images():
 def test_send_carries_attachments_and_restores_them_on_error():
     """The run payload includes the chips; a failed start puts them back in the composer."""
     send = body_of("send")
-    assert re.search(r"attachments,\s*\}\);", send) and "ATTACH_DEFAULT_TEXT" in send
+    assert re.search(r"attachments,\s*\}\);", send) and "t('attach_default_text')" in send
     assert "state.attachments = attachments;" in send
     assert "has-content', !!input.value.trim() || state.attachments.length" in APP_JS
 

@@ -18,6 +18,7 @@ import psutil
 import psycopg
 
 from backend.core.activity import ActivityLog
+from backend.core.i18n import tr
 from backend.core.logging_setup import data_dir, get_logger
 from backend.core.policy import needs_approval
 from backend.core.schemas import ActivityRecord
@@ -80,14 +81,13 @@ def format_extraction(row: dict[str, Any]) -> ActivityRecord:
             shown = value.get("value") if isinstance(value, dict) else value
             lines.append(f"  • {key}: {str(shown)[:120]}")
     size_kb = (row.get("file_size_bytes") or 0) / 1024
-    detail = (
-        f"Archivo: {row.get('file_name') or '(sin nombre)'} ({row.get('file_type') or row.get('media_type')}, {size_kb:.0f} KB)\n"
-        f"Plantilla: {row.get('template_used')} · Modelo: {row.get('llm_provider') or ''} {row.get('model_used') or ''}\n"
-        f"Duración: {row.get('duration_seconds') or 0:.1f}s · Tokens: {row.get('total_tokens') or 0}\n"
-        + ("\nCampos extraídos:\n" + "\n".join(lines) if lines else "")
-    )
+    detail = tr(
+        "ignite_detail", name=row.get("file_name") or tr("ignite_unnamed"), kind=row.get("file_type") or row.get("media_type"),
+        size_kb=size_kb, template=row.get("template_used"), model=f"{row.get('llm_provider') or ''} {row.get('model_used') or ''}".strip(),
+        seconds=float(row.get("duration_seconds") or 0), tokens=row.get("total_tokens") or 0,
+    ) + (tr("ignite_fields") + "\n".join(lines) if lines else "")
     return ActivityRecord(
-        kind="watcher", title=f"Ignite API procesó {row.get('file_name') or 'un archivo'}", detail=detail,
+        kind="watcher", title=tr("ignite_title", name=row.get("file_name") or tr("ignite_a_file")), detail=detail,
         meta={"watcher": "ignite", "extraction_id": str(row.get("id")), "file_name": row.get("file_name")},
     )
 
@@ -189,8 +189,8 @@ class FolderWatcher:
                 continue
             listed = [f"  + {Path(p).name}" for p in new[:FOLDER_REPORT_MAX]] + [f"  ~ {Path(p).name}" for p in changed[:FOLDER_REPORT_MAX]]
             await self.activity.record(ActivityRecord(
-                kind="watcher", title=f"{len(new)} nuevo(s), {len(changed)} modificado(s) en {Path(folder).name}",
-                detail=f"Carpeta: {folder}\n" + "\n".join(listed),
+                kind="watcher", title=tr("folder_title", new=len(new), changed=len(changed), folder=Path(folder).name),
+                detail=tr("folder_detail", folder=folder) + "\n".join(listed),
                 meta={"watcher": "folder", "folder": folder, "new": new[:FOLDER_REPORT_MAX], "changed": changed[:FOLDER_REPORT_MAX]},
             ))
             reported += len(new) + len(changed)
@@ -212,7 +212,7 @@ def health_snapshot() -> dict[str, Any]:
 def health_text(snapshot: dict[str, Any]) -> str:
     """Readable health summary: 'CPU 20% · RAM 93% · Disco C:\\ 92%'."""
     parts = [f"CPU {snapshot.get('cpu', 0):.0f}%", f"RAM {snapshot.get('memory', 0):.0f}%"]
-    parts += [f"Disco {mount} {percent:.0f}%" for mount, percent in (snapshot.get("disks") or {}).items()]
+    parts += [tr("health_disk", mount=mount, percent=percent) for mount, percent in (snapshot.get("disks") or {}).items()]
     return " · ".join(parts)
 
 
@@ -237,9 +237,9 @@ class HealthWatcher:
         alerts: list[tuple[str, str]] = []
         for mount, percent in self.latest["disks"].items():
             if percent >= settings.disk_alert_percent:
-                alerts.append((f"disk:{mount}", f"Disco {mount} al {percent:.0f}%"))
+                alerts.append((f"disk:{mount}", tr("alert_disk", mount=mount, percent=percent)))
         if self.latest["memory"] >= settings.memory_alert_percent:
-            alerts.append(("memory", f"RAM al {self.latest['memory']:.0f}%"))
+            alerts.append(("memory", tr("alert_ram", percent=self.latest["memory"])))
         raised = 0
         for key, title in alerts:
             if not self._cooled_down(key):
@@ -271,9 +271,9 @@ class MCPToolWatch:
         """Run the tool once; record one activity when it returns text. Only tools that need no approval run unattended."""
         tool = self.host.tool(self.tool_name)
         if tool is None:
-            raise RuntimeError(f"{self.tool_name} no está conectado")
+            raise RuntimeError(tr("watch_not_connected", tool=self.tool_name))
         if needs_approval(tool.risk, approve_for_me=False):
-            raise RuntimeError(f"{self.tool_name} es {tool.risk.value}; un vigilante solo ejecuta herramientas que no piden aprobación")
+            raise RuntimeError(tr("watch_needs_approval", tool=self.tool_name, risk=tool.risk.value))
         text, is_error = await self.host.call(self.tool_name, self.arguments)
         if is_error:
             raise RuntimeError(text[:300])

@@ -53,6 +53,12 @@ SCREEN_FILL = 0.9
 MAX_ATTACH_PATHS = 50
 """Most paths attached in one pick, drop or paste (same cap as the engine)."""
 
+ENGINE_STOP_TIMEOUT_SECONDS = 30
+"""How long a restart waits for the old engine to stop answering before starting a new one."""
+
+SETUP_CHECK_TIMEOUT_SECONDS = 180
+"""HTTP timeout of a full setup diagnosis (several `az` calls)."""
+
 
 def window_geometry(screen_width: int, screen_height: int) -> dict[str, Any]:
     """Size and centered position that fit the screen (default size when it fits)."""
@@ -129,11 +135,12 @@ class DesktopBridge:
                 logger.error("Engine token unreadable: %s", exc)
         return {"X-Autopilot-Token": self._token}
 
-    def _call(self, method: str, path: str, payload: dict | None = None, params: dict | None = None) -> Any:
+    def _call(self, method: str, path: str, payload: dict | None = None, params: dict | None = None,
+              timeout: int = REQUEST_TIMEOUT_SECONDS) -> Any:
         """Call the engine and return JSON, or {'error': ...} for the page to display."""
         try:
             response = self._session.request(method, engine_url(path), json=payload, params=params,
-                                             headers=self._headers(), timeout=REQUEST_TIMEOUT_SECONDS)
+                                             headers=self._headers(), timeout=timeout)
         except requests.RequestException as exc:
             logger.warning("Engine call %s %s failed: %s", method, path, exc)
             return {"error": "El motor de Autopilot no responde. Reintentando…", "offline": True}
@@ -194,6 +201,34 @@ class DesktopBridge:
 
     def ensure_engine(self) -> bool:
         """Start the engine if it stopped (called by the page when offline)."""
+        return start_engine()
+
+    def set_language(self, language: str) -> Any:
+        """Change the language (window, engine messages, agent replies); returns the updated profile."""
+        return self._call("POST", "/api/language", payload={"language": str(language or "")})
+
+    def setup_status(self, full: bool = False) -> Any:
+        """Return the first-run setup report (model keys, Azure CLI, sign-in, Key Vault)."""
+        return self._call("GET", "/api/setup", params={"full": "true" if full else "false"}, timeout=SETUP_CHECK_TIMEOUT_SECONDS)
+
+    def setup_login(self) -> Any:
+        """Start the Azure sign-in in the browser."""
+        return self._call("POST", "/api/setup/login")
+
+    def setup_install_cli(self) -> Any:
+        """Start the Azure CLI install (Windows asks for elevation)."""
+        return self._call("POST", "/api/setup/install-cli")
+
+    def restart_engine(self) -> bool:
+        """Restart the engine so it loads the newly available keys; True when the new one is healthy."""
+        result = self._call("POST", "/api/setup/restart")
+        if isinstance(result, dict) and result.get("error"):
+            logger.warning("Engine restart refused: %s", result["error"])
+            return False
+        deadline = time.monotonic() + ENGINE_STOP_TIMEOUT_SECONDS
+        while time.monotonic() < deadline and engine_alive():
+            time.sleep(0.5)
+        self._token = ""
         return start_engine()
 
     def pick_folder(self) -> str:

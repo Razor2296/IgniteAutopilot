@@ -1,0 +1,232 @@
+{#
+  Creates (or updates) the ERP stored procedures that register new invoicing and apply the reconciliation.
+  Run after `dbt build --target erp` (usp_conciliar reads the dbt models in the report schema):
+
+      dbt run-operation crear_procedimientos_erp --target erp
+
+    ap.usp_registrar_proveedor       supplier by RUC (insert or update)
+    ap.usp_registrar_factura         invoice (creates the supplier when new; subtotal+IGV or only the total)
+    ap.usp_registrar_facturas_lote   many invoices from JSON (what Ignite API / Autopilot extract)
+    ap.usp_registrar_movimiento      bank movement (duplicates ignored)
+    ap.usp_registrar_pago            scheduled or executed payment of an invoice
+    ap.usp_anular_factura            cancels an unpaid invoice
+    ap.usp_conciliar                 preview (@aplicar = 0) or apply (@aplicar = 1) the reconciliation
+#}
+{% macro crear_procedimientos_erp() %}
+{% set rpt = var('esquema_reporte', 'rpt') %}
+
+{% set proveedor %}
+CREATE OR ALTER PROCEDURE ap.usp_registrar_proveedor
+    @ruc CHAR(11), @razon_social NVARCHAR(200), @email NVARCHAR(200) = NULL, @banco NVARCHAR(60) = NULL,
+    @cuenta_bancaria NVARCHAR(40) = NULL, @proveedor_id INT = NULL OUTPUT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF @ruc IS NULL OR LEN(@ruc) <> 11 OR @ruc LIKE '%[^0-9]%'
+        THROW 50001, N'El RUC debe tener 11 dígitos.', 1;
+    IF NULLIF(LTRIM(RTRIM(@razon_social)), N'') IS NULL
+        THROW 50002, N'La razón social es obligatoria.', 1;
+    SELECT @proveedor_id = proveedor_id FROM ap.proveedores WHERE ruc = @ruc;
+    IF @proveedor_id IS NULL
+    BEGIN
+        INSERT INTO ap.proveedores (ruc, razon_social, email, banco, cuenta_bancaria)
+        VALUES (@ruc, @razon_social, @email, @banco, @cuenta_bancaria);
+        SET @proveedor_id = SCOPE_IDENTITY();
+    END
+    ELSE
+        UPDATE ap.proveedores
+        SET razon_social = @razon_social, email = COALESCE(@email, email), banco = COALESCE(@banco, banco),
+            cuenta_bancaria = COALESCE(@cuenta_bancaria, cuenta_bancaria), activo = 1
+        WHERE proveedor_id = @proveedor_id;
+END
+{% endset %}
+
+{% set factura %}
+CREATE OR ALTER PROCEDURE ap.usp_registrar_factura
+    @ruc CHAR(11), @razon_social NVARCHAR(200), @numero NVARCHAR(20), @fecha_emision DATE,
+    @fecha_vencimiento DATE = NULL, @moneda CHAR(3) = 'PEN', @subtotal DECIMAL(18, 2) = NULL,
+    @igv DECIMAL(18, 2) = NULL, @total DECIMAL(18, 2) = NULL, @tasa_igv DECIMAL(5, 4) = 0.18,
+    @factura_id INT = NULL OUTPUT, @accion NVARCHAR(40) = NULL OUTPUT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    SET @numero = UPPER(LTRIM(RTRIM(@numero)));
+    IF NULLIF(@numero, N'') IS NULL THROW 50010, N'El número de factura es obligatorio.', 1;
+    IF @subtotal IS NULL AND @total IS NULL THROW 50011, N'Indica el subtotal o el total de la factura.', 1;
+    IF @subtotal IS NULL
+    BEGIN
+        SET @subtotal = ROUND(@total / (1 + @tasa_igv), 2);
+        SET @igv = @total - @subtotal;
+    END
+    SET @igv = COALESCE(@igv, ROUND(@subtotal * @tasa_igv, 2));
+    IF @subtotal <= 0 OR @igv < 0 THROW 50012, N'Montos inválidos: subtotal mayor que 0 e IGV no negativo.', 1;
+    SET @fecha_vencimiento = COALESCE(@fecha_vencimiento, DATEADD(DAY, 30, @fecha_emision));
+
+    BEGIN TRANSACTION;
+        DECLARE @proveedor_id INT, @estado NVARCHAR(20);
+        EXEC ap.usp_registrar_proveedor @ruc = @ruc, @razon_social = @razon_social, @proveedor_id = @proveedor_id OUTPUT;
+        SELECT @factura_id = factura_id, @estado = estado
+        FROM ap.facturas WITH (UPDLOCK, HOLDLOCK)
+        WHERE proveedor_id = @proveedor_id AND numero = @numero;
+        IF @factura_id IS NULL
+        BEGIN
+            INSERT INTO ap.facturas (proveedor_id, numero, fecha_emision, fecha_vencimiento, moneda, subtotal, igv)
+            VALUES (@proveedor_id, @numero, @fecha_emision, @fecha_vencimiento, @moneda, @subtotal, @igv);
+            SET @factura_id = SCOPE_IDENTITY();
+            SET @accion = N'creada';
+        END
+        ELSE IF @estado IN (N'pagada', N'anulada')
+            SET @accion = N'sin cambios (' + @estado + N')';
+        ELSE
+        BEGIN
+            UPDATE ap.facturas
+            SET fecha_emision = @fecha_emision, fecha_vencimiento = @fecha_vencimiento, moneda = @moneda,
+                subtotal = @subtotal, igv = @igv
+            WHERE factura_id = @factura_id;
+            SET @accion = N'actualizada';
+        END
+    COMMIT TRANSACTION;
+END
+{% endset %}
+
+{% set lote %}
+CREATE OR ALTER PROCEDURE ap.usp_registrar_facturas_lote
+    @facturas NVARCHAR(MAX)
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF ISJSON(@facturas) <> 1 THROW 50020, N'@facturas debe ser un arreglo JSON.', 1;
+    DECLARE @resultado TABLE (numero NVARCHAR(20), ruc CHAR(11), factura_id INT NULL, accion NVARCHAR(40), error NVARCHAR(400) NULL);
+    DECLARE @ruc CHAR(11), @razon NVARCHAR(200), @numero NVARCHAR(20), @emision DATE, @vence DATE, @moneda CHAR(3),
+            @subtotal DECIMAL(18, 2), @igv DECIMAL(18, 2), @total DECIMAL(18, 2), @id INT, @accion NVARCHAR(40);
+    DECLARE lote CURSOR LOCAL FAST_FORWARD FOR
+        SELECT ruc, razon_social, numero, fecha_emision, fecha_vencimiento, COALESCE(moneda, 'PEN'), subtotal, igv, total
+        FROM OPENJSON(@facturas) WITH (
+            ruc CHAR(11) '$.ruc', razon_social NVARCHAR(200) '$.razon_social', numero NVARCHAR(20) '$.numero',
+            fecha_emision DATE '$.fecha_emision', fecha_vencimiento DATE '$.fecha_vencimiento', moneda CHAR(3) '$.moneda',
+            subtotal DECIMAL(18, 2) '$.subtotal', igv DECIMAL(18, 2) '$.igv', total DECIMAL(18, 2) '$.total');
+    OPEN lote;
+    FETCH NEXT FROM lote INTO @ruc, @razon, @numero, @emision, @vence, @moneda, @subtotal, @igv, @total;
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+        BEGIN TRY
+            SELECT @id = NULL, @accion = NULL;
+            EXEC ap.usp_registrar_factura @ruc = @ruc, @razon_social = @razon, @numero = @numero, @fecha_emision = @emision,
+                 @fecha_vencimiento = @vence, @moneda = @moneda, @subtotal = @subtotal, @igv = @igv, @total = @total,
+                 @factura_id = @id OUTPUT, @accion = @accion OUTPUT;
+            INSERT INTO @resultado VALUES (@numero, @ruc, @id, @accion, NULL);
+        END TRY
+        BEGIN CATCH
+            IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+            INSERT INTO @resultado VALUES (@numero, @ruc, NULL, N'error', ERROR_MESSAGE());
+        END CATCH;
+        FETCH NEXT FROM lote INTO @ruc, @razon, @numero, @emision, @vence, @moneda, @subtotal, @igv, @total;
+    END
+    CLOSE lote;
+    DEALLOCATE lote;
+    SELECT numero, ruc, factura_id, accion, error FROM @resultado;
+END
+{% endset %}
+
+{% set movimiento %}
+CREATE OR ALTER PROCEDURE ap.usp_registrar_movimiento
+    @numero_cuenta NVARCHAR(40), @fecha DATE, @descripcion NVARCHAR(300), @monto DECIMAL(18, 2),
+    @referencia NVARCHAR(60) = N'', @tipo NVARCHAR(10) = N'egreso', @movimiento_id INT = NULL OUTPUT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @cuenta_id INT = (SELECT cuenta_id FROM ap.cuentas_bancarias WHERE numero_cuenta = @numero_cuenta);
+    IF @cuenta_id IS NULL THROW 50030, N'La cuenta bancaria no está registrada en ap.cuentas_bancarias.', 1;
+    IF @monto <= 0 THROW 50031, N'El monto debe ser positivo (usa @tipo para ingreso o egreso).', 1;
+    SET @referencia = COALESCE(@referencia, N'');
+    SELECT @movimiento_id = movimiento_id FROM ap.movimientos_bancarios
+    WHERE cuenta_id = @cuenta_id AND fecha = @fecha AND referencia = @referencia AND monto = @monto;
+    IF @movimiento_id IS NULL
+    BEGIN
+        INSERT INTO ap.movimientos_bancarios (cuenta_id, fecha, descripcion, referencia, monto, tipo)
+        VALUES (@cuenta_id, @fecha, @descripcion, @referencia, @monto, @tipo);
+        SET @movimiento_id = SCOPE_IDENTITY();
+    END
+END
+{% endset %}
+
+{% set pago %}
+CREATE OR ALTER PROCEDURE ap.usp_registrar_pago
+    @ruc CHAR(11), @numero_factura NVARCHAR(20), @fecha_pago DATE, @monto DECIMAL(18, 2),
+    @metodo NVARCHAR(30) = N'transferencia', @referencia NVARCHAR(60) = N'', @estado NVARCHAR(20) = N'programado',
+    @pago_id INT = NULL OUTPUT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @factura_id INT, @estado_factura NVARCHAR(20);
+    SELECT @factura_id = f.factura_id, @estado_factura = f.estado
+    FROM ap.facturas f JOIN ap.proveedores p ON p.proveedor_id = f.proveedor_id
+    WHERE p.ruc = @ruc AND f.numero = UPPER(LTRIM(RTRIM(@numero_factura)));
+    IF @factura_id IS NULL THROW 50040, N'La factura no existe para ese RUC.', 1;
+    IF @estado_factura = N'anulada' THROW 50041, N'La factura está anulada.', 1;
+    INSERT INTO ap.pagos (factura_id, fecha_pago, monto, metodo, referencia, estado)
+    VALUES (@factura_id, @fecha_pago, @monto, @metodo, COALESCE(@referencia, N''), @estado);
+    SET @pago_id = SCOPE_IDENTITY();
+END
+{% endset %}
+
+{% set anular %}
+CREATE OR ALTER PROCEDURE ap.usp_anular_factura
+    @ruc CHAR(11), @numero_factura NVARCHAR(20)
+AS
+BEGIN
+    SET NOCOUNT ON;
+    UPDATE f SET estado = N'anulada'
+    FROM ap.facturas f JOIN ap.proveedores p ON p.proveedor_id = f.proveedor_id
+    WHERE p.ruc = @ruc AND f.numero = UPPER(LTRIM(RTRIM(@numero_factura))) AND f.estado <> N'pagada';
+    IF @@ROWCOUNT = 0 THROW 50050, N'No se anuló: la factura no existe o ya está pagada.', 1;
+END
+{% endset %}
+
+{% set conciliar %}
+CREATE OR ALTER PROCEDURE ap.usp_conciliar
+    @aplicar BIT = 0
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    IF @aplicar = 1
+    BEGIN
+        DECLARE @cruce TABLE (factura_id INT PRIMARY KEY, movimiento_id INT UNIQUE, fecha DATE, monto DECIMAL(18, 2), referencia NVARCHAR(60));
+        INSERT INTO @cruce
+        SELECT c.factura_id, c.movimiento_id, m.fecha, m.monto, m.referencia
+        FROM {{ rpt }}.int_cruce_conciliacion c
+        JOIN ap.movimientos_bancarios m ON m.movimiento_id = c.movimiento_id;
+
+        BEGIN TRANSACTION;
+            UPDATE pg SET estado = N'conciliado'
+            FROM ap.pagos pg JOIN @cruce c ON c.factura_id = pg.factura_id AND c.movimiento_id = pg.movimiento_id;
+
+            UPDATE pg SET movimiento_id = c.movimiento_id, fecha_pago = c.fecha, referencia = c.referencia, estado = N'conciliado'
+            FROM ap.pagos pg JOIN @cruce c ON c.factura_id = pg.factura_id
+            WHERE pg.movimiento_id IS NULL
+              AND pg.pago_id = (SELECT MIN(p2.pago_id) FROM ap.pagos p2 WHERE p2.factura_id = pg.factura_id AND p2.movimiento_id IS NULL)
+              AND NOT EXISTS (SELECT 1 FROM ap.pagos x WHERE x.movimiento_id = c.movimiento_id);
+
+            INSERT INTO ap.pagos (factura_id, movimiento_id, fecha_pago, monto, metodo, referencia, estado)
+            SELECT c.factura_id, c.movimiento_id, c.fecha, c.monto, N'transferencia', c.referencia, N'conciliado'
+            FROM @cruce c
+            WHERE NOT EXISTS (SELECT 1 FROM ap.pagos x WHERE x.movimiento_id = c.movimiento_id);
+
+            UPDATE m SET conciliado = 1 FROM ap.movimientos_bancarios m JOIN @cruce c ON c.movimiento_id = m.movimiento_id;
+
+            UPDATE f SET estado = N'pagada' FROM ap.facturas f JOIN @cruce c ON c.factura_id = f.factura_id
+            WHERE f.estado IN (N'pendiente', N'parcial');
+        COMMIT TRANSACTION;
+    END
+    SELECT * FROM {{ rpt }}.rpt_conciliacion ORDER BY orden, proveedor, factura;
+    SELECT * FROM {{ rpt }}.rpt_resumen_conciliacion ORDER BY resultado;
+END
+{% endset %}
+
+{% for statement in [proveedor, factura, lote, movimiento, pago, anular, conciliar] %}
+    {% do run_query(statement) %}
+{% endfor %}
+{{ log("Procedimientos ap.usp_* creados o actualizados en " ~ target.database, info=True) }}
+{% endmacro %}

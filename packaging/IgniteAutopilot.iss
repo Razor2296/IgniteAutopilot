@@ -46,14 +46,25 @@ RestartApplications=no
 VersionInfoVersion={#AppVersion}.0
 VersionInfoDescription={#MyAppName} Setup
 SetupLogging=yes
+; The language picked here is the app's language (window, engine messages, agent replies); always ask.
+ShowLanguageDialog=yes
+UsePreviousLanguage=no
 
 [Languages]
-Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
+
+[CustomMessages]
+english.AutostartTask=Start the Autopilot engine with Windows (watchers and notifications)
+spanish.AutostartTask=Iniciar el motor de Autopilot al encender Windows (vigilantes y avisos)
+english.StartupGroup=Startup
+spanish.StartupGroup=Inicio
+english.InstallWebView2=Install Microsoft Edge WebView2 Runtime (missing)
+spanish.InstallWebView2=Instalar Microsoft Edge WebView2 Runtime (falta)
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: checkedonce
-Name: "autostart"; Description: "Iniciar el motor de Autopilot al encender Windows (vigilantes y avisos)"; GroupDescription: "Inicio"; Flags: checkedonce
+Name: "autostart"; Description: "{cm:AutostartTask}"; GroupDescription: "{cm:StartupGroup}"; Flags: checkedonce
 
 [Dirs]
 Name: "{localappdata}\IgniteAutopilot"
@@ -71,7 +82,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent
-Filename: "https://go.microsoft.com/fwlink/p/?LinkId=2124703"; Description: "Instalar Microsoft Edge WebView2 Runtime (falta)"; Flags: postinstall shellexec skipifsilent unchecked; Check: not IsWebView2RuntimeInstalled
+Filename: "https://go.microsoft.com/fwlink/p/?LinkId=2124703"; Description: "{cm:InstallWebView2}"; Flags: postinstall shellexec skipifsilent unchecked; Check: not IsWebView2RuntimeInstalled
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /T /IM ""{#MyAppExeName}"""; Flags: runhidden; RunOnceId: "StopAutopilot"
@@ -92,4 +103,19 @@ begin
   { The engine runs in the background: stop it so its files can be replaced. }
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM "{#MyAppExeName}"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Result := '';
+end;
+
+function AppLanguageCode: String;
+begin
+  if ActiveLanguage = 'spanish' then
+    Result := 'es'
+  else
+    Result := 'en';
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  { The engine applies this once (AUTOPILOT_LANGUAGE in the user .env) and deletes the file. }
+  if CurStep = ssPostInstall then
+    SaveStringToFile(ExpandConstant('{localappdata}\IgniteAutopilot\install_language'), AppLanguageCode, False);
 end;

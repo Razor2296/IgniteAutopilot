@@ -108,7 +108,7 @@ def test_attachment_note_lists_paths_and_kinds():
     note = attachments.attachment_note([
         Attachment(path="C:/x/a.pdf", name="a.pdf"), {"path": "C:/x/Fotos", "kind": "folder"},
     ])
-    assert "- C:/x/a.pdf (archivo)" in note and "- C:/x/Fotos (carpeta)" in note
+    assert "- C:/x/a.pdf (file)" in note and "- C:/x/Fotos (folder)" in note
 
 
 @pytest.fixture
@@ -169,6 +169,6 @@ async def test_agent_sends_paths_to_the_model_and_keeps_chips_in_the_transcript(
     item = Attachment(path="C:/Users/julian/Desktop/contrato.pdf", name="contrato.pdf", size=13)
     await runner.execute(Run("thr_attach01"), RunRequest(text="Resume esto", attachments=[item]))
     sent = brain.messages[0]["content"]
-    assert sent.startswith("Resume esto") and "C:/Users/julian/Desktop/contrato.pdf (archivo)" in sent
+    assert sent.startswith("Resume esto") and "C:/Users/julian/Desktop/contrato.pdf (file)" in sent
     user = runner.threads.load("thr_attach01")["transcript"][0]
     assert user["text"] == "Resume esto" and user["attachments"][0]["name"] == "contrato.pdf"

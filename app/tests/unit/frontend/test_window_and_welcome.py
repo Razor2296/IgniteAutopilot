@@ -53,7 +53,7 @@ def test_send_icon_is_horizontal_and_filled():
 
 def test_new_task_shows_a_welcome_bubble():
     """An empty task greets the user by name and lists what Autopilot can do; it is never stored or sent."""
-    assert 'id="welcome"' in INDEX and "function renderWelcome" in APP_JS and "WELCOME_CAPABILITIES" in APP_JS
+    assert 'id="welcome"' in INDEX and "function renderWelcome" in APP_JS and "L('welcomeCapabilities')" in APP_JS
     body = APP_JS.split("function renderWelcome", 1)[1].split("function renderEmptyTitle", 1)[0]
     assert "textContent" in body and "innerHTML" not in body
     assert "api('run'" not in body and "thread" not in body.lower()

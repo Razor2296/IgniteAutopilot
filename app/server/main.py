@@ -11,16 +11,20 @@ import os
 import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any, Callable
 
 import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 
 from backend.core.activity import ActivityLog
 from backend.core.attachments import AttachmentError, grant, save_upload
+from backend.core.i18n import set_language, tr
 from backend.core.logging_setup import configure_logging, data_dir, get_logger
 from backend.core.runs import RunStore, ThreadStore, is_safe_id, new_id
-from backend.core.schemas import ApprovalDecision, AttachRequest, RunRequest, TranscribeRequest, UploadRequest
+from backend.core.schemas import ApprovalDecision, AttachRequest, LanguageRequest, RunRequest, TranscribeRequest, UploadRequest
 from backend.core.settings import get_settings, load_mcp_registry
+from backend.core.setup_check import SetupError, az_login, install_azure_cli
+from backend.core.setup_check import check as setup_check
 from backend.integrations.notifier import EmailNotifier
 from backend.integrations.watchers import WatcherManager
 from backend.processors.agent import AgentRunner
@@ -85,6 +89,8 @@ class Engine:
     watchers: WatcherManager
     token: str = ""
     tasks: set = set()
+    server: Any = None
+    setup_job: dict = {"job": "", "error": ""}
 
 
 engine = Engine()
@@ -192,7 +198,7 @@ async def start_run(request: RunRequest) -> dict:
     if any(run.thread_id == thread_id for run in engine.runs.active()):
         raise HTTPException(status_code=409, detail="this thread already has a running task")
     if request.model and request.model not in {item["id"] for item in model_catalog()}:
-        raise HTTPException(status_code=422, detail=f"Modelo no disponible: {request.model}")
+        raise HTTPException(status_code=422, detail=tr("model_unavailable", model=request.model))
     run = engine.runs.create(thread_id)
     task = asyncio.create_task(engine.runner.execute(run, request))
     engine.tasks.add(task)
@@ -266,6 +272,74 @@ async def upload(request: UploadRequest) -> dict:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+# Endpoint to change the language (window, engine messages, agent replies, voice).
+@app.post("/api/language", dependencies=[Depends(require_token)])
+async def change_language(request: LanguageRequest) -> dict:
+    """Persist the language in the user `.env` and return the updated profile."""
+    try:
+        set_language(request.language)
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail="language not saved") from exc
+    return {"profile": get_settings().profile.model_dump()}
+
+
+# Endpoint to diagnose the model keys on this PC (Azure CLI, sign-in, Key Vault).
+@app.get("/api/setup", dependencies=[Depends(require_token)])
+async def setup_status(full: bool = Query(default=False)) -> dict:
+    """Return the first-run setup report plus the running setup job, if any."""
+    report = await asyncio.to_thread(setup_check, full)
+    return {**report, "job": engine.setup_job["job"], "job_error": engine.setup_job["error"]}
+
+
+async def _run_setup_job(name: str, step: Callable[[], None]) -> None:
+    """Run one blocking setup step in a thread and keep its outcome for the setup card."""
+    engine.setup_job = {"job": name, "error": ""}
+    try:
+        await asyncio.to_thread(step)
+    except SetupError as exc:
+        logger.warning("Setup step %s failed: %s", name, exc)
+        engine.setup_job["error"] = str(exc)
+    finally:
+        engine.setup_job["job"] = ""
+
+
+def _start_setup_job(name: str, step: Callable[[], None]) -> dict:
+    """Start a setup step in the background unless another one is running."""
+    if engine.setup_job["job"]:
+        raise HTTPException(status_code=409, detail=tr("setup_busy"))
+    task = asyncio.create_task(_run_setup_job(name, step))
+    engine.tasks.add(task)
+    task.add_done_callback(engine.tasks.discard)
+    return {"ok": True}
+
+
+# Endpoint to sign in to Azure in the browser (first-run setup).
+@app.post("/api/setup/login", dependencies=[Depends(require_token)])
+async def setup_login() -> dict:
+    """Start `az login` in the background; the browser opens for the sign-in."""
+    return _start_setup_job("login", az_login)
+
+
+# Endpoint to install the Azure CLI with winget (first-run setup).
+@app.post("/api/setup/install-cli", dependencies=[Depends(require_token)])
+async def setup_install_cli() -> dict:
+    """Start the Azure CLI install in the background (Windows asks for elevation)."""
+    return _start_setup_job("install", install_azure_cli)
+
+
+# Endpoint to restart the engine so MCP servers and brains pick up the newly available keys.
+@app.post("/api/setup/restart", dependencies=[Depends(require_token)])
+async def setup_restart() -> dict:
+    """Ask uvicorn to exit gracefully; the window starts a fresh engine."""
+    if engine.server is None:
+        raise HTTPException(status_code=409, detail=tr("restart_unavailable"))
+    if engine.runs.active():
+        raise HTTPException(status_code=409, detail=tr("restart_busy"))
+    logger.info("Engine restart requested by the setup card")
+    asyncio.get_running_loop().call_later(0.3, setattr, engine.server, "should_exit", True)
+    return {"ok": True}
+
+
 # Endpoint to return the newest activity records.
 @app.get("/api/activity", dependencies=[Depends(require_token)])
 async def activity(limit: int = Query(default=100, ge=1, le=200)) -> list[dict]:
@@ -280,7 +354,8 @@ def main() -> None:
     settings = get_settings()
     if settings.host not in ("127.0.0.1", "localhost", "::1"):
         logger.warning("Engine bound to %s: it will be reachable from the network", settings.host)
-    uvicorn.run(app, host=settings.host, port=settings.port, log_config=None)
+    engine.server = uvicorn.Server(uvicorn.Config(app, host=settings.host, port=settings.port, log_config=None))
+    engine.server.run()
 
 
 # Main function to run the engine

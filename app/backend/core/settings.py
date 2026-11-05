@@ -12,7 +12,7 @@ import subprocess
 from functools import lru_cache
 from pathlib import Path
 
-from dotenv import dotenv_values
+from dotenv import dotenv_values, set_key
 from pydantic import BaseModel, Field
 
 from backend.core.logging_setup import data_dir, get_logger
@@ -46,8 +46,38 @@ SECRET_ENV_TO_VAULT = {
 AZ_TIMEOUT_SECONDS = 30
 """Timeout for one `az keyvault secret show` call."""
 
+AZ_INSTALL_PATHS = (
+    r"C:\Program Files\Microsoft SDKs\Azure\CLI2\wbin\az.cmd",
+    r"C:\Program Files (x86)\Microsoft SDKs\Azure\CLI2\wbin\az.cmd",
+)
+"""Where the Azure CLI MSI installs `az.cmd`; used when it was installed after the engine started (stale PATH)."""
+
+INSTALL_LANGUAGE_FILE = "install_language"
+"""Marker the installer writes in the data dir with the language picked at install time (`en` or `es`)."""
+
+INSTALL_LANGUAGES = ("en", "es")
+"""Languages the installer can set."""
+
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 """Windows flag so console tools (az.cmd, powershell) never flash a CMD window from the windowless engine."""
+
+
+def _apply_installer_language() -> None:
+    """Apply the language picked in the installer once: write it to the user `.env`, then delete the marker."""
+    marker = data_dir() / INSTALL_LANGUAGE_FILE
+    if not marker.is_file():
+        return
+    try:
+        language = marker.read_text(encoding="ascii", errors="ignore").strip().lower()
+        if language in INSTALL_LANGUAGES:
+            env_path = data_dir() / ".env"
+            env_path.touch(exist_ok=True)
+            set_key(str(env_path), "AUTOPILOT_LANGUAGE", language, quote_mode="never")
+            os.environ["AUTOPILOT_LANGUAGE"] = language
+            logger.info("Installer language applied: %s", language)
+        marker.unlink()
+    except OSError as exc:
+        logger.warning("Installer language not applied: %s", exc)
 
 
 def _load_layers() -> None:
@@ -120,6 +150,7 @@ class Settings(BaseModel):
     host: str = Field(description="Interface the local engine binds to.")
     port: int = Field(description="Port of the local engine.")
     vault_name: str = Field(description="Azure Key Vault used for secret fallback.")
+    azure_tenant: str = Field(description="Entra tenant used by the first-run `az login` (the one that holds the Key Vault).")
     profile: UserProfile = Field(description="User personalization.")
     notify_activity: bool = Field(description="Email a summary of every completed run.")
     notify_watchers: bool = Field(description="Email watcher alerts automatically; off by default (alerts are on demand through send_activity_report).")
@@ -145,6 +176,7 @@ class Settings(BaseModel):
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
     """Load the config layers once and return the resolved settings."""
+    _apply_installer_language()
     _load_layers()
     home = Path.home()
     default_roots = [str(home / "Documents"), str(home / "Downloads"), str(home / "OneDrive")]
@@ -162,6 +194,7 @@ def get_settings() -> Settings:
         host=os.getenv("AUTOPILOT_HOST", "127.0.0.1"),
         port=_env_int("AUTOPILOT_PORT", 8765),
         vault_name=os.getenv("AUTOPILOT_VAULT_NAME", "kvigniteautopilot"),
+        azure_tenant=os.getenv("AUTOPILOT_AZURE_TENANT", ""),
         profile=UserProfile(
             name=os.getenv("AUTOPILOT_USER_NAME", ""),
             email=os.getenv("AUTOPILOT_USER_EMAIL", ""),
@@ -191,6 +224,32 @@ def get_settings() -> Settings:
     return settings
 
 
+def save_user_setting(name: str, value: str) -> None:
+    """Persist a non-secret setting in the user `.env` (data dir) and apply it to this process.
+
+    Raises:
+        OSError: the user `.env` could not be written.
+    """
+    path = data_dir() / ".env"
+    try:
+        path.touch(exist_ok=True)
+        set_key(str(path), name, value, quote_mode="never")
+    except OSError as exc:
+        logger.error("User setting %s not saved: %s", name, exc)
+        raise
+    os.environ[name] = value
+    get_settings.cache_clear()
+    logger.info("User setting %s saved", name)
+
+
+def az_path() -> str:
+    """Return the Azure CLI executable ('' when not installed), from PATH or its default install folder."""
+    found = shutil.which("az")
+    if found:
+        return found
+    return next((path for path in AZ_INSTALL_PATHS if Path(path).is_file()), "")
+
+
 @lru_cache(maxsize=32)
 def get_secret(env_name: str) -> str:
     """Return a secret from env or Key Vault; empty string when unavailable. Never logged."""
@@ -200,7 +259,7 @@ def get_secret(env_name: str) -> str:
     if os.getenv("AUTOPILOT_DISABLE_VAULT") == "1":
         return ""
     vault_secret = SECRET_ENV_TO_VAULT.get(env_name)
-    az = shutil.which("az")
+    az = az_path()
     if not vault_secret or not az:
         logger.warning("Secret %s not configured (no env, vault mapping or az CLI)", env_name)
         return ""

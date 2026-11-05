@@ -1,0 +1,51 @@
+# Ignite · payment reconciliation as code (dbt).
+#   target erp  → SQL Server local, database IgniteConciliacion: ERP sources (ap.*) → schema rpt
+#   target neon → Neon: Autopilot's shared flow (ignite_flow.*, ignite.*) → schema rpt_conciliacion
+# Each model folder only builds on its own target (one dbt run talks to one database).
+name: ignite_conciliacion
+version: "1.0.0"
+config-version: 2
+profile: ignite_conciliacion
+
+model-paths: ["models"]
+seed-paths: ["seeds"]
+test-paths: ["tests"]
+macro-paths: ["macros"]
+analysis-paths: ["analyses"]
+clean-targets: ["target", "logs"]
+
+vars:
+  # Reconciliation window around the invoice date (same as Ignite Autopilot).
+  ventana_dias_antes: 5
+  ventana_dias_despues: 60
+  # Schema where the ERP report objects live (the stored procedures read from it).
+  esquema_reporte: rpt
+
+models:
+  ignite_conciliacion:
+    +materialized: view
+    erp:
+      +enabled: "{{ target.name == 'erp' }}"
+      +schema: rpt
+    neon:
+      +enabled: "{{ target.name == 'neon' }}"
+      +schema: rpt_conciliacion
+
+sources:
+  ignite_conciliacion:
+    erp:
+      +enabled: "{{ target.name == 'erp' }}"
+    neon:
+      +enabled: "{{ target.name == 'neon' }}"
+
+seeds:
+  ignite_conciliacion:
+    +enabled: "{{ target.name == 'erp' }}"
+    +schema: rpt
+
+data_tests:
+  ignite_conciliacion:
+    erp:
+      +enabled: "{{ target.name == 'erp' }}"
+    neon:
+      +enabled: "{{ target.name == 'neon' }}"

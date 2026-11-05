@@ -8,6 +8,7 @@ from pathlib import Path
 
 import httpx
 
+from backend.core.i18n import tr
 from backend.core.logging_setup import data_dir, get_logger
 from backend.core.settings import get_secret, get_settings
 
@@ -82,15 +83,15 @@ def decode_audio(audio_base64: str, mime_type: str) -> bytes:
     """Validate and decode a base64 voice note (raises TranscriptionError)."""
     base_mime = (mime_type or "").split(";")[0].strip().lower()
     if base_mime not in ALLOWED_AUDIO_MIME:
-        raise TranscriptionError(f"Formato de audio no soportado: {base_mime or 'desconocido'}")
+        raise TranscriptionError(tr("voice_bad_format", mime=base_mime or tr("voice_unknown")))
     try:
         audio = base64.b64decode(audio_base64, validate=True)
     except (binascii.Error, ValueError) as exc:
-        raise TranscriptionError("El audio llegó dañado.") from exc
+        raise TranscriptionError(tr("voice_damaged")) from exc
     if not audio:
-        raise TranscriptionError("La nota de voz está vacía.")
+        raise TranscriptionError(tr("voice_empty"))
     if len(audio) > MAX_AUDIO_BYTES:
-        raise TranscriptionError("La nota de voz es demasiado larga.")
+        raise TranscriptionError(tr("voice_too_long"))
     return audio
 
 
@@ -99,7 +100,7 @@ async def transcribe(audio_base64: str, mime_type: str) -> str:
     audio = decode_audio(audio_base64, mime_type)
     key = get_secret("GEMINI_API_KEY")
     if not key:
-        raise TranscriptionError("La transcripción no está configurada (falta GEMINI-API-KEY).")
+        raise TranscriptionError(tr("voice_not_configured"))
     settings = get_settings()
     body = {
         "contents": [{"role": "user", "parts": [
@@ -116,7 +117,7 @@ async def transcribe(audio_base64: str, mime_type: str) -> str:
             payload = response.json()
     except (httpx.HTTPError, ValueError) as exc:
         logger.error("Gemini transcription failed: %s", exc)
-        raise TranscriptionError("No pude transcribir la nota de voz. Inténtalo de nuevo.") from exc
+        raise TranscriptionError(tr("voice_failed")) from exc
     parts = (payload.get("candidates") or [{}])[0].get("content", {}).get("parts", [])
     text = "".join(part.get("text", "") for part in parts).strip().strip('"')
     logger.info("Voice note transcribed (%d bytes audio -> %d chars)", len(audio), len(text))

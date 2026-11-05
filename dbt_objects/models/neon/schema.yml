@@ -1,0 +1,40 @@
+version: 2
+
+models:
+  - name: stg_flow__documentos
+    columns:
+      - name: documento_id
+        data_tests: [unique, not_null]
+      - name: estado
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["received", "rejected", "extracted", "failed", "reconciled"]
+  - name: stg_flow__extracciones
+    columns:
+      - name: documento_id
+        data_tests: [unique, not_null]
+  - name: stg_flow__mensajes
+  - name: stg_flow__lotes
+    columns:
+      - name: lote_id
+        data_tests: [unique, not_null]
+  - name: stg_flow__cruces
+  - name: stg_flow__fuentes
+  - name: stg_ignite__extracciones
+
+  - name: rpt_flow_documentos
+    description: "Cada documento del flujo: origen, remitente, datos extraídos y si está en el RAG de Ignite API."
+    columns:
+      - name: documento_id
+        data_tests: [unique, not_null]
+  - name: rpt_flow_cruce_erp
+    description: "Última conciliación: documentos extraídos contra el ERP y el banco, en palabras simples."
+    columns:
+      - name: resultado
+        data_tests: [not_null]
+  - name: rpt_flow_lotes
+    description: "Cada lote con sus correos, documentos, rechazos y motivos (lo que Ignite Chat contará en la fase 2)."
+    columns:
+      - name: lote_id
+        data_tests: [unique, not_null]
