@@ -37,19 +37,19 @@ if (Test-Path $work) { Remove-Item $work -Recurse -Force }
 Write-Host '[1/2] PyInstaller (onedir, windowless)' -ForegroundColor Cyan
 $pyiArgs = @(
     '-m', 'PyInstaller', '--onedir', '--noconsole', '--noconfirm', '--clean',
-    '--name', $name, '--icon', (Join-Path $app 'icon.ico'),
+    '--name', $name, '--icon', (Join-Path $app 'desktop\icon.ico'),
     '--paths', $app,
     '--add-data', "$(Join-Path $app 'config');config",
     '--add-data', "$(Join-Path $app 'frontend');frontend",
-    '--add-data', "$(Join-Path $app 'icon.ico');.",
+    '--add-data', "$(Join-Path $app 'desktop\icon.ico');.",
     '--collect-submodules', 'backend', '--collect-submodules', 'server', '--collect-submodules', 'mcp_servers',
-    '--hidden-import', 'launcher',
+    '--hidden-import', 'desktop.launcher',
     # mcp is followed through the servers' imports (collect-all would pull its CLI, which needs typer);
     # webview and pythonnet ship PyInstaller hooks.
     '--collect-submodules', 'uvicorn',
     '--collect-data', 'docx', '--collect-data', 'pptx', '--collect-all', 'psycopg_binary',
     '--distpath', (Join-Path $work 'dist'), '--workpath', (Join-Path $work 'build'), '--specpath', $work,
-    (Join-Path $app 'autopilot.py')
+    (Join-Path $app 'desktop\autopilot.py')
 )
 # --collect-submodules imports packages in a child process that ignores --paths: without PYTHONPATH it
 # silently collects nothing and server/mcp_servers (started by name, never imported) would be missing.
@@ -63,7 +63,7 @@ try {
 }
 $dist = Join-Path $work "dist\$name"
 $toc = Get-Content (Join-Path $work "build\$name\PYZ-00.toc") -Raw
-foreach ($module in 'server.main', 'mcp_servers.core.workspace_server', 'mcp_servers.business.documents_server', 'launcher') {
+foreach ($module in 'server.main', 'mcp_servers.core.workspace_server', 'mcp_servers.business.documents_server', 'desktop.launcher') {
     if ($toc -notmatch [regex]::Escape("'$module'")) { throw "Build is missing $module" }
 }
 Write-Host "   app folder: $dist"

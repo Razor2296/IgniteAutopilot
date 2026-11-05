@@ -2,7 +2,7 @@
 
 From source, the engine and every MCP server run as `python -m <module>`. Frozen, there is
 no `-m`: the same executable dispatches `--engine` and `--run-module <module>` (see
-`app/autopilot.py`), so the registry's `{python} -m <module>` entries keep working unchanged.
+`app/desktop/autopilot.py`), so the registry's `{python} -m <module>` entries keep working unchanged.
 """
 
 import sys

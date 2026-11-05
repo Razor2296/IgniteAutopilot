@@ -18,7 +18,7 @@ Layout mirrors Ignite Chat (owner decision 2026-11-02):
 
 ```
 app/
-  launcher.py                 pywebview window + DesktopBridge
+  desktop/                    launcher.py (pywebview window + DesktopBridge), autopilot.py (exe entry), icon.ico
   config/                     autopilot.env, mcp_servers.json
   frontend/                   index.html, css/, js/, assets/, vendor/
   server/main.py              FastAPI engine (python -m server.main)
@@ -34,10 +34,11 @@ app/
     media/                    spotify, apple_music
     apps/                     steam (+ steam_session QR sign-in), whatsapp, zoom
     business/                 office, databases, documents (+ ignite_client, reconciliation, vision)
-  tests/unit/                 core, processors, server, tools, integrations, voice, mcp_servers, frontend
+  dbt_objects/                reconciliation as code (dbt for SQL Server + Neon)
+  tests/unit/                 core, processors, server, tools, integrations, voice, mcp_servers, frontend, dbt_objects
 ```
 
-- `app/launcher.py` — pywebview window + `DesktopBridge`. Starts the engine detached if `/health` fails. The engine token stays in Python (never in JS).
+- `app/desktop/launcher.py` (module `desktop.launcher`) — pywebview window + `DesktopBridge`. Starts the engine detached if `/health` fails. The engine token stays in Python (never in JS).
 - `app/server/main.py` — FastAPI on `127.0.0.1:8765`; `/health` public, every `/api/*` requires `X-Autopilot-Token` (random 256-bit, `<data>/engine_token`, `hmac.compare_digest`, fails closed). Lifespan opens and closes MCP sessions in the same task.
 - `app/backend/tools/mcp_host.py` — stdio + streamable HTTP (mcp SDK 2.x). Child env = allowlist (`CHILD_ENV_ALLOWLIST`) + explicit registry `env`; secrets only via `{secret:ENV_NAME}`. Tool names `<server>__<tool>`. Use `asyncio.timeout` (never `wait_for`) around session setup: anyio cancel scopes must exit in the task that entered them.
 - `app/backend/processors/agent.py` — proactive by prompt (does reversible next steps itself, proposes the ones needing approval or money); provider-agnostic tool-use loop (default `AUTOPILOT_MODEL=anthropic:claude-sonnet-5-5`; the composer's model picker sends `RunRequest.model`, validated against `AUTOPILOT_MODELS`), max steps, history trim that never starts on an orphan `tool_result`, memories injected in the **system prompt** only. Voice turns append `VOICE_TURN_RULES` (short spoken answers, same contract as Ignite Chat's `VOICE_TURN_LABEL`).
@@ -108,15 +109,15 @@ Paths are confined to `AUTOPILOT_WORKSPACE_ROOTS` (`confine()` raises `AccessDen
 
 ## Repository layout (cleaned 2026-11-05)
 
-- `app/` — the product: `backend/` (core, processors, tools, integrations, voice), `server/` (FastAPI engine), `mcp_servers/` (core, business, media, shared), `frontend/`, `config/` (`autopilot.env`, `mcp_servers.json`, `mcp_servers.cloud.json`), `tests/unit/<layer>/`, entry points `launcher.py` / `autopilot.py`.
-- `dbt_objects/` — reconciliation as code (ERP base SQL, `models/erp` for SQL Server, `models/neon` for Neon, procedures macro, `run_dbt.ps1`, `scripts/Upgrade-SqlEdition.ps1`); it replaced the old `samples/` folder.
+- `app/` — the product, **folders only, no loose modules** (owner decision 2026-11-05): `backend/` (core, processors, tools, integrations, voice), `server/` (FastAPI engine), `mcp_servers/` (core, business, media, shared), `desktop/` (`launcher.py` = the window, `autopilot.py` = the installed exe's entry, `icon.ico`; run from source with `pythonw -m desktop.launcher`), `frontend/`, `config/` (`autopilot.env`, `mcp_servers.json`, `mcp_servers.cloud.json`), `dbt_objects/`, `tests/unit/<layer>/`. Inside the exe, `desktop/*` resolve `APP_DIR = parents[1]` = `_internal`, where `config/` and `frontend/` are bundled.
+- `app/dbt_objects/` — reconciliation as code (ERP base SQL, `models/erp` for SQL Server, `models/neon` for Neon, procedures macro, `run_dbt.ps1` working from its own folder, `scripts/Upgrade-SqlEdition.ps1`); it replaced the old `samples/` folder and moved into `app/` on 2026-11-05. Neither `desktop/` nor `dbt_objects/` goes into the Linux image (`.dockerignore`).
 - `packaging/` (installer), `scripts/` (Key Vault secrets, cloud setup, `ci/` helpers), `.github/` (workflows + `CI.md`), `.agents/skills/`, `.cursor/rules/`; root files: `README.md`, `Dockerfile`, `requirements*.txt`, `pyproject.toml`, `run_autopilot.bat`.
 - Never in the repo folder (OneDrive syncs it): virtual environments (`%LOCALAPPDATA%\IgniteAutopilot\venv` and `dbt-venv`), installer builds (`release/` is only the local output of `build_installer.ps1`; the installer people use is the `installer-latest` release), caches, test logs (`app/tests/unit/results/`), dbt `target/`/`logs/`. A stale `.venv` (159 MB) and a local `release/IgniteAutopilot_Setup.exe` were deleted on 2026-11-05. `core/test_repo_layout.py` guards the top-level folders, the ignore list and the one-folder-per-layer tests.
 
 ## Windows installer (2026-11-04, same mechanism as Ignite Chat)
 
-- One PyInstaller onedir executable `Ignite Autopilot.exe` (entry `app/autopilot.py`): no flag = window, `--engine` = engine, `--run-module <module>` = an MCP server (only `mcp_servers.*` / `server.*`). `backend/core/runtime.py` builds the commands: `engine_command()` for the launcher, `frozen_args()` rewrites registry `{python} -m <module>` to `--run-module` inside the exe, so `mcp_servers.json` is unchanged.
-- `packaging/build_installer.ps1` builds in `%TEMP%` (outside OneDrive), with `PYTHONPATH=app` (`--collect-submodules` ignores `--paths`; without it `server`/`mcp_servers` were silently left out and the exe died with 'No module named server'), checks `PYZ-00.toc` for `server.main`/servers/`launcher`, then Inno Setup `packaging/IgniteAutopilot.iss` → `release/IgniteAutopilot_Setup.exe`. Do not `--collect-all mcp` (pulls the CLI, needs typer).
+- One PyInstaller onedir executable `Ignite Autopilot.exe` (entry `app/desktop/autopilot.py`, icon `app/desktop/icon.ico`): no flag = window, `--engine` = engine, `--run-module <module>` = an MCP server (only `mcp_servers.*` / `server.*`). `backend/core/runtime.py` builds the commands: `engine_command()` for the launcher, `frozen_args()` rewrites registry `{python} -m <module>` to `--run-module` inside the exe, so `mcp_servers.json` is unchanged.
+- `packaging/build_installer.ps1` builds in `%TEMP%` (outside OneDrive), with `PYTHONPATH=app` (`--collect-submodules` ignores `--paths`; without it `server`/`mcp_servers` were silently left out and the exe died with 'No module named server'), checks `PYZ-00.toc` for `server.main`/servers/`desktop.launcher` (hidden import), then Inno Setup `packaging/IgniteAutopilot.iss` → `release/IgniteAutopilot_Setup.exe`. Do not `--collect-all mcp` (pulls the CLI, needs typer).
 - Installer: per-user `{localappdata}\Programs\Ignite Autopilot`, no admin, optional desktop icon, optional autostart (HKCU Run `IgniteAutopilotEngine` = `"Ignite Autopilot.exe" --engine`), stops the running engine before upgrading/uninstalling, WebView2 check, never ships `.env`.
 - CI `build-windows-installer.yml`: PR (paths) + manual only, `concurrency` cancel-in-progress, publishes to the rolling pre-release `installer-latest` (never `upload-artifact`: 500 MB artifact quota). Verified locally 2026-11-04: the frozen engine starts, 12 connectors connect, Neon memory works.
 

@@ -5,8 +5,8 @@ import sys
 
 import pytest
 
-import autopilot
 from backend.core import runtime
+from desktop import autopilot
 
 logger = logging.getLogger(__name__)
 
@@ -49,4 +49,4 @@ def test_entry_dispatches_flags(monkeypatch):
     for argv in (["x"], ["x", "--engine"], ["x", "--run-module", "mcp_servers.core.email_server"]):
         monkeypatch.setattr(sys, "argv", argv)
         autopilot.main()
-    assert calls == ["launcher", "server.main", "mcp_servers.core.email_server"]
+    assert calls == ["desktop.launcher", "server.main", "mcp_servers.core.email_server"]

@@ -18,4 +18,4 @@ if not exist "%VENV%\Scripts\pythonw.exe" (
 )
 
 cd /d "%~dp0app"
-start "" "%VENV%\Scripts\pythonw.exe" launcher.py
+start "" "%VENV%\Scripts\pythonw.exe" -m desktop.launcher

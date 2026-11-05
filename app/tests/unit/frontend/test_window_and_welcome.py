@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-import launcher
+from desktop import launcher
 
 logger = logging.getLogger(__name__)
 

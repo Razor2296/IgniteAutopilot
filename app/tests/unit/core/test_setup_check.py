@@ -9,9 +9,9 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-import launcher
 from backend.core import settings, setup_check
 from backend.core.runs import RunStore, ThreadStore
+from desktop import launcher
 from server import main as server
 
 logger = logging.getLogger(__name__)

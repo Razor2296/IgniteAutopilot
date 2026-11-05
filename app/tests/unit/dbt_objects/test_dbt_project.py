@@ -9,8 +9,8 @@ import pytest
 
 logger = logging.getLogger(__name__)
 
-DBT = Path(__file__).resolve().parents[4] / "dbt_objects"
-"""The dbt project folder at the repository root."""
+DBT = Path(__file__).resolve().parents[3] / "dbt_objects"
+"""The dbt project folder, app/dbt_objects."""
 
 MODELS = DBT / "models"
 """Model folders: erp (SQL Server) and neon (Neon)."""

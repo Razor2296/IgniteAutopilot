@@ -8,8 +8,8 @@
 **/__pycache__
 app/tests
 app/frontend
-app/launcher.py
-app/icon.ico
+app/desktop
+app/dbt_objects
 scripts
 *.md
 *.bat

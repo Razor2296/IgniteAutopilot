@@ -25,8 +25,8 @@ try:
 except ImportError:  # pywin32 is Windows-only; pasting files from Explorer then falls back to bytes
     pywintypes = win32clipboard = win32con = None
 
-APP_DIR = Path(__file__).resolve().parent
-"""The `app/` folder (backend, server, frontend)."""
+APP_DIR = Path(__file__).resolve().parents[1]
+"""The `app/` folder (backend, server, frontend); `_internal` inside the installed exe."""
 sys.path.insert(0, str(APP_DIR))
 
 from backend.core.logging_setup import configure_logging, data_dir, get_logger  # noqa: E402

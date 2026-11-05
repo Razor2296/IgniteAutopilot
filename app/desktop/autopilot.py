@@ -1,6 +1,6 @@
 """Entry point of the installed app (`Ignite Autopilot.exe`): window, engine or MCP server.
 
-- no flag: the desktop window (starts the engine if needed)
+- no flag: the desktop window (`desktop.launcher`, starts the engine if needed)
 - `--engine`: the local engine (Windows autostart uses this)
 - `--run-module <module> …`: a bundled module as `__main__` (each MCP server, frozen `python -m`)
 """
@@ -9,7 +9,7 @@ import runpy
 import sys
 from pathlib import Path
 
-APP_DIR = Path(__file__).resolve().parent
+APP_DIR = Path(__file__).resolve().parents[1]
 """Folder holding the `backend`, `server`, `mcp_servers`, `config` and `frontend` packages."""
 sys.path.insert(0, str(APP_DIR))
 
@@ -43,7 +43,7 @@ def main() -> None:
         run_module("server.main", sys.argv[2:])
     else:
         logger.info("Opening the Autopilot window")
-        runpy.run_module("launcher", run_name="__main__", alter_sys=True)
+        runpy.run_module("desktop.launcher", run_name="__main__", alter_sys=True)
 
 
 if __name__ == "__main__":
