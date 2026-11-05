@@ -38,7 +38,10 @@ CHILD_ENV_ALLOWLIST = (
 """Parent env vars a stdio MCP server inherits; secrets are only passed explicitly."""
 
 TOOL_CALL_TIMEOUT_SECONDS = 300
-"""Upper bound for one MCP tool call."""
+"""Upper bound for one MCP tool call (a registry entry may raise it with `tool_timeout_seconds`)."""
+
+MAX_TOOL_CALL_TIMEOUT_SECONDS = 1800
+"""Ceiling for a per-server `tool_timeout_seconds`."""
 
 CONNECT_TIMEOUT_SECONDS = 45
 """Upper bound for starting and initializing one MCP server."""
@@ -61,6 +64,16 @@ def expand(value: str) -> str:
     """Expand `{python}`, `{app}`, `{data}` and `{secret:ENV_NAME}` placeholders."""
     value = value.replace("{python}", sys.executable).replace("{app}", str(APP_DIR)).replace("{data}", str(data_dir()))
     return re.sub(r"\{secret:([A-Z0-9_]+)\}", lambda m: get_secret(m.group(1)), value)
+
+
+def tool_timeout(config: dict) -> int:
+    """Seconds one tool call of a server may take: its `tool_timeout_seconds` (capped) or the default."""
+    try:
+        value = int(config.get("tool_timeout_seconds", TOOL_CALL_TIMEOUT_SECONDS))
+    except (TypeError, ValueError):
+        logger.warning("Invalid tool_timeout_seconds %r; using %ss", config.get("tool_timeout_seconds"), TOOL_CALL_TIMEOUT_SECONDS)
+        return TOOL_CALL_TIMEOUT_SECONDS
+    return max(1, min(value, MAX_TOOL_CALL_TIMEOUT_SECONDS))
 
 
 def build_child_env(extra: dict[str, str]) -> dict[str, str]:
@@ -244,11 +257,12 @@ class MCPHost:
             logger.warning("Unknown tool requested: %s", qualified_name)
             return f"Unknown tool {qualified_name}", True
         conn, tool = entry
+        timeout = tool_timeout(conn.config)
         try:
-            result = await asyncio.wait_for(conn.session.call_tool(tool.name, arguments), timeout=TOOL_CALL_TIMEOUT_SECONDS)
+            result = await asyncio.wait_for(conn.session.call_tool(tool.name, arguments), timeout=timeout)
         except asyncio.TimeoutError:
-            logger.error("Tool %s timed out", qualified_name)
-            return f"Tool {qualified_name} timed out after {TOOL_CALL_TIMEOUT_SECONDS}s", True
+            logger.error("Tool %s timed out after %ss", qualified_name, timeout)
+            return f"Tool {qualified_name} timed out after {timeout}s", True
         except Exception as exc:  # MCP/transport errors are reported back to Claude
             logger.error("Tool %s failed: %s", qualified_name, exc)
             return f"Tool {qualified_name} failed: {type(exc).__name__}: {exc}", True

@@ -110,6 +110,18 @@ def trim_history(messages: list[dict[str, Any]], limit: int = HISTORY_MAX_MESSAG
     return tail[-1:]
 
 
+def fallback_for(provider: str, model: str, spec: str) -> tuple[str, str] | None:
+    """(provider, model) to switch to after the current model failed, or None (no fallback set, invalid, or already on it)."""
+    if not spec:
+        return None
+    try:
+        fallback = parse_model(spec)
+    except BrainError as exc:
+        logger.warning("Ignoring fallback model %r: %s", spec, exc)
+        return None
+    return None if fallback == (provider, model) else fallback
+
+
 def preview(value: Any, limit: int = PREVIEW_CHARS) -> str:
     """Return a short single-string preview of a tool input or output."""
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
@@ -232,7 +244,19 @@ class AgentRunner:
                 if run.cancelled:
                     run.state = RunState.CANCELLED
                     break
-                response = await brain.step(model, system, tools, trim_history(thread["messages"]), settings.max_tokens)
+                history = trim_history(thread["messages"])
+                try:
+                    response = await brain.step(model, system, tools, history, settings.max_tokens)
+                except BrainError as exc:
+                    fallback = fallback_for(provider, model, settings.fallback_model)
+                    if fallback is None:
+                        raise
+                    logger.warning("Run %s: %s:%s failed (%s); switching to %s", run.run_id, provider, model, exc, settings.fallback_model)
+                    provider, model = fallback
+                    brain = self.brain_factory(provider)
+                    thread["model"] = f"{provider}:{model}"
+                    run.emit(EventType.STATUS, text="thinking", model=f"{provider}:{model}", fallback=True)
+                    response = await brain.step(model, system, tools, history, settings.max_tokens)
                 content = response.content
                 thread["messages"].append({"role": "assistant", "content": content})
                 for block in content:

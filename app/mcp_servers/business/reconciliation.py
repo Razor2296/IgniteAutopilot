@@ -40,6 +40,9 @@ REVIEW_THRESHOLD = 35
 HIGH_CONFIDENCE = 85
 """Score from which a match is reported as high confidence."""
 
+NO_CHARGE_TOTAL = 0.005
+"""Invoices with a stated total below this have nothing to pay (usage invoices that round to 0.00)."""
+
 DATE_FORMATS = ("%d/%m/%Y", "%Y-%m-%d", "%d-%m-%Y", "%d/%m/%y", "%d.%m.%Y", "%Y/%m/%d", "%m/%d/%Y")
 """Accepted date formats, tried in order (day-first, as in Ignite API templates)."""
 
@@ -149,6 +152,11 @@ class Invoice:
         """The largest candidate total (with tax when the invoice states it)."""
         return max(self.amounts) if self.amounts else 0.0
 
+    @property
+    def no_charge(self) -> bool:
+        """True when the invoice states a total and it is zero (nothing to collect)."""
+        return bool(self.amounts) and self.total < NO_CHARGE_TOTAL
+
 
 @dataclass
 class Payment:
@@ -172,7 +180,8 @@ def invoice_from_rows(rows: list[dict[str, Any]], source: str) -> Invoice | None
         """First non-empty value of a field across rows."""
         return next((clean(row.get(name)) for row in rows if clean(row.get(name))), "")
 
-    line_total = sum(a for a in (parse_amount(row.get("Importe_Total")) for row in rows) if a is not None)
+    line_amounts = [a for a in (parse_amount(row.get("Importe_Total")) for row in rows) if a is not None]
+    line_total = sum(line_amounts)
     subtotal = parse_amount(first("Subtotal"))
     tax = parse_amount(first("IVA"))
     candidates = {round(value, 2) for value in (line_total, subtotal) if value}
@@ -180,6 +189,8 @@ def invoice_from_rows(rows: list[dict[str, Any]], source: str) -> Invoice | None
     for base in list(candidates):
         if tax and tax < base and not (total_includes_tax and base == round(line_total, 2)):
             candidates.add(round(base + tax, 2))
+    if not candidates and (line_amounts or subtotal is not None):
+        candidates = {0.0}
     return Invoice(
         number=first("Numero_Factura"), issued=parse_date(first("Fecha_Factura")), issuer=first("Emisor"),
         receiver=first("Receptor"), tax_id=first("RFC_Emisor"), currency=first("Moneda"),
@@ -356,7 +367,10 @@ def score(invoice: Invoice, payment: Payment, tolerance: float, days_window: int
 
 
 def reconcile(invoices: list[Invoice], payments: list[Payment], tolerance: float = 0.01, days_window: int = 60) -> dict[str, list[dict[str, Any]]]:
-    """Match invoices and payments one-to-one; return matched, review, pending invoices and unidentified payments."""
+    """Match invoices and payments one-to-one; return matched, review, pending invoices, unidentified payments and
+    no_charge invoices (total 0.00: listed, never pending nor matched)."""
+    no_charge = [invoice for invoice in invoices if invoice.no_charge]
+    invoices = [invoice for invoice in invoices if not invoice.no_charge]
     pairs = []
     for i, invoice in enumerate(invoices):
         for p, payment in enumerate(payments):
@@ -379,5 +393,6 @@ def reconcile(invoices: list[Invoice], payments: list[Payment], tolerance: float
             review.append(entry)
     pending = [inv for i, inv in enumerate(invoices) if i not in used_invoices]
     unidentified = [pay for p, pay in enumerate(payments) if p not in used_payments]
-    logger.info("Reconciliation: %d matched, %d review, %d pending, %d unidentified", len(matched), len(review), len(pending), len(unidentified))
-    return {"matched": matched, "review": review, "pending": pending, "unidentified": unidentified}
+    logger.info("Reconciliation: %d matched, %d review, %d pending, %d unidentified, %d no charge",
+                len(matched), len(review), len(pending), len(unidentified), len(no_charge))
+    return {"matched": matched, "review": review, "pending": pending, "unidentified": unidentified, "no_charge": no_charge}

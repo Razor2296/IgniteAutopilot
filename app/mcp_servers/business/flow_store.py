@@ -235,6 +235,33 @@ def close_batch(conn: psycopg.Connection, batch_id: str, status: str) -> None:
     conn.execute("update ignite_flow.batches set status = %s, closed_at = now() where id = %s", (status, batch_id))
 
 
+def close_stale_batches(conn: psycopg.Connection, minutes: int) -> int:
+    """Close batches left open longer than `minutes` (a pass that was interrupted) and return how many."""
+    cursor = conn.execute(
+        "update ignite_flow.batches set status = 'processed', closed_at = now() where status = 'open' and created_at < now() - make_interval(mins => %s)",
+        (minutes,),
+    )
+    return cursor.rowcount or 0
+
+
+def stalled_documents(conn: psycopg.Connection, minutes: int, limit: int) -> list[dict[str, Any]]:
+    """Email attachments still 'received' after `minutes` (their extraction was interrupted) that have a local copy to retry."""
+    return conn.execute(
+        """select id, file_name, local_path from ignite_flow.documents
+           where status = 'received' and origin = 'email' and local_path <> '' and updated_at < now() - make_interval(mins => %s)
+           order by created_at limit %s""",
+        (minutes, limit),
+    ).fetchall()
+
+
+def extraction_fields(conn: psycopg.Connection, document_id: str) -> dict[str, Any]:
+    """Key fields stored for a document's extraction ({} when it has none)."""
+    row = conn.execute(
+        "select doc_kind, doc_number, doc_date, amount, currency, counterparty from ignite_flow.extractions where document_id = %s", (document_id,),
+    ).fetchone()
+    return dict(row) if row else {}
+
+
 def message_seen(conn: psycopg.Connection, message_id: str) -> bool:
     """True when a message with this Message-ID was already handled."""
     return conn.execute("select 1 from ignite_flow.inbound_messages where message_id = %s", (message_id,)).fetchone() is not None

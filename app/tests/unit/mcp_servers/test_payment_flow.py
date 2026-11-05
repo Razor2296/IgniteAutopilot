@@ -162,6 +162,7 @@ class FakeFlow:
         monkeypatch.setattr(flow_store, "upsert_document", self.upsert)
         monkeypatch.setattr(flow_store, "set_document_status", lambda conn, did, status, reason=None: self.documents[did].update(status=status, reject_reason=reason))
         monkeypatch.setattr(flow_store, "save_extraction", lambda conn, did, data: self.extractions.__setitem__(did, data))
+        monkeypatch.setattr(flow_store, "extraction_fields", lambda conn, did: dict(self.extractions.get(did, {})))
 
     def start_batch(self, conn, origin, product, label):
         """Open a batch and return its id."""
@@ -216,6 +217,117 @@ def test_intake_rejects_and_extracts_into_the_shared_flow(tmp_path, monkeypatch)
     invoice = next(x for did, x in flow.extractions.items() if flow.documents[did]["file_name"].startswith("Factura"))
     assert invoice["amount"] == 2340.0 and invoice["doc_number"] == "F001-888" and invoice["counterparty"] == "Andina SAC"
     assert any("Factura_F001-888.txt" in line for line in lines) and any("archivo dañado" in line for line in lines)
+    assert any(line.startswith("✉ «Factura F001-888 y voucher»") and "3 adjunto(s)" in line for line in lines)
+    raw[13] = mail("Reenvío factura", attachments=(("Factura_F001-888.txt", b"FACTURA"),))
+    monkeypatch.setattr(payment_inbox, "fetch_new", lambda state: [payment_inbox.parse_message("13", raw[13])])
+    again, payments_again, _ = asyncio.run(documents_server.intake_email(object(), {"documents": {}}))
+    assert payments_again is False
+    assert "↺ Factura_F001-888.txt: ya estaba procesado (factura · F001-888 · Andina SAC · 2,340.00 PEN · 03/11/2026)" in again
+
+
+def test_an_interrupted_pass_still_closes_its_batch(tmp_path, monkeypatch):
+    """If extraction blows up mid-batch the batch is closed anyway (no batch left 'open' forever)."""
+    flow = FakeFlow()
+    flow.install(monkeypatch)
+    raw = mail("Factura F001-1", attachments=(("Factura.txt", b"FACTURA"),))
+    monkeypatch.setattr(payment_inbox, "fetch_new", lambda state: [payment_inbox.parse_message("20", raw)])
+    monkeypatch.setattr(payment_inbox, "intake_folder", lambda: tmp_path / "intake")
+    monkeypatch.setattr(payment_inbox, "scan_for_virus", lambda path: False)
+    monkeypatch.setattr(documents_server, "_load", lambda name, key: {key: {}})
+    monkeypatch.setattr(documents_server, "_save", lambda name, data: None)
+    monkeypatch.setattr(documents_server, "save_ledger", lambda ledger: None)
+
+    async def broken(path, doc_type, ledger):
+        """Fail like a dropped Ignite API connection."""
+        raise RuntimeError("connection reset")
+
+    monkeypatch.setattr(documents_server, "process_file", broken)
+    with pytest.raises(RuntimeError):
+        asyncio.run(documents_server.intake_email(object(), {"documents": {}}))
+    assert list(flow.batches.values()) == ["processed"]
+
+
+def test_attachments_left_received_are_retried(tmp_path, monkeypatch):
+    """A document an interrupted pass left 'received' is extracted again from its local copy; a missing copy fails."""
+    flow = FakeFlow()
+    flow.install(monkeypatch)
+    kept = tmp_path / "xAI_API_Invoice_2026-09.pdf"
+    kept.write_bytes(b"%PDF-1.4")
+    flow.documents = {"d1": {"sha256": "a", "file_name": kept.name, "status": "received"},
+                      "d2": {"sha256": "b", "file_name": "gone.pdf", "status": "received"}}
+    monkeypatch.setattr(flow_store, "stalled_documents", lambda conn, minutes, limit: [
+        {"id": "d1", "file_name": kept.name, "local_path": str(kept)}, {"id": "d2", "file_name": "gone.pdf", "local_path": str(tmp_path / "gone.pdf")}])
+    monkeypatch.setattr(documents_server, "save_ledger", lambda ledger: None)
+
+    async def fake_process(path, doc_type, ledger):
+        """Ignite API answer for the retried invoice."""
+        return {"type": "factura", "via": "ignite", "template": "Invoice_Standard",
+                "rows": [{"Numero_Factura": "EPK8-XXA4-D786", "Emisor": "X.AI LLC", "Importe_Total": "0.24", "Moneda": "USD"}]}
+
+    monkeypatch.setattr(documents_server, "process_file", fake_process)
+    lines, payments = asyncio.run(documents_server.retry_stalled(object(), {"documents": {}}))
+    assert payments is True and flow.documents["d1"]["status"] == "extracted" and flow.documents["d2"]["status"] == "failed"
+    assert flow.extractions["d1"]["amount"] == 0.24 and any("reintento" in line for line in lines)
+
+
+def test_flow_passes_never_overlap_and_a_waiting_call_gets_the_running_result(monkeypatch):
+    """The watcher and a chat request share the server: the second call waits and also returns what the first pass did."""
+    monkeypatch.setattr(documents_server, "_flow_lock", asyncio.Lock())
+    monkeypatch.setitem(documents_server._last_flow, "text", "")
+    running, peak, outputs = [0], [0], iter(["Flujo de pagos:\n🧾 xAI_API_Invoice_2026-09.pdf", ""])
+
+    async def fake_pass():
+        """One slow pass that records how many run at once."""
+        running[0] += 1
+        peak[0] = max(peak[0], running[0])
+        await asyncio.sleep(0.05)
+        running[0] -= 1
+        return next(outputs)
+
+    monkeypatch.setattr(documents_server, "payment_flow_pass", fake_pass)
+
+    async def both():
+        """The watcher pass starts first; the chat call arrives while it runs."""
+        watcher = asyncio.create_task(documents_server.process_payment_inbox())
+        await asyncio.sleep(0.01)
+        chat = asyncio.create_task(documents_server.process_payment_inbox())
+        return await watcher, await chat
+
+    watcher_text, chat_text = asyncio.run(both())
+    assert peak[0] == 1
+    assert watcher_text.startswith("Flujo de pagos") and "xAI_API_Invoice_2026-09.pdf" in chat_text and "mientras esperaba" in chat_text
+
+
+def test_zero_total_invoices_are_listed_but_never_pending():
+    """Usage invoices that round to 0.00 have nothing to pay; an invoice without any total is still pending as before."""
+    zero = reconciliation.invoice_from_rows([{"Numero_Factura": "B54U-LKD2-D786", "Importe_Total": "0.00", "Subtotal": "0.00", "Moneda": "USD"}], "a")
+    unknown = reconciliation.invoice_from_rows([{"Numero_Factura": "X-1", "Importe_Total": "", "Moneda": "USD"}], "b")
+    due = reconciliation.invoice_from_rows([{"Numero_Factura": "EPK8-XXA4-D786", "Importe_Total": "0.24", "Moneda": "USD"}], "c")
+    assert zero.amounts == [0.0] and zero.no_charge and not unknown.amounts and not unknown.no_charge and not due.no_charge
+    result = reconciliation.reconcile([zero, due], [reconciliation.Payment(99.0, None, "otro", "", "ingreso", "banco")])
+    assert result["no_charge"] == [zero] and result["pending"] == [due]
+    assert documents_server.key_fields("factura", [{"Numero_Factura": "B54U", "Importe_Total": "0.00"}], "a")["amount"] == 0.0
+    summary = documents_server.summarize(result, Path("r.xlsx"))
+    assert "Sin importe a pagar: B54U-LKD2-D786" in summary and "Pendiente: EPK8-XXA4-D786" in summary
+
+
+def test_invoice_without_totals_is_completed_with_gemini(tmp_path, monkeypatch):
+    """When Ignite API returns an invoice with no readable total, Gemini re-reads it; its rows are kept only if they carry totals."""
+    pdf = tmp_path / "factura.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    original = [{"Numero_Factura": "EPK8", "Importe_Total": "NO_ENCONTRADO"}]
+    monkeypatch.setattr(documents_server.vision, "available", lambda: True)
+    answers = iter([{"rows": [{"Numero_Factura": "EPK8", "Importe_Total": "0.24", "Moneda": "USD"}]}, {"rows": [{"Numero_Factura": "EPK8"}]}])
+
+    async def fake_json(path, prompt):
+        """Scripted Gemini answers."""
+        assert "Invoice_Standard" not in prompt and "Numero_Factura" in prompt
+        return next(answers)
+
+    monkeypatch.setattr(documents_server.vision, "generate_json", fake_json)
+    completed = asyncio.run(documents_server.complete_invoice(pdf, original))
+    assert completed[0]["Importe_Total"] == "0.24"
+    assert asyncio.run(documents_server.complete_invoice(pdf, original)) == original
 
 
 def test_invoice_total_already_including_tax_is_not_taxed_twice():
@@ -248,6 +360,7 @@ def test_flow_runs_as_a_watcher_and_the_agent_knows_it():
     registry = json.loads((APP_DIR / "config" / "mcp_servers.json").read_text(encoding="utf-8"))["servers"]["documents"]
     watch = next(w for w in registry["watch"] if w["tool"] == "process_payment_inbox")
     assert watch["interval_seconds"] == 300 and "AUTOPILOT_DATABASE_URL" in registry["env"]
+    assert registry["tool_timeout_seconds"] >= 600, "several PDFs through Ignite API take longer than the default 5 minutes"
     cloud = json.loads((APP_DIR / "config" / "mcp_servers.cloud.json").read_text(encoding="utf-8"))["servers"]["documents"]
     assert "watch" not in cloud and "AUTOPILOT_DATABASE_URL" in cloud["env"]
     prompt = (APP_DIR / "backend" / "processors" / "agent.py").read_text(encoding="utf-8")

@@ -118,8 +118,23 @@ SOURCE_ROW_LIMIT = 5000
 SQL_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,62}")
 """Plain SQL identifier (SQLite table names cannot be bound as parameters)."""
 
+FLOW_STALE_BATCH_MINUTES = 30
+"""An open batch older than this belongs to an interrupted pass and is closed."""
+
+FLOW_RETRY_AFTER_MINUTES = 10
+"""An email attachment still 'received' this long after its last update is extracted again."""
+
+FLOW_RETRY_BATCH = 5
+"""Interrupted attachments retried per pass."""
+
 _flow_schema_ready = False
 """True once the shared schema was ensured in this server process."""
+
+_flow_lock = asyncio.Lock()
+"""One payment-flow pass at a time: the watcher and a chat request share this server process."""
+
+_last_flow = {"text": ""}
+"""Output of the latest payment-flow pass, handed to a request that waited behind it."""
 
 server = MCPServer("documents", instructions="Documents through Ignite API: invoices, payment reconciliation, contracts and images.")
 
@@ -365,6 +380,9 @@ def write_report(result: dict[str, list[Any]], target: Path, validation: tuple[l
         "Pagos sin identificar": (["Fecha", "Monto", "Tipo", "Referencia", "Detalle", "Archivo"],
                                   [[_fmt_date(p.paid), p.amount, p.direction, p.reference, p.text, p.source] for p in result["unidentified"]]),
     }
+    if result.get("no_charge"):
+        sheets["Sin importe"] = (["Factura", "Emisor", "Fecha", "Total", "Moneda", "Archivo"],
+                                 [[i.number, i.issuer, _fmt_date(i.issued), i.total, i.currency, i.source] for i in result["no_charge"]])
     if validation is not None:
         validated, missing = validation
         sheets["Validación"] = (
@@ -409,6 +427,8 @@ def summarize(result: dict[str, list[Any]], report: Path, validation: tuple[list
                      f"del {_fmt_date(match['payment'].paid)} [{match['confidence']}]")
     for invoice in result["pending"][:10]:
         lines.append(f"⏳ Pendiente: {invoice.number or invoice.source} · {invoice.issuer} · {invoice.total:,.2f} {invoice.currency}")
+    for invoice in result.get("no_charge", [])[:10]:
+        lines.append(f"∅ Sin importe a pagar: {invoice.number or invoice.source} · {invoice.issuer} · 0.00 {invoice.currency}")
     return "\n".join(lines)
 
 
@@ -678,7 +698,8 @@ def flow_line(name: str, kind: str, fields: dict[str, Any]) -> str:
     amount = f" · {fields['amount']:,.2f} {fields.get('currency') or ''}".rstrip() if fields.get("amount") is not None else ""
     party = f" · {fields['counterparty']}" if fields.get("counterparty") else ""
     number = f" · {fields['doc_number']}" if fields.get("doc_number") else ""
-    return f"🧾 {name}: {kind}{number}{party}{amount}"
+    when = f" · {_fmt_date(fields['doc_date'])}" if fields.get("doc_date") else ""
+    return f"🧾 {name}: {kind}{number}{party}{amount}{when}"
 
 
 async def complete_receipt(path: Path, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -700,6 +721,25 @@ async def complete_receipt(path: Path, rows: list[dict[str, Any]]) -> list[dict[
     return [base] + rows[1:]
 
 
+async def complete_invoice(path: Path, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Re-read with Gemini an invoice whose totals Ignite API missed; Ignite API's rows are kept when Gemini finds none either."""
+    if not vision.available():
+        return rows
+    prompt = (f"Extrae de la factura un JSON {{\"rows\": [...]}} con una fila por línea de detalle y estos campos: "
+              f"{TEMPLATE_FIELDS['Invoice_Standard']}. Usa \"\" si falta.")
+    try:
+        answer = await vision.generate_json(path, prompt)
+    except ToolError as exc:
+        logger.warning("Gemini could not complete invoice %s: %s", path.name, exc)
+        return rows
+    candidate = [row for row in answer.get("rows") or [] if isinstance(row, dict)]
+    invoice = reconciliation.invoice_from_rows(candidate, path.name)
+    if invoice and invoice.amounts:
+        logger.info("Invoice %s totals completed with Gemini (%d rows)", path.name, len(candidate))
+        return candidate
+    return rows
+
+
 async def flow_extract(conn: Any, path: Path, document_id: str, ledger: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """Classify and extract one accepted attachment, store its extraction and return (kind, key fields)."""
     entry = await process_file(path, "auto", ledger)
@@ -709,6 +749,9 @@ async def flow_extract(conn: Any, path: Path, document_id: str, ledger: dict[str
         return kind, {}
     if kind == "comprobante_pago" and not reconciliation.payments_from_receipt(entry.get("rows") or [], path.name):
         entry["rows"] = await complete_receipt(path, entry.get("rows") or [])
+        save_ledger(ledger)
+    if kind == "factura" and not getattr(reconciliation.invoice_from_rows(entry.get("rows") or [], path.name), "amounts", None):
+        entry["rows"] = await complete_invoice(path, entry.get("rows") or [])
         save_ledger(ledger)
     rows = entry.get("rows") or []
     if kind == "pagos_excel":
@@ -731,6 +774,16 @@ async def intake_email(conn: Any, ledger: dict[str, Any]) -> tuple[list[str], bo
     if not fresh:
         return [], False, None
     batch_id = await asyncio.to_thread(flow_store.start_batch, conn, "email", "autopilot", f"Gmail {datetime.now():%d/%m %H:%M}")
+    try:
+        lines, payment_docs = await intake_messages(conn, ledger, fresh, batch_id)
+    finally:
+        save_ledger(ledger)
+        await asyncio.to_thread(flow_store.close_batch, conn, batch_id, "processed")
+    return lines, payment_docs, batch_id
+
+
+async def intake_messages(conn: Any, ledger: dict[str, Any], fresh: list[Any], batch_id: str) -> tuple[list[str], bool]:
+    """Record each new message, reject what does not belong in the flow and extract the accepted attachments."""
     lines, payment_docs = [], False
     folder = payment_inbox.intake_folder()
     for message in fresh:
@@ -741,6 +794,7 @@ async def intake_email(conn: Any, ledger: dict[str, Any]) -> tuple[list[str], bo
             lines.append(f"✖ «{message.subject[:60]}» de {message.sender[:40]}: {REJECT_LABELS[message.reject_reason]}")
             continue
         message_row = await asyncio.to_thread(flow_store.record_message, conn, {**record, "status": "accepted"})
+        lines.append(f"✉ «{message.subject[:60]}» de {message.sender[:40]}: aceptado, {len(message.attachments)} adjunto(s)")
         for attachment in message.attachments:
             await asyncio.to_thread(payment_inbox.store_attachment, folder, message, attachment)
             base = {"sha256": attachment.sha256, "file_name": attachment.name, "mime_type": attachment.mime_type, "size_bytes": len(attachment.data),
@@ -752,7 +806,9 @@ async def intake_email(conn: Any, ledger: dict[str, Any]) -> tuple[list[str], bo
                 continue
             document_id, previous = await asyncio.to_thread(flow_store.upsert_document, conn, {**base, "status": "received"})
             if previous in ("extracted", "reconciled"):
-                lines.append(f"↺ {attachment.name}: ya estaba procesado")
+                stored = await asyncio.to_thread(flow_store.extraction_fields, conn, document_id)
+                known = flow_line(attachment.name, stored["doc_kind"], stored).split(": ", 1)[1] if stored else ""
+                lines.append(f"↺ {attachment.name}: ya estaba procesado" + (f" ({known})" if known else ""))
                 continue
             try:
                 kind, fields = await flow_extract(conn, attachment.path, document_id, ledger)
@@ -766,9 +822,34 @@ async def intake_email(conn: Any, ledger: dict[str, Any]) -> tuple[list[str], bo
                 lines.append(flow_line(attachment.name, kind, fields))
             else:
                 lines.append(f"✖ {attachment.name}: {REJECT_LABELS['not_payment']} ({kind})")
-    save_ledger(ledger)
-    await asyncio.to_thread(flow_store.close_batch, conn, batch_id, "processed")
-    return lines, payment_docs, batch_id
+    return lines, payment_docs
+
+
+async def retry_stalled(conn: Any, ledger: dict[str, Any]) -> tuple[list[str], bool]:
+    """Extract again the email attachments an interrupted pass left 'received'. Returns (lines, new payment docs)."""
+    rows = await asyncio.to_thread(flow_store.stalled_documents, conn, FLOW_RETRY_AFTER_MINUTES, FLOW_RETRY_BATCH)
+    lines, payment_docs = [], False
+    for row in rows:
+        document_id, path = str(row["id"]), Path(row["local_path"])
+        if not path.is_file():
+            await asyncio.to_thread(flow_store.set_document_status, conn, document_id, "failed")
+            lines.append(f"✖ {row['file_name']}: la copia local ya no existe, no se pudo reintentar")
+            continue
+        try:
+            kind, fields = await flow_extract(conn, path, document_id, ledger)
+        except ToolError as exc:
+            logger.warning("Retry of %s failed: %s", row["file_name"], exc)
+            await asyncio.to_thread(flow_store.set_document_status, conn, document_id, "failed")
+            lines.append(f"✖ {row['file_name']}: Ignite API no pudo extraerlo en el reintento ({exc})")
+            continue
+        if kind in flow_store.PAYMENT_KINDS:
+            payment_docs = True
+            lines.append(flow_line(row["file_name"], kind, fields) + " (reintento de una pasada interrumpida)")
+        else:
+            lines.append(f"✖ {row['file_name']}: {REJECT_LABELS['not_payment']} ({kind})")
+    if rows:
+        save_ledger(ledger)
+    return lines, payment_docs
 
 
 async def adopt_external(conn: Any) -> tuple[list[str], bool]:
@@ -967,21 +1048,39 @@ async def process_payment_inbox() -> str:
     extraction with Ignite API, documents processed elsewhere (Ignite Chat) adopted from Ignite API's RAG, and reconciliation.
 
     Everything lands in the shared Neon schema ignite_flow. Returns what was done ('' when nothing new); the engine runs it as a watcher.
+    Passes never overlap: a call that arrives while another pass runs waits for it and also returns that pass's output.
     """
+    waited = _flow_lock.locked()
+    async with _flow_lock:
+        previous = _last_flow["text"] if waited else ""
+        text = await payment_flow_pass()
+        _last_flow["text"] = text
+    if previous:
+        return "\n\n".join(part for part in (f"Pasada del flujo que terminó mientras esperaba:\n{previous}", text) if part)
+    return text
+
+
+async def payment_flow_pass() -> str:
+    """One pass of the payment flow (see process_payment_inbox)."""
     conn = await asyncio.to_thread(open_flow)
     try:
         ledger = load_ledger()
         lines: list[str] = []
+        closed = await asyncio.to_thread(flow_store.close_stale_batches, conn, FLOW_STALE_BATCH_MINUTES)
+        if closed:
+            logger.info("Closed %d batch(es) left open by an interrupted pass", closed)
         try:
             email_lines, email_payments, batch_id = await intake_email(conn, ledger)
         except (RuntimeError, OSError, imaplib.IMAP4.error) as exc:
             logger.warning("Payment inbox not read: %s", exc)
             email_lines, email_payments, batch_id = [f"Correo no leído: {exc}"], False, None
         lines += email_lines
+        retry_lines, retry_payments = await retry_stalled(conn, ledger)
+        lines += retry_lines
         linked = await asyncio.to_thread(flow_store.link_pending_extractions, conn)
         adopted_lines, adopted_payments = await adopt_external(conn)
         lines += adopted_lines
-        if email_payments or adopted_payments:
+        if email_payments or retry_payments or adopted_payments:
             lines.append("\n" + await reconcile_in_flow(conn, batch_id, ledger))
         if linked:
             logger.info("Linked %d flow extraction(s) to Ignite API's RAG", linked)
@@ -993,11 +1092,12 @@ async def process_payment_inbox() -> str:
 @server.tool(annotations=REVERSIBLE_WRITE)
 async def reconcile_flow(batch_id: str = "") -> str:
     """Reconcile every extracted payment document in the shared flow (and the registered sources) now; stores the run in Neon."""
-    conn = await asyncio.to_thread(open_flow)
-    try:
-        return await reconcile_in_flow(conn, batch_id or None, load_ledger())
-    finally:
-        conn.close()
+    async with _flow_lock:
+        conn = await asyncio.to_thread(open_flow)
+        try:
+            return await reconcile_in_flow(conn, batch_id or None, load_ledger())
+        finally:
+            conn.close()
 
 
 @server.tool(annotations=READ)
