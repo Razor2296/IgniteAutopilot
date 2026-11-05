@@ -11,6 +11,7 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 logger = logging.getLogger("autopilot.mcp.documents.reconciliation")
@@ -39,6 +40,9 @@ REVIEW_THRESHOLD = 35
 HIGH_CONFIDENCE = 85
 """Score from which a match is reported as high confidence."""
 
+NO_CHARGE_TOTAL = 0.005
+"""Invoices with a stated total below this have nothing to pay (usage invoices that round to 0.00)."""
+
 DATE_FORMATS = ("%d/%m/%Y", "%Y-%m-%d", "%d-%m-%Y", "%d/%m/%y", "%d.%m.%Y", "%Y/%m/%d", "%m/%d/%Y")
 """Accepted date formats, tried in order (day-first, as in Ignite API templates)."""
 
@@ -52,6 +56,16 @@ SPREADSHEET_COLUMNS = {
     "reference": ("referencia", "ref", "operacion", "operación", "numero", "número", "nro", "documento", "folio"),
 }
 """Header keywords used to find each column in a payments spreadsheet."""
+
+INVOICE_COLUMNS = {
+    "number": ("numero_factura", "numero factura", "n factura", "nro factura", "factura", "comprobante", "numero", "serie"),
+    "tax_id": ("ruc", "rfc", "nit", "tax id", "tax_id"),
+    "issuer": ("proveedor", "razon_social", "razon social", "emisor", "supplier", "vendor"),
+    "date": ("fecha_emision", "fecha emision", "fecha", "date", "issued"),
+    "total": ("total", "importe_total", "importe total", "monto", "amount"),
+    "currency": ("moneda", "currency"),
+}
+"""Header keywords used to find each column in an invoices table (an ERP view or spreadsheet)."""
 
 
 def clean(value: Any) -> str:
@@ -73,7 +87,7 @@ def compact(text: str) -> str:
 
 def parse_amount(value: Any) -> float | None:
     """Parse '1.234,56', '1,234.56', 'S/ 2,500.00', '(150.00)' or numbers; None when not a number."""
-    if isinstance(value, (int, float)):
+    if isinstance(value, (int, float, Decimal)):
         return float(value)
     text = clean(value)
     if not text or "%" in text:
@@ -138,6 +152,11 @@ class Invoice:
         """The largest candidate total (with tax when the invoice states it)."""
         return max(self.amounts) if self.amounts else 0.0
 
+    @property
+    def no_charge(self) -> bool:
+        """True when the invoice states a total and it is zero (nothing to collect)."""
+        return bool(self.amounts) and self.total < NO_CHARGE_TOTAL
+
 
 @dataclass
 class Payment:
@@ -161,13 +180,17 @@ def invoice_from_rows(rows: list[dict[str, Any]], source: str) -> Invoice | None
         """First non-empty value of a field across rows."""
         return next((clean(row.get(name)) for row in rows if clean(row.get(name))), "")
 
-    line_total = sum(a for a in (parse_amount(row.get("Importe_Total")) for row in rows) if a is not None)
+    line_amounts = [a for a in (parse_amount(row.get("Importe_Total")) for row in rows) if a is not None]
+    line_total = sum(line_amounts)
     subtotal = parse_amount(first("Subtotal"))
     tax = parse_amount(first("IVA"))
     candidates = {round(value, 2) for value in (line_total, subtotal) if value}
+    total_includes_tax = bool(line_total and subtotal and tax and abs(line_total - (subtotal + tax)) <= 0.01)
     for base in list(candidates):
-        if tax and tax < base:
+        if tax and tax < base and not (total_includes_tax and base == round(line_total, 2)):
             candidates.add(round(base + tax, 2))
+    if not candidates and (line_amounts or subtotal is not None):
+        candidates = {0.0}
     return Invoice(
         number=first("Numero_Factura"), issued=parse_date(first("Fecha_Factura")), issuer=first("Emisor"),
         receiver=first("Receptor"), tax_id=first("RFC_Emisor"), currency=first("Moneda"),
@@ -207,11 +230,11 @@ def payments_from_receipt(rows: list[dict[str, Any]], source: str) -> list[Payme
     return payments
 
 
-def find_columns(header: list[Any]) -> dict[str, int]:
-    """Map date/amount/description/reference to column indexes from a spreadsheet header."""
+def find_columns(header: list[Any], spec: dict[str, tuple[str, ...]] | None = None) -> dict[str, int]:
+    """Map roles (date/amount/description/reference by default) to column indexes from a table header."""
     folded = [fold(str(cell or "")).strip() for cell in header]
     columns: dict[str, int] = {}
-    for role, keywords in SPREADSHEET_COLUMNS.items():
+    for role, keywords in (spec or SPREADSHEET_COLUMNS).items():
         for index, name in enumerate(folded):
             if index in columns.values():
                 continue
@@ -243,6 +266,81 @@ def payments_from_table(rows: list[list[Any]], source: str) -> list[Payment]:
     return payments
 
 
+def invoices_from_table(rows: list[list[Any]], source: str) -> list[Invoice]:
+    """Turn an invoices table (first row with a number and a total column = header) into invoices, one per row.
+
+    Raises:
+        ValueError: no header with an invoice number and a total was found.
+    """
+    start = next((index for index, row in enumerate(rows[:15]) if {"number", "total"} <= set(find_columns(list(row), INVOICE_COLUMNS))), None)
+    if start is None:
+        raise ValueError(f"No encontré columnas de número de factura y total en {source}.")
+    header = list(rows[start])
+    columns = find_columns(header, INVOICE_COLUMNS)
+
+    def cell(row: list[Any], role: str) -> str:
+        """Cleaned value of a role's column ('' when the table has no such column)."""
+        return clean(row[columns[role]]) if role in columns else ""
+
+    invoices = []
+    for row in rows[start + 1:]:
+        row = list(row) + [None] * (len(header) - len(row))
+        total = parse_amount(row[columns["total"]])
+        number = cell(row, "number")
+        if not (number and total):
+            continue
+        invoices.append(Invoice(
+            number=number, issued=parse_date(row[columns["date"]]) if "date" in columns else None, issuer=cell(row, "issuer"),
+            receiver="", tax_id=cell(row, "tax_id"), currency=cell(row, "currency"), amounts=[round(abs(total), 2)],
+            source=f"{source} · {number}", lines=1,
+        ))
+    return invoices
+
+
+def validate_invoices(extracted: list[Invoice], registered: list[Invoice], tolerance: float = 0.01) -> tuple[list[dict[str, Any]], list[Invoice]]:
+    """Cross extracted invoices with the ones registered in the user's system.
+
+    Same number plus same total or same tax id = validated; same tax id and total with a misread number also
+    validates. Returns (validated pairs with reasons, extracted invoices not found in the registry).
+    """
+    validated, missing, used = [], [], set()
+    for invoice in extracted:
+        best: tuple[int, int, list[str]] | None = None
+        for index, known in enumerate(registered):
+            if index in used:
+                continue
+            reasons = []
+            if len(compact(invoice.number)) >= 3 and compact(invoice.number) == compact(known.number):
+                reasons.append("n° de factura")
+            if any(abs(a - b) <= tolerance for a in invoice.amounts for b in known.amounts):
+                reasons.append("monto")
+            if invoice.tax_id and compact(invoice.tax_id) == compact(known.tax_id):
+                reasons.append("RUC")
+            strong = "n° de factura" in reasons and len(reasons) >= 2 or {"monto", "RUC"} <= set(reasons)
+            if strong and (best is None or len(reasons) > len(best[2])):
+                best = (len(reasons), index, reasons)
+        if best is None:
+            missing.append(invoice)
+            continue
+        used.add(best[1])
+        validated.append({"extracted": invoice, "registered": registered[best[1]], "reasons": best[2]})
+    return validated, missing
+
+
+def dedupe_payments(payments: list[Payment]) -> list[Payment]:
+    """Drop repeated evidence of one payment (a voucher and the bank movement with the same reference and amount); first wins."""
+    seen: set[tuple[str, float]] = set()
+    unique = []
+    for payment in payments:
+        reference = compact(payment.reference)
+        key = (reference, round(payment.amount, 2))
+        if len(reference) >= 3 and key in seen:
+            continue
+        seen.add(key)
+        unique.append(payment)
+    return unique
+
+
 def score(invoice: Invoice, payment: Payment, tolerance: float, days_window: int) -> tuple[int, list[str]]:
     """Score how likely `payment` pays `invoice`; returns (score, reasons)."""
     points, reasons = 0, []
@@ -269,7 +367,10 @@ def score(invoice: Invoice, payment: Payment, tolerance: float, days_window: int
 
 
 def reconcile(invoices: list[Invoice], payments: list[Payment], tolerance: float = 0.01, days_window: int = 60) -> dict[str, list[dict[str, Any]]]:
-    """Match invoices and payments one-to-one; return matched, review, pending invoices and unidentified payments."""
+    """Match invoices and payments one-to-one; return matched, review, pending invoices, unidentified payments and
+    no_charge invoices (total 0.00: listed, never pending nor matched)."""
+    no_charge = [invoice for invoice in invoices if invoice.no_charge]
+    invoices = [invoice for invoice in invoices if not invoice.no_charge]
     pairs = []
     for i, invoice in enumerate(invoices):
         for p, payment in enumerate(payments):
@@ -292,5 +393,6 @@ def reconcile(invoices: list[Invoice], payments: list[Payment], tolerance: float
             review.append(entry)
     pending = [inv for i, inv in enumerate(invoices) if i not in used_invoices]
     unidentified = [pay for p, pay in enumerate(payments) if p not in used_payments]
-    logger.info("Reconciliation: %d matched, %d review, %d pending, %d unidentified", len(matched), len(review), len(pending), len(unidentified))
-    return {"matched": matched, "review": review, "pending": pending, "unidentified": unidentified}
+    logger.info("Reconciliation: %d matched, %d review, %d pending, %d unidentified, %d no charge",
+                len(matched), len(review), len(pending), len(unidentified), len(no_charge))
+    return {"matched": matched, "review": review, "pending": pending, "unidentified": unidentified, "no_charge": no_charge}

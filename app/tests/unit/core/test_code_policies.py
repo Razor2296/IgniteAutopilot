@@ -11,13 +11,13 @@ logger = logging.getLogger(__name__)
 APP_DIR = Path(__file__).resolve().parents[3]
 """The `app/` folder under test."""
 
-LAYERS = ("backend", "server", "mcp_servers", "tests")
-"""Python packages covered by the policies (plus launcher.py and the packaged entry autopilot.py)."""
+LAYERS = ("backend", "server", "mcp_servers", "desktop", "tests")
+"""Python packages covered by the policies (desktop = the window and the packaged exe's entry point)."""
 
 
 def python_files() -> list[Path]:
     """Return every Python module of the covered layers."""
-    files = [APP_DIR / "launcher.py", APP_DIR / "autopilot.py"]
+    files: list[Path] = []
     for layer in LAYERS:
         files.extend(path for path in (APP_DIR / layer).rglob("*.py") if "results" not in path.parts)
     return sorted(files)
@@ -87,8 +87,8 @@ def test_module_constants_are_documented(path):
     assert not missing, f"{path.name} undocumented constants: {missing}"
 
 
-PRODUCTION_LAYERS = ("backend", "server", "mcp_servers")
-"""Layers whose I/O must be guarded (tests and launcher.py are checked by the other policies)."""
+PRODUCTION_LAYERS = ("backend", "server", "mcp_servers", "desktop")
+"""Layers whose I/O must be guarded (tests are checked by the other policies)."""
 
 IO_QUALIFIED_CALLS = {
     "open", "os.replace", "os.remove", "os.unlink", "os.rename", "os.makedirs", "os.mkdir", "os.rmdir", "os.listdir",
@@ -161,8 +161,8 @@ def handler_logs_or_raises(handler: ast.ExceptHandler) -> bool:
 
 
 def production_files() -> list[Path]:
-    """Python modules of the production layers plus launcher.py."""
-    return [path for path in python_files() if path.relative_to(APP_DIR).parts[0] in (*PRODUCTION_LAYERS, "launcher.py", "autopilot.py")]
+    """Python modules of the production layers."""
+    return [path for path in python_files() if path.relative_to(APP_DIR).parts[0] in PRODUCTION_LAYERS]
 
 
 @pytest.mark.parametrize("path", python_files(), ids=lambda p: str(p.relative_to(APP_DIR)))

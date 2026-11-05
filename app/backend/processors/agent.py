@@ -8,6 +8,7 @@ from typing import Any, Callable
 
 from backend.core.activity import ActivityLog
 from backend.core.attachments import attachment_note
+from backend.core.i18n import tr
 from backend.core.logging_setup import get_logger
 from backend.core.policy import needs_approval
 from backend.core.runs import Run, ThreadStore
@@ -28,8 +29,11 @@ RECALL_LIMIT = 4
 PREVIEW_CHARS = 600
 """Tool input/output preview length shown in the UI and the activity email."""
 
-ACTION_STATUS_LABELS = {"ok": "hecho", "error": "falló", "denied": "denegado"}
-"""Spanish label of each action outcome (activity titles and emails)."""
+ACTION_STATUS_KEYS = {"ok": "status_ok", "error": "status_error", "denied": "status_denied"}
+"""Message id of each action outcome (activity titles and emails), translated with `tr`."""
+
+RUN_OUTCOME_KEYS = {"done": "run_done", "failed": "run_failed", "cancelled": "run_cancelled"}
+"""Message id of each run outcome (activity title)."""
 
 APPROVAL_VALUE_CHARS = 2000
 """Longest string argument shown on an approval card."""
@@ -71,6 +75,11 @@ How you work:
   reconcile_payments matches invoices with bank statements / receipts / payment spreadsheets and writes an Excel
   report (no arguments = everything already processed); register_contract + contracts_list for contracts;
   analyze_image for photos. Files dropped in Documents\\Autopilot\\Entrada are processed automatically.
+- Payment flow (shared with Ignite API and Ignite Chat in Neon schema ignite_flow): process_payment_inbox runs on its own
+  (Gmail attachments filtered for spam, no attachment, corrupt, viruses and non-payment documents → Ignite API → reconciliation,
+  plus documents Ignite Chat processed through Ignite API). Use flow_status to say what was processed or rejected and why,
+  search_ignite_rag to find any document Ignite API has seen, register_reconciliation_source when the user names the Excel,
+  folder or database table to reconcile against, and reconcile_flow to reconcile on demand.
 - Office: read/create Excel, Word and PowerPoint with the office tools (backups are kept); offer open_in_office.
 - Databases: list_connections first; query is read-only; execute changes data and needs approval. If SQL Server
   is stopped, start_sql_server asks Windows for permission.
@@ -101,6 +110,18 @@ def trim_history(messages: list[dict[str, Any]], limit: int = HISTORY_MAX_MESSAG
     return tail[-1:]
 
 
+def fallback_for(provider: str, model: str, spec: str) -> tuple[str, str] | None:
+    """(provider, model) to switch to after the current model failed, or None (no fallback set, invalid, or already on it)."""
+    if not spec:
+        return None
+    try:
+        fallback = parse_model(spec)
+    except BrainError as exc:
+        logger.warning("Ignoring fallback model %r: %s", spec, exc)
+        return None
+    return None if fallback == (provider, model) else fallback
+
+
 def preview(value: Any, limit: int = PREVIEW_CHARS) -> str:
     """Return a short single-string preview of a tool input or output."""
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
@@ -113,7 +134,7 @@ def display_arguments(arguments: Any, limit: int = APPROVAL_VALUE_CHARS) -> Any:
         return {str(key): display_arguments(value, limit) for key, value in arguments.items()}
     if isinstance(arguments, list):
         items = [display_arguments(value, limit) for value in arguments[:APPROVAL_LIST_ITEMS]]
-        return items + ([f"… y {len(arguments) - APPROVAL_LIST_ITEMS} más"] if len(arguments) > APPROVAL_LIST_ITEMS else [])
+        return items + ([tr("more_items", count=len(arguments) - APPROVAL_LIST_ITEMS)] if len(arguments) > APPROVAL_LIST_ITEMS else [])
     if isinstance(arguments, str) and len(arguments) > limit:
         return arguments[:limit] + "…"
     return arguments
@@ -122,12 +143,17 @@ def display_arguments(arguments: Any, limit: int = APPROVAL_VALUE_CHARS) -> Any:
 def approval_label(gated: bool, approve_for_me: bool, risk: Risk, status: str) -> str:
     """Describe how an action was authorized: automatic, by the user, by 'Aprobar por mí', or denied."""
     if status == "denied":
-        return "denegada por ti"
+        return tr("approval_denied")
     if gated:
-        return "aprobada por ti"
+        return tr("approval_user")
     if approve_for_me and risk in (Risk.DESTRUCTIVE, Risk.EXTERNAL):
-        return "aprobada por 'Aprobar por mí'"
-    return "automática"
+        return tr("approval_for_me")
+    return tr("approval_auto")
+
+
+def status_label(status: str) -> str:
+    """Translated label of an action outcome ('ok' → 'done' / 'hecho')."""
+    return tr(ACTION_STATUS_KEYS[status]) if status in ACTION_STATUS_KEYS else status
 
 
 def should_email_action(mode: str, risk: Risk, status: str) -> bool:
@@ -143,7 +169,7 @@ def action_line(index: int, action: dict[str, Any]) -> str:
     """One line of the run summary: '3. [write] steam · wishlist_add — hecho (automática, 1.2 s)'."""
     return (
         f"{index}. [{action['risk']}] {action['server']} · {action['tool']} — "
-        f"{ACTION_STATUS_LABELS.get(action['status'], action['status'])} ({action['approval']}, {action['duration_ms'] / 1000:.1f} s)"
+        f"{status_label(action['status'])} ({action['approval']}, {action['duration_ms'] / 1000:.1f} s)"
     )
 
 
@@ -218,7 +244,19 @@ class AgentRunner:
                 if run.cancelled:
                     run.state = RunState.CANCELLED
                     break
-                response = await brain.step(model, system, tools, trim_history(thread["messages"]), settings.max_tokens)
+                history = trim_history(thread["messages"])
+                try:
+                    response = await brain.step(model, system, tools, history, settings.max_tokens)
+                except BrainError as exc:
+                    fallback = fallback_for(provider, model, settings.fallback_model)
+                    if fallback is None:
+                        raise
+                    logger.warning("Run %s: %s:%s failed (%s); switching to %s", run.run_id, provider, model, exc, settings.fallback_model)
+                    provider, model = fallback
+                    brain = self.brain_factory(provider)
+                    thread["model"] = f"{provider}:{model}"
+                    run.emit(EventType.STATUS, text="thinking", model=f"{provider}:{model}", fallback=True)
+                    response = await brain.step(model, system, tools, history, settings.max_tokens)
                 content = response.content
                 thread["messages"].append({"role": "assistant", "content": content})
                 for block in content:
@@ -233,7 +271,7 @@ class AgentRunner:
                 thread["messages"].append({"role": "user", "content": results})
                 logger.info("Run %s step %d: %d tool call(s)", run.run_id, step + 1, len(tool_uses))
             else:
-                run.emit(EventType.ASSISTANT_TEXT, text=f"Me detuve tras {settings.max_steps} pasos. Dime si continúo.")
+                run.emit(EventType.ASSISTANT_TEXT, text=tr("max_steps", steps=settings.max_steps))
             if run.state != RunState.CANCELLED:
                 run.state = RunState.DONE
         except BrainError as exc:
@@ -243,7 +281,7 @@ class AgentRunner:
         except Exception as exc:  # the run must always end with an event, whatever broke
             logger.exception("Run %s crashed", run.run_id)
             run.state = RunState.FAILED
-            run.emit(EventType.ERROR, text=f"Error interno: {type(exc).__name__}")
+            run.emit(EventType.ERROR, text=tr("internal_error", name=type(exc).__name__))
         finally:
             await self._finish(run, request, thread, actions, final_text)
 
@@ -298,18 +336,16 @@ class AgentRunner:
         """Record one action in the activity log and email it per `notify_actions` (never raises)."""
         if self.activity is None:
             return
-        detail = (
-            f"Tarea: {request.text[:300]}\n"
-            f"Conector: {action['server']} · Herramienta: {action['tool']}\n"
-            f"Riesgo: {action['risk']} · Aprobación: {action['approval']}\n"
-            f"Resultado: {ACTION_STATUS_LABELS.get(action['status'], action['status'])} · Duración: {action['duration_ms'] / 1000:.1f} s\n\n"
-            f"Entrada:\n{action['input']}\n\nSalida:\n{action['output']}"
+        detail = tr(
+            "action_detail", task=request.text[:300], server=action["server"], tool=action["tool"], risk=action["risk"],
+            approval=action["approval"], status=status_label(action["status"]), seconds=action["duration_ms"] / 1000,
+            input=action["input"], output=action["output"],
         )
         try:
             await self.activity.record(
                 ActivityRecord(
                     kind="action",
-                    title=f"{action['server']} · {action['tool']} — {ACTION_STATUS_LABELS.get(action['status'], action['status'])}",
+                    title=f"{action['server']} · {action['tool']} — {status_label(action['status'])}",
                     detail=detail,
                     meta={"run_id": run.run_id, "thread_id": run.thread_id, **action},
                 ),
@@ -328,17 +364,16 @@ class AgentRunner:
         run.emit(EventType.DONE, state=run.state.value)
         if self.activity is None:
             return
-        outcome = {"done": "Completada", "failed": "Falló", "cancelled": "Cancelada"}.get(run.state.value, run.state.value)
+        key = RUN_OUTCOME_KEYS.get(run.state.value)
+        outcome = tr(key) if key else run.state.value
         changed = sum(1 for action in actions if action["risk"] != Risk.READ.value and action["status"] == "ok")
-        lines = "\n".join(action_line(index, action) for index, action in enumerate(actions, 1)) or "ninguna"
+        lines = "\n".join(action_line(index, action) for index, action in enumerate(actions, 1)) or tr("run_none")
         attached = ", ".join(item.name or item.path for item in request.attachments)
-        detail = (
-            f"Instrucción: {request.text}\n"
-            + (f"Adjuntos: {attached}\n" if attached else "")
-            + f"Modelo: {thread.get('model', '')} · Proyecto: {request.project or 'todo el equipo'}"
-            f"{' · voz' if request.voice else ''}{' · Aprobar por mí' if request.approve_for_me else ''}\n\n"
-            f"Acciones ({len(actions)}, {changed} con cambios):\n{lines}\n\n"
-            f"Respuesta: {final_text[:1500] or '(sin respuesta)'}"
+        detail = tr(
+            "run_detail", text=request.text, attached=tr("run_attached", names=attached) if attached else "",
+            model=thread.get("model", ""), project=request.project or tr("run_whole_pc"),
+            voice=tr("run_voice") if request.voice else "", for_me=tr("run_for_me") if request.approve_for_me else "",
+            count=len(actions), changed=changed, lines=lines, answer=final_text[:1500] or tr("run_no_answer"),
         )
         try:
             await self.activity.record(ActivityRecord(

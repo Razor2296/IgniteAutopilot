@@ -3,7 +3,7 @@
 import logging
 from types import SimpleNamespace
 
-from backend.tools.mcp_host import build_child_env, qualify, result_to_text
+from backend.tools.mcp_host import MAX_TOOL_CALL_TIMEOUT_SECONDS, TOOL_CALL_TIMEOUT_SECONDS, build_child_env, qualify, result_to_text, tool_timeout
 
 logger = logging.getLogger(__name__)
 
@@ -32,3 +32,11 @@ def test_child_env_carries_no_parent_secrets(monkeypatch):
     assert "ANTHROPIC_API_KEY" not in env
     assert env["PATH"] == "C:/bin" and env["EXTRA"] == "1"
     assert "AUTOPILOT_WORKSPACE_ROOTS" in env
+
+
+def test_tool_timeout_per_server_is_capped():
+    """A server may raise its tool timeout (documents: several PDFs through Ignite API) within a ceiling; junk falls back."""
+    assert tool_timeout({}) == TOOL_CALL_TIMEOUT_SECONDS
+    assert tool_timeout({"tool_timeout_seconds": 900}) == 900
+    assert tool_timeout({"tool_timeout_seconds": 99999}) == MAX_TOOL_CALL_TIMEOUT_SECONDS
+    assert tool_timeout({"tool_timeout_seconds": "lots"}) == TOOL_CALL_TIMEOUT_SECONDS

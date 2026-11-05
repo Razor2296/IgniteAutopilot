@@ -103,13 +103,21 @@
       "command": "{python}",
       "args": ["-m", "mcp_servers.business.documents_server"],
       "cwd": "{app}",
+      "tool_timeout_seconds": 900,
       "env": {
         "IGNITE_API_URL": "https://ignite-api.orangefield-53e31d49.eastus2.azurecontainerapps.io",
         "IGNITE_API_KEY": "{secret:IGNITE_API_KEY}",
         "GEMINI_API_KEY": "{secret:GEMINI_API_KEY}",
+        "AUTOPILOT_DATABASE_URL": "{secret:AUTOPILOT_DATABASE_URL}",
         "AUTOPILOT_VISION_MODEL": "gemini-3.8-flash"
       },
       "watch": [
+        {
+          "tool": "process_payment_inbox",
+          "interval_seconds": 300,
+          "title": "Flujo de pagos (Gmail → Ignite API → conciliación)",
+          "description": "Lee los correos nuevos con adjuntos, descarta spam, archivos sin adjunto, dañados, con virus o que no son de pago, los extrae con Ignite API, toma lo que Ignite Chat procesó y concilia."
+        },
         {
           "tool": "process_inbox",
           "interval_seconds": 900,

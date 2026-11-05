@@ -10,6 +10,10 @@ Attach **files or folders** with the composer's "+" (Archivos / Carpeta), by **d
 
 Download `IgniteAutopilot_Setup.exe` from the **installer-latest** pre-release of this repository (rebuilt on every PR) and run it: per-user install (no admin) in `%LOCALAPPDATA%\Programs\Ignite Autopilot`, optional desktop icon and **engine autostart with Windows** (watchers and notifications run in the background, no window). Your data in `%LOCALAPPDATA%\IgniteAutopilot` survives reinstalls. Build it locally with `.\packaging\build_installer.ps1` (needs Inno Setup 6).
 
+**Language:** the installer asks for **English** or **Spanish** and the app uses that language everywhere (window, messages, emails, the agent's replies and the read-aloud voice). Switch it any time in **Customize → Language**.
+
+**On a new PC** the model keys are not there yet: they stay in Key Vault `kvigniteautopilot` and are read through the Azure CLI with your session. The window detects it and shows a setup card: **Instalar** Azure CLI (winget; Windows asks for permission), **Iniciar sesión** (browser sign-in to the Key Vault's tenant) and, once the keys resolve, it restarts the engine by itself.
+
 ## Run it from source
 
 ```powershell
@@ -24,7 +28,8 @@ Requirements: Windows, Python 3.11 x64, Microsoft 365 desktop (for `export_pdf`)
 
 ```
 app/
-  launcher.py                 pywebview window + bridge (the engine token never reaches the page)
+  desktop/                    launcher.py (pywebview window + bridge; the engine token never reaches the page),
+                              autopilot.py (entry of the installed exe), icon.ico
   config/                     autopilot.env (non-secret settings), mcp_servers.json (connectors + watches)
   frontend/                   Codex layout, WhatsApp UX (index.html, css/, js/, assets/, vendor/)
   server/main.py              FastAPI engine (python -m server.main)
@@ -40,7 +45,8 @@ app/
     media/                    spotify, apple_music
     apps/                     steam (+ QR sign-in), whatsapp, zoom
     business/                 office, databases, documents (Ignite API, reconciliation, vision)
-  tests/unit/                 core, processors, server, tools, integrations, voice, mcp_servers, frontend
+  dbt_objects/                reconciliation as code (ERP base, dbt models for SQL Server and Neon, procedures)
+  tests/unit/                 core, processors, server, tools, integrations, voice, mcp_servers, frontend, dbt_objects
 scripts/Set-AutopilotSecret.ps1   store a secret in Key Vault without exposing it
 ```
 
@@ -77,6 +83,7 @@ Approval policy: reads and reversible writes run on their own; destructive and e
 
 | Watcher | Every | What happens |
 |---|---|---|
+| Payment flow | 5 min | new Gmail messages with attachments: spam, no attachment, non-payment, corrupt and infected files (Microsoft Defender) are rejected; the rest is extracted with Ignite API, documents Ignite Chat processed through Ignite API are picked up from its RAG, and everything is reconciled against your registered sources (Excel, folder, or a SQL Server / Neon / SQLite table or view): extracted invoices are confirmed against the invoices in your system and every invoice is matched with the bank movement that paid it. All of it lands in the shared Neon schema `ignite_flow`. The sample accounts-payable ERP, its report objects, tests and stored procedures are a dbt project in `app/dbt_objects/` (SQL Server + Neon) |
 | Documents inbox | 15 min | files dropped in `~/Documents/Autopilot/Entrada` are classified, extracted with Ignite API (invoices, receipts, bank statements, contracts, IDs, bills of lading, images), contracts registered, and invoices reconciled against payments into `~/Documents/Autopilot/Reportes/Conciliacion_*.xlsx` |
 | Contract expiries | 12 h | alerts 30, 7 and 1 day before a contract ends or its notice deadline |
 | Steam deals | 6 h | games on your wishlist that drop in price or reach your target |
@@ -123,6 +130,19 @@ Merging to `main` builds the Linux image (`Dockerfile`) and deploys the **headle
 
 `%LOCALAPPDATA%\IgniteAutopilot`: `activity.db`, threads, logs, `backups/` (every file Autopilot overwrites), voice notes, `uploads/` (pasted or dropped bytes) and `attachment_grants.json` (paths you attached), `documents/` (extraction ledger, contracts registry), Steam wishlist tracking, encrypted tokens, engine token, venv.
 
+## Repository layout
+
+| Folder | What it holds |
+| --- | --- |
+| `app/` | the product, folders only: `backend/`, `server/` (engine), `mcp_servers/`, `desktop/` (window + exe entry), `frontend/`, `config/`, `dbt_objects/`, `tests/unit/<layer>/` |
+| `app/dbt_objects/` | reconciliation as code: ERP base SQL, dbt models for SQL Server (`models/erp`) and Neon (`models/neon`), stored procedures |
+| `packaging/` | Windows installer (PyInstaller + Inno Setup) |
+| `scripts/` | Key Vault secrets, cloud setup, CI helpers |
+| `.github/` | CI, installer and deploy workflows |
+| `.agents/skills/` | project skills |
+
+Virtual environments, installer builds, caches and test logs never live in this folder (OneDrive syncs it); they go to `%LOCALAPPDATA%\IgniteAutopilot` or are ignored by git.
+
 ## Tests
 
 ```powershell
@@ -131,6 +151,6 @@ $py = "$env:LOCALAPPDATA\IgniteAutopilot\venv\Scripts\python.exe"
 & $py -m ruff check app
 ```
 
-The suite enforces the project rules (logger and docstrings everywhere, no `print`, documented constants, no console windows from subprocesses) and covers the policy, the agent loop, every brain and every MCP server without network.
+The suite enforces the project rules (logger and docstrings everywhere, no `print`, documented constants, no console windows from subprocesses) and covers the policy, the agent loop, every brain, every MCP server, the repository layout and the dbt project without network.
 
 Project skills: `.agents/skills/autopilot-core` (architecture and product decisions) and `.agents/skills/autopilot-coding` (coding rules). All work goes on the `Develop` branch.

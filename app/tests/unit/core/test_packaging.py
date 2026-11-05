@@ -26,7 +26,8 @@ def test_build_bundles_every_registry_module():
     """Every module the MCP registry starts lives in a package the build collects, plus config and frontend data."""
     for package in ("backend", "server", "mcp_servers"):
         assert f"'--collect-submodules', '{package}'" in BUILD_SCRIPT
-    assert "'--hidden-import', 'launcher'" in BUILD_SCRIPT and "config');config" in BUILD_SCRIPT and "frontend');frontend" in BUILD_SCRIPT
+    assert "'--hidden-import', 'desktop.launcher'" in BUILD_SCRIPT and "config');config" in BUILD_SCRIPT and "frontend');frontend" in BUILD_SCRIPT
+    assert (REPO_DIR / "app" / "desktop" / "icon.ico").is_file() and "desktop\\icon.ico" in BUILD_SCRIPT
     registry = json.loads((REPO_DIR / "app" / "config" / "mcp_servers.json").read_text(encoding="utf-8"))
     for spec in registry["servers"].values():
         if spec.get("command") == "{python}":
@@ -37,13 +38,13 @@ def test_build_sees_app_packages_and_verifies_them():
     """collect-submodules runs in a child process that ignores --paths: PYTHONPATH must point at app/, and the
     build fails if server.main or an MCP server is missing (regression: the first exe died with 'No module named server')."""
     assert "$env:PYTHONPATH = $app" in BUILD_SCRIPT and "PYZ-00.toc" in BUILD_SCRIPT
-    for module in ("server.main", "mcp_servers.core.workspace_server", "launcher"):
+    for module in ("server.main", "mcp_servers.core.workspace_server", "desktop.launcher"):
         assert f"'{module}'" in BUILD_SCRIPT
 
 
 def test_build_is_windowless_and_outside_onedrive():
     """One windowless exe, built in %TEMP% (OneDrive locks and pythonnet both break builds inside it)."""
-    assert "'--noconsole'" in BUILD_SCRIPT and "$env:TEMP" in BUILD_SCRIPT and "autopilot.py" in BUILD_SCRIPT
+    assert "'--noconsole'" in BUILD_SCRIPT and "$env:TEMP" in BUILD_SCRIPT and "desktop\\autopilot.py" in BUILD_SCRIPT
 
 
 def test_installer_is_per_user_with_engine_autostart():

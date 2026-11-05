@@ -1,0 +1,309 @@
+"""Payment-documents intake from Gmail: new messages with attachments, filtered before Ignite API sees them.
+
+A message is rejected when it is spam (Gmail's spam folder is never read; spam headers or a failed
+DMARC/SPF in Authentication-Results also reject), has no supported attachment, or does not refer to a
+payment document (keywords in subject, body or file names). Each accepted attachment is then rejected
+when it is corrupt (empty, unreadable PDF/image/Office file) or Microsoft Defender finds a threat
+(MpCmdRun custom scan; a file that real-time protection removes right after it is written counts as a
+virus too). What survives is saved under `<data>/payment_inbox/<date>/` for extraction.
+"""
+
+import email
+import email.policy
+import hashlib
+import imaplib
+import logging
+import os
+import re
+import subprocess
+import unicodedata
+import zipfile
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from email.message import EmailMessage
+from email.utils import parsedate_to_datetime
+from pathlib import Path
+from typing import Any
+
+from PIL import Image, UnidentifiedImageError
+from pypdf import PdfReader
+from pypdf.errors import PdfReadError
+
+from backend.core.settings import get_secret, get_settings
+from mcp_servers.shared.common import NO_WINDOW
+
+logger = logging.getLogger(__name__)
+
+MAILBOX = "INBOX"
+"""Folder read for payment documents (Gmail keeps spam in [Gmail]/Spam, which is never read)."""
+
+IMAP_TIMEOUT_SECONDS = 30
+"""Timeout of one IMAP session."""
+
+MAX_MESSAGES_PER_RUN = 25
+"""Messages handled per run (keeps one run under the tool timeout)."""
+
+MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
+"""Largest attachment taken (Ignite API's own limit is lower for some types)."""
+
+DEFENDER_TIMEOUT_SECONDS = 120
+"""Timeout of one Defender scan."""
+
+DEFENDER_THREAT_EXIT = 2
+"""MpCmdRun exit code when the scanned file contains a threat."""
+
+DEFENDER_PATHS = (
+    r"C:\ProgramData\Microsoft\Windows Defender\Platform\CurrentVersion\MpCmdRun.exe",
+    r"C:\Program Files\Windows Defender\MpCmdRun.exe",
+)
+"""Where Microsoft Defender's command-line scanner lives."""
+
+ATTACHMENT_SUFFIXES = (".pdf", ".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp", ".docx", ".xlsx", ".xlsm", ".csv", ".txt", ".xml")
+"""Attachment types that can hold a payment document."""
+
+IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp")
+"""Attachments validated as images."""
+
+OFFICE_SUFFIXES = (".docx", ".xlsx", ".xlsm")
+"""Attachments validated as Office (zip) packages."""
+
+PAYMENT_KEYWORDS = (
+    "factura", "invoice", "boleta", "recibo", "receipt", "pago", "payment", "voucher", "comprobante", "constancia",
+    "transferencia", "transfer", "deposito", "abono", "cobro", "estado de cuenta", "statement", "extracto", "yape", "plin",
+    "nota de credito", "credit note", "orden de compra", "purchase order", "liquidacion", "detraccion", "cuenta por pagar",
+    "cuenta por cobrar", "remittance", "billing", "bill", "cancelacion", "f001", "e001", "b001",
+)
+"""Words (accent-insensitive) that make a message or attachment refer to a payment document."""
+
+SPAM_HEADERS = (("x-spam-flag", "yes"), ("x-spam-status", "yes"))
+"""Headers that mark a message as spam."""
+
+AUTH_FAILURES = re.compile(r"\b(dmarc|spf)=fail\b", re.IGNORECASE)
+"""Authentication-Results verdicts that mark a message as spoofed."""
+
+
+@dataclass
+class Attachment:
+    """One attachment of an accepted message."""
+
+    name: str
+    mime_type: str
+    data: bytes
+    path: Path | None = None
+    sha256: str = ""
+    reject_reason: str | None = None
+
+
+@dataclass
+class InboundMessage:
+    """One message read from the mailbox, with its verdict."""
+
+    uid: str
+    message_id: str
+    sender: str
+    subject: str
+    received_at: datetime | None
+    body: str
+    attachments: list[Attachment] = field(default_factory=list)
+    reject_reason: str | None = None
+
+
+def fold(text: str) -> str:
+    """Lower-case text without accents (for keyword matching)."""
+    return "".join(c for c in unicodedata.normalize("NFKD", text or "") if not unicodedata.combining(c)).lower()
+
+
+def refers_to_payment(*texts: str) -> bool:
+    """True when any text mentions a payment document."""
+    folded = " ".join(fold(text).replace("_", " ").replace("-", " ") for text in texts)
+    return any(keyword in folded for keyword in PAYMENT_KEYWORDS)
+
+
+def is_spam(message: EmailMessage) -> bool:
+    """True when spam headers are set or DMARC/SPF failed."""
+    for header, flag in SPAM_HEADERS:
+        if flag in str(message.get(header, "")).lower():
+            return True
+    return any(AUTH_FAILURES.search(str(value)) for value in message.get_all("Authentication-Results", []))
+
+
+def plain_body(message: EmailMessage) -> str:
+    """Text body of a message ('' when it has none)."""
+    part = message.get_body(preferencelist=("plain", "html"))
+    if part is None:
+        return ""
+    try:
+        return str(part.get_content())[:20000]
+    except (LookupError, ValueError) as exc:
+        logger.warning("Body of %s not decoded: %s", message.get("Message-ID"), exc)
+        return ""
+
+
+def message_attachments(message: EmailMessage) -> list[Attachment]:
+    """Supported attachments of a message (other files are ignored)."""
+    found = []
+    for part in message.iter_attachments():
+        name = part.get_filename() or ""
+        if not name.lower().endswith(ATTACHMENT_SUFFIXES):
+            continue
+        data = part.get_payload(decode=True) or b""
+        found.append(Attachment(name=Path(name).name, mime_type=part.get_content_type(), data=data[: MAX_ATTACHMENT_BYTES + 1]))
+    return found
+
+
+def parse_message(uid: str, raw: bytes) -> InboundMessage:
+    """Parse an RFC 822 message and decide whether it is spam, lacks attachments or is not about payments."""
+    message = email.message_from_bytes(raw, policy=email.policy.default)
+    try:
+        received = parsedate_to_datetime(str(message.get("Date"))) if message.get("Date") else None
+    except (TypeError, ValueError) as exc:
+        logger.debug("Message %s has an unreadable Date: %s", uid, exc)
+        received = None
+    message_id = str(message.get("Message-ID") or "").strip() or f"<uid-{uid}@{MAILBOX}>"
+    inbound = InboundMessage(
+        uid=uid, message_id=message_id, sender=str(message.get("From", "")), subject=str(message.get("Subject", "")),
+        received_at=received, body=plain_body(message), attachments=message_attachments(message),
+    )
+    if is_spam(message):
+        inbound.reject_reason = "spam"
+    elif not inbound.attachments:
+        inbound.reject_reason = "no_attachment"
+    elif not refers_to_payment(inbound.subject, inbound.body[:4000], *(a.name for a in inbound.attachments)):
+        inbound.reject_reason = "not_payment"
+    return inbound
+
+
+def is_corrupt(path: Path) -> bool:
+    """True when a file is empty or cannot be opened as what its extension says."""
+    suffix = path.suffix.lower()
+    try:
+        if path.stat().st_size == 0:
+            return True
+        if suffix == ".pdf":
+            return len(PdfReader(str(path)).pages) == 0
+        if suffix in IMAGE_SUFFIXES:
+            with Image.open(path) as image:
+                image.verify()
+            return False
+        if suffix in OFFICE_SUFFIXES:
+            with zipfile.ZipFile(path) as package:
+                return package.testzip() is not None or "[Content_Types].xml" not in package.namelist()
+        path.read_bytes().decode("utf-8")
+        return False
+    except (OSError, PdfReadError, UnidentifiedImageError, zipfile.BadZipFile, UnicodeDecodeError, ValueError) as exc:
+        logger.info("Corrupt attachment %s: %s", path.name, exc)
+        return True
+
+
+def defender_path() -> str:
+    """Microsoft Defender's scanner ('' when not installed)."""
+    return next((path for path in DEFENDER_PATHS if Path(path).is_file()), "")
+
+
+def scan_for_virus(path: Path) -> bool | None:
+    """Scan a file with Defender: True = threat, False = clean, None = scanner unavailable."""
+    if not path.exists():
+        logger.warning("%s disappeared right after it was written (real-time protection)", path.name)
+        return True
+    scanner = defender_path()
+    if not scanner:
+        return None
+    try:
+        proc = subprocess.run(
+            [scanner, "-Scan", "-ScanType", "3", "-File", str(path), "-DisableRemediation"],
+            capture_output=True, text=True, timeout=DEFENDER_TIMEOUT_SECONDS, check=False, creationflags=NO_WINDOW,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        logger.warning("Defender scan of %s failed: %s", path.name, exc)
+        return None
+    if proc.returncode == DEFENDER_THREAT_EXIT or not path.exists():
+        logger.warning("Defender found a threat in %s", path.name)
+        return True
+    return False
+
+
+def store_attachment(folder: Path, inbound: InboundMessage, attachment: Attachment) -> None:
+    """Write an attachment to the intake folder and validate it (corrupt / virus); sets path, hash and reject reason."""
+    attachment.sha256 = hashlib.sha256(attachment.data).hexdigest()
+    if len(attachment.data) > MAX_ATTACHMENT_BYTES:
+        attachment.reject_reason = "unsupported"
+        return
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f"{inbound.uid}_{attachment.sha256[:8]}_{attachment.name}"
+    try:
+        target.write_bytes(attachment.data)
+    except OSError as exc:
+        logger.warning("Attachment %s not written (%s); treating it as a threat", attachment.name, exc)
+        attachment.reject_reason = "virus"
+        return
+    attachment.path = target
+    if scan_for_virus(target):
+        attachment.reject_reason = "virus"
+        _discard(target)
+    elif is_corrupt(target):
+        attachment.reject_reason = "corrupt"
+        _discard(target)
+
+
+def _discard(path: Path) -> None:
+    """Delete a rejected attachment (a missing file is fine)."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        logger.warning("Rejected attachment %s not deleted: %s", path.name, exc)
+
+
+def intake_folder() -> Path:
+    """`<data>/payment_inbox/<date>/` for today's accepted attachments."""
+    return Path(os.getenv("AUTOPILOT_DATA_DIR", ".")) / "payment_inbox" / datetime.now(timezone.utc).strftime("%Y%m%d")
+
+
+def _imap() -> imaplib.IMAP4_SSL:
+    """Open an authenticated IMAP session.
+
+    Raises:
+        RuntimeError: Gmail is not configured.
+        imaplib.IMAP4.error, OSError: the session failed.
+    """
+    settings = get_settings()
+    password = get_secret("AUTOPILOT_SMTP_PASSWORD")
+    if not (settings.smtp_user and password):
+        raise RuntimeError("Gmail is not configured (AUTOPILOT_SMTP_USER and AUTOPILOT-SMTP-PASSWORD)")
+    client = imaplib.IMAP4_SSL(settings.imap_host, timeout=IMAP_TIMEOUT_SECONDS)
+    client.login(settings.smtp_user, password)
+    return client
+
+
+def fetch_new(state: dict[str, Any]) -> list[InboundMessage]:
+    """Read messages newer than the last seen UID (the first run only records where the mailbox is).
+
+    `state` holds `uidvalidity` and `last_uid` and is updated in place.
+
+    Raises:
+        RuntimeError: Gmail is not configured.
+        imaplib.IMAP4.error, OSError: the mailbox could not be read.
+    """
+    client = _imap()
+    try:
+        client.select(MAILBOX, readonly=True)
+        validity = (client.response("UIDVALIDITY")[1] or [b""])[0]
+        validity = validity.decode() if isinstance(validity, bytes) else str(validity or "")
+        _, data = client.uid("search", None, "ALL")
+        uids = [int(uid) for uid in (data[0] or b"").split()]
+        if state.get("uidvalidity") != validity or "last_uid" not in state:
+            state.update({"uidvalidity": validity, "last_uid": max(uids, default=0)})
+            logger.info("Payment inbox baseline at UID %s", state["last_uid"])
+            return []
+        new = [uid for uid in uids if uid > int(state["last_uid"])][:MAX_MESSAGES_PER_RUN]
+        messages = []
+        for uid in new:
+            _, parts = client.uid("fetch", str(uid), "(BODY.PEEK[])")
+            raw = next((part[1] for part in parts if isinstance(part, tuple)), b"")
+            messages.append(parse_message(str(uid), raw))
+            state["last_uid"] = uid
+        return messages
+    finally:
+        try:
+            client.logout()
+        except (imaplib.IMAP4.error, OSError) as exc:
+            logger.debug("IMAP logout failed: %s", exc)

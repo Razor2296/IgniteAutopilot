@@ -9,22 +9,29 @@ go to a registry with their end and notice dates; `contracts_due` warns before t
 (the engine runs it as a watcher and emails what it did).
 """
 
+import asyncio
 import csv
 import hashlib
+import imaplib
 import json
 import os
+import re
+import sqlite3
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import openpyxl
+import psycopg
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from openpyxl.styles import Font
+from psycopg import sql
 
-from mcp_servers.business import ignite_client, reconciliation, vision
+from backend.tools import memory
+from mcp_servers.business import database_server, flow_store, ignite_client, payment_inbox, reconciliation, vision
 from mcp_servers.shared.common import confine, setup_server_logging
 
 logger = setup_server_logging("documents")
@@ -91,6 +98,43 @@ INBOX_BATCH = 5
 
 CONTRACT_MILESTONES = (30, 7, 1)
 """Days before an end or notice date at which a contract alert is sent (once each)."""
+
+TEMPLATE_KINDS = {"Invoice_Standard": "factura", "Bank_Statement": "estado_cuenta", "Payment_Receipt": "comprobante_pago"}
+"""Document kind of an Ignite API extraction made by another client (by its template)."""
+
+REJECT_LABELS = {
+    "spam": "correo no deseado", "no_attachment": "sin adjuntos", "not_payment": "no es un documento de pago",
+    "corrupt": "archivo dañado", "virus": "Defender detectó una amenaza", "unsupported": "archivo demasiado grande o no soportado",
+    "duplicate": "duplicado",
+}
+"""Readable reject reasons (tool output for the model, which answers in the user's language)."""
+
+EXTERNAL_BATCH = 20
+"""Ignite API extractions from other clients adopted per run."""
+
+SOURCE_ROW_LIMIT = 5000
+"""Rows read from a database reconciliation source."""
+
+SQL_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,62}")
+"""Plain SQL identifier (SQLite table names cannot be bound as parameters)."""
+
+FLOW_STALE_BATCH_MINUTES = 30
+"""An open batch older than this belongs to an interrupted pass and is closed."""
+
+FLOW_RETRY_AFTER_MINUTES = 10
+"""An email attachment still 'received' this long after its last update is extracted again."""
+
+FLOW_RETRY_BATCH = 5
+"""Interrupted attachments retried per pass."""
+
+_flow_schema_ready = False
+"""True once the shared schema was ensured in this server process."""
+
+_flow_lock = asyncio.Lock()
+"""One payment-flow pass at a time: the watcher and a chat request share this server process."""
+
+_last_flow = {"text": ""}
+"""Output of the latest payment-flow pass, handed to a request that waited behind it."""
 
 server = MCPServer("documents", instructions="Documents through Ignite API: invoices, payment reconciliation, contracts and images.")
 
@@ -315,8 +359,9 @@ def _fmt_date(value: date | None) -> str:
     return value.strftime("%d/%m/%Y") if value else ""
 
 
-def write_report(result: dict[str, list[Any]], target: Path) -> Path:
-    """Write the reconciliation to an Excel workbook (Conciliados, Revisar, Facturas pendientes, Pagos sin identificar)."""
+def write_report(result: dict[str, list[Any]], target: Path, validation: tuple[list[dict[str, Any]], list[Any]] | None = None) -> Path:
+    """Write the reconciliation to an Excel workbook (Conciliados, Revisar, Facturas pendientes, Pagos sin identificar,
+    plus 'Validación' when extracted invoices were crossed with the user's registered invoices)."""
     book = openpyxl.Workbook()
     sheets = {
         "Conciliados": (
@@ -335,6 +380,17 @@ def write_report(result: dict[str, list[Any]], target: Path) -> Path:
         "Pagos sin identificar": (["Fecha", "Monto", "Tipo", "Referencia", "Detalle", "Archivo"],
                                   [[_fmt_date(p.paid), p.amount, p.direction, p.reference, p.text, p.source] for p in result["unidentified"]]),
     }
+    if result.get("no_charge"):
+        sheets["Sin importe"] = (["Factura", "Emisor", "Fecha", "Total", "Moneda", "Archivo"],
+                                 [[i.number, i.issuer, _fmt_date(i.issued), i.total, i.currency, i.source] for i in result["no_charge"]])
+    if validation is not None:
+        validated, missing = validation
+        sheets["Validación"] = (
+            ["Resultado", "Factura extraída", "Total extraído", "Archivo", "Factura registrada", "Total registrado", "Proveedor", "Motivos"],
+            [["Confirmada", v["extracted"].number, v["extracted"].total, v["extracted"].source, v["registered"].number, v["registered"].total,
+              v["registered"].issuer, ", ".join(v["reasons"])] for v in validated]
+            + [["NO REGISTRADA", i.number, i.total, i.source, "", "", i.issuer, "no existe en tu sistema"] for i in missing],
+        )
     book.remove(book.active)
     for title, (header, rows) in sheets.items():
         sheet = book.create_sheet(title)
@@ -354,18 +410,25 @@ def write_report(result: dict[str, list[Any]], target: Path) -> Path:
     return target
 
 
-def summarize(result: dict[str, list[Any]], report: Path) -> str:
-    """Short text summary of a reconciliation."""
+def summarize(result: dict[str, list[Any]], report: Path, validation: tuple[list[dict[str, Any]], list[Any]] | None = None) -> str:
+    """Short text summary of a reconciliation (with the cross against registered invoices when there was one)."""
     lines = [
         f"Conciliación: {len(result['matched'])} conciliadas, {len(result['review'])} para revisar, "
         f"{len(result['pending'])} facturas pendientes de pago, {len(result['unidentified'])} pagos sin identificar.",
         f"Reporte: {report}",
     ]
+    if validation is not None:
+        validated, missing = validation
+        lines.append(f"Cruce con tu sistema: {len(validated)} factura(s) extraída(s) confirmada(s), {len(missing)} no registrada(s).")
+        lines += [f"☑ {v['extracted'].number} confirmada en tu sistema ({', '.join(v['reasons'])})" for v in validated[:10]]
+        lines += [f"⚠ {i.number or i.source} ({i.total:,.2f}) llegó pero NO está registrada en tu sistema" for i in missing[:10]]
     for match in result["matched"][:10]:
         lines.append(f"✔ {match['invoice'].number or match['invoice'].source} ({match['invoice'].total:,.2f}) ↔ pago {match['payment'].amount:,.2f} "
                      f"del {_fmt_date(match['payment'].paid)} [{match['confidence']}]")
     for invoice in result["pending"][:10]:
         lines.append(f"⏳ Pendiente: {invoice.number or invoice.source} · {invoice.issuer} · {invoice.total:,.2f} {invoice.currency}")
+    for invoice in result.get("no_charge", [])[:10]:
+        lines.append(f"∅ Sin importe a pagar: {invoice.number or invoice.source} · {invoice.issuer} · 0.00 {invoice.currency}")
     return "\n".join(lines)
 
 
@@ -585,6 +648,531 @@ async def process_inbox(max_files: int = INBOX_BATCH) -> str:
     if remaining:
         lines.append(f"\nQuedan {remaining} archivo(s) para la próxima pasada.")
     return f"Procesé {len(new_files)} archivo(s) de {inbox}:\n" + "\n".join(lines)
+
+
+# ---------------------------------------------------------------- Shared payment flow (Neon ignite_flow)
+
+def ensure_flow_schema(conn: Any) -> None:
+    """Create the shared schema once per server process."""
+    global _flow_schema_ready
+    if not _flow_schema_ready:
+        flow_store.ensure_schema(conn)
+        _flow_schema_ready = True
+
+
+def key_fields(kind: str, rows: list[dict[str, Any]], name: str) -> dict[str, Any]:
+    """Amount, currency, date, counterparty and number of an extracted payment document."""
+    if kind == "factura":
+        invoice = reconciliation.invoice_from_rows(rows, name)
+        if invoice:
+            return {"amount": round(invoice.total, 2) if invoice.amounts else None, "currency": invoice.currency, "doc_date": invoice.issued,
+                    "counterparty": invoice.issuer, "doc_number": invoice.number}
+    if kind == "comprobante_pago":
+        payments = reconciliation.payments_from_receipt(rows, name)
+        if payments:
+            first = payments[0]
+            row = rows[0] if rows else {}
+            return {"amount": round(first.amount, 2), "currency": reconciliation.clean(row.get("Moneda")), "doc_date": first.paid,
+                    "counterparty": reconciliation.clean(row.get("Beneficiario") or row.get("Pagador")), "doc_number": first.reference}
+    return {}
+
+
+def insights(kind: str, rows: list[dict[str, Any]], fields: dict[str, Any]) -> dict[str, Any]:
+    """Short facts about an extracted document, for Ignite Chat and the activity log."""
+    facts: dict[str, Any] = {"rows": len(rows)}
+    if kind == "estado_cuenta":
+        movements = reconciliation.payments_from_statement(rows, "")
+        facts.update({
+            "deposits": sum(1 for m in movements if m.direction == "ingreso"),
+            "deposits_total": round(sum(m.amount for m in movements if m.direction == "ingreso"), 2),
+            "withdrawals": sum(1 for m in movements if m.direction == "egreso"),
+            "withdrawals_total": round(sum(m.amount for m in movements if m.direction == "egreso"), 2),
+        })
+    elif fields:
+        facts.update({k: v for k, v in fields.items() if v not in (None, "")})
+    return facts
+
+
+def flow_line(name: str, kind: str, fields: dict[str, Any]) -> str:
+    """One readable line for an extracted payment document."""
+    amount = f" · {fields['amount']:,.2f} {fields.get('currency') or ''}".rstrip() if fields.get("amount") is not None else ""
+    party = f" · {fields['counterparty']}" if fields.get("counterparty") else ""
+    number = f" · {fields['doc_number']}" if fields.get("doc_number") else ""
+    when = f" · {_fmt_date(fields['doc_date'])}" if fields.get("doc_date") else ""
+    return f"🧾 {name}: {kind}{number}{party}{amount}{when}"
+
+
+async def complete_receipt(path: Path, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Fill the fields Ignite API left empty on a payment receipt (typically the amount) with Gemini; rows unchanged when it cannot."""
+    if not vision.available():
+        return rows
+    prompt = f"Extrae del comprobante un JSON {{\"rows\": [...]}} con estos campos: {TEMPLATE_FIELDS['Payment_Receipt']}. Usa \"\" si falta."
+    try:
+        answer = await vision.generate_json(path, prompt)
+    except ToolError as exc:
+        logger.warning("Gemini could not complete receipt %s: %s", path.name, exc)
+        return rows
+    extra = next((row for row in answer.get("rows") or [] if isinstance(row, dict)), {})
+    base = dict(rows[0]) if rows else {}
+    for key, value in extra.items():
+        if not reconciliation.clean(base.get(key)) and reconciliation.clean(value):
+            base[key] = value
+    logger.info("Receipt %s completed with Gemini (%d fields)", path.name, len(extra))
+    return [base] + rows[1:]
+
+
+async def complete_invoice(path: Path, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Re-read with Gemini an invoice whose totals Ignite API missed; Ignite API's rows are kept when Gemini finds none either."""
+    if not vision.available():
+        return rows
+    prompt = (f"Extrae de la factura un JSON {{\"rows\": [...]}} con una fila por línea de detalle y estos campos: "
+              f"{TEMPLATE_FIELDS['Invoice_Standard']}. Usa \"\" si falta.")
+    try:
+        answer = await vision.generate_json(path, prompt)
+    except ToolError as exc:
+        logger.warning("Gemini could not complete invoice %s: %s", path.name, exc)
+        return rows
+    candidate = [row for row in answer.get("rows") or [] if isinstance(row, dict)]
+    invoice = reconciliation.invoice_from_rows(candidate, path.name)
+    if invoice and invoice.amounts:
+        logger.info("Invoice %s totals completed with Gemini (%d rows)", path.name, len(candidate))
+        return candidate
+    return rows
+
+
+async def flow_extract(conn: Any, path: Path, document_id: str, ledger: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """Classify and extract one accepted attachment, store its extraction and return (kind, key fields)."""
+    entry = await process_file(path, "auto", ledger)
+    kind = entry["type"]
+    if kind not in flow_store.PAYMENT_KINDS:
+        await asyncio.to_thread(flow_store.set_document_status, conn, document_id, "rejected", "not_payment")
+        return kind, {}
+    if kind == "comprobante_pago" and not reconciliation.payments_from_receipt(entry.get("rows") or [], path.name):
+        entry["rows"] = await complete_receipt(path, entry.get("rows") or [])
+        save_ledger(ledger)
+    if kind == "factura" and not getattr(reconciliation.invoice_from_rows(entry.get("rows") or [], path.name), "amounts", None):
+        entry["rows"] = await complete_invoice(path, entry.get("rows") or [])
+        save_ledger(ledger)
+    rows = entry.get("rows") or []
+    if kind == "pagos_excel":
+        rows = [{"_row": [str(c) for c in row]} for row in entry.get("table") or []]
+    fields = key_fields(kind, entry.get("rows") or [], path.name)
+    await asyncio.to_thread(flow_store.save_extraction, conn, document_id, {
+        "template": entry.get("template") or "", "doc_kind": kind, "via": entry.get("via") or "", "rows": rows,
+        "insights": insights(kind, entry.get("rows") or [], fields), **fields,
+    })
+    await asyncio.to_thread(flow_store.set_document_status, conn, document_id, "extracted")
+    return kind, fields
+
+
+async def intake_email(conn: Any, ledger: dict[str, Any]) -> tuple[list[str], bool, str | None]:
+    """Read new Gmail messages, filter them and extract the accepted attachments. Returns (lines, new payment docs, batch id)."""
+    state = _load("payment_inbox.json", "mailbox")
+    messages = await asyncio.to_thread(payment_inbox.fetch_new, state["mailbox"])
+    _save("payment_inbox.json", state)
+    fresh = [m for m in messages if not await asyncio.to_thread(flow_store.message_seen, conn, m.message_id)]
+    if not fresh:
+        return [], False, None
+    batch_id = await asyncio.to_thread(flow_store.start_batch, conn, "email", "autopilot", f"Gmail {datetime.now():%d/%m %H:%M}")
+    try:
+        lines, payment_docs = await intake_messages(conn, ledger, fresh, batch_id)
+    finally:
+        save_ledger(ledger)
+        await asyncio.to_thread(flow_store.close_batch, conn, batch_id, "processed")
+    return lines, payment_docs, batch_id
+
+
+async def intake_messages(conn: Any, ledger: dict[str, Any], fresh: list[Any], batch_id: str) -> tuple[list[str], bool]:
+    """Record each new message, reject what does not belong in the flow and extract the accepted attachments."""
+    lines, payment_docs = [], False
+    folder = payment_inbox.intake_folder()
+    for message in fresh:
+        record = {"message_id": message.message_id, "mailbox": payment_inbox.MAILBOX, "uid": message.uid, "sender": message.sender,
+                  "subject": message.subject, "received_at": message.received_at, "batch_id": batch_id}
+        if message.reject_reason:
+            await asyncio.to_thread(flow_store.record_message, conn, {**record, "status": "rejected", "reject_reason": message.reject_reason})
+            lines.append(f"✖ «{message.subject[:60]}» de {message.sender[:40]}: {REJECT_LABELS[message.reject_reason]}")
+            continue
+        message_row = await asyncio.to_thread(flow_store.record_message, conn, {**record, "status": "accepted"})
+        lines.append(f"✉ «{message.subject[:60]}» de {message.sender[:40]}: aceptado, {len(message.attachments)} adjunto(s)")
+        for attachment in message.attachments:
+            await asyncio.to_thread(payment_inbox.store_attachment, folder, message, attachment)
+            base = {"sha256": attachment.sha256, "file_name": attachment.name, "mime_type": attachment.mime_type, "size_bytes": len(attachment.data),
+                    "origin": "email", "product": "autopilot", "message_id": message_row, "batch_id": batch_id,
+                    "local_path": str(attachment.path or "")}
+            if attachment.reject_reason:
+                await asyncio.to_thread(flow_store.upsert_document, conn, {**base, "status": "rejected", "reject_reason": attachment.reject_reason})
+                lines.append(f"✖ {attachment.name}: {REJECT_LABELS[attachment.reject_reason]}")
+                continue
+            document_id, previous = await asyncio.to_thread(flow_store.upsert_document, conn, {**base, "status": "received"})
+            if previous in ("extracted", "reconciled"):
+                stored = await asyncio.to_thread(flow_store.extraction_fields, conn, document_id)
+                known = flow_line(attachment.name, stored["doc_kind"], stored).split(": ", 1)[1] if stored else ""
+                lines.append(f"↺ {attachment.name}: ya estaba procesado" + (f" ({known})" if known else ""))
+                continue
+            try:
+                kind, fields = await flow_extract(conn, attachment.path, document_id, ledger)
+            except ToolError as exc:
+                logger.warning("Extraction of %s failed: %s", attachment.name, exc)
+                await asyncio.to_thread(flow_store.set_document_status, conn, document_id, "failed")
+                lines.append(f"✖ {attachment.name}: Ignite API no pudo extraerlo ({exc})")
+                continue
+            if kind in flow_store.PAYMENT_KINDS:
+                payment_docs = True
+                lines.append(flow_line(attachment.name, kind, fields))
+            else:
+                lines.append(f"✖ {attachment.name}: {REJECT_LABELS['not_payment']} ({kind})")
+    return lines, payment_docs
+
+
+async def retry_stalled(conn: Any, ledger: dict[str, Any]) -> tuple[list[str], bool]:
+    """Extract again the email attachments an interrupted pass left 'received'. Returns (lines, new payment docs)."""
+    rows = await asyncio.to_thread(flow_store.stalled_documents, conn, FLOW_RETRY_AFTER_MINUTES, FLOW_RETRY_BATCH)
+    lines, payment_docs = [], False
+    for row in rows:
+        document_id, path = str(row["id"]), Path(row["local_path"])
+        if not path.is_file():
+            await asyncio.to_thread(flow_store.set_document_status, conn, document_id, "failed")
+            lines.append(f"✖ {row['file_name']}: la copia local ya no existe, no se pudo reintentar")
+            continue
+        try:
+            kind, fields = await flow_extract(conn, path, document_id, ledger)
+        except ToolError as exc:
+            logger.warning("Retry of %s failed: %s", row["file_name"], exc)
+            await asyncio.to_thread(flow_store.set_document_status, conn, document_id, "failed")
+            lines.append(f"✖ {row['file_name']}: Ignite API no pudo extraerlo en el reintento ({exc})")
+            continue
+        if kind in flow_store.PAYMENT_KINDS:
+            payment_docs = True
+            lines.append(flow_line(row["file_name"], kind, fields) + " (reintento de una pasada interrumpida)")
+        else:
+            lines.append(f"✖ {row['file_name']}: {REJECT_LABELS['not_payment']} ({kind})")
+    if rows:
+        save_ledger(ledger)
+    return lines, payment_docs
+
+
+async def adopt_external(conn: Any) -> tuple[list[str], bool]:
+    """Bring into the flow what Ignite API processed for other clients (e.g. Ignite Chat), via its RAG tables."""
+    rows = await asyncio.to_thread(flow_store.external_extractions, conn, EXTERNAL_BATCH)
+    if not rows:
+        return [], False
+    batch_id = await asyncio.to_thread(flow_store.start_batch, conn, "ignite_api", "api", f"Ignite API {datetime.now():%d/%m %H:%M}")
+    lines, payment_docs = [], False
+    for row in rows:
+        kind = TEMPLATE_KINDS.get(row.get("template_used") or "", "otro")
+        extracted = ignite_client.normalize_rows(row.get("extracted_info"))
+        document_id, _ = await asyncio.to_thread(flow_store.upsert_document, conn, {
+            "sha256": f"ignite:{row['id']}", "file_name": row.get("file_name") or "documento", "mime_type": row.get("file_type") or "",
+            "size_bytes": row.get("file_size_bytes") or 0, "origin": "ignite_api", "product": "api", "batch_id": batch_id, "status": "received",
+        })
+        fields = key_fields(kind, extracted, row.get("file_name") or "")
+        await asyncio.to_thread(flow_store.save_extraction, conn, document_id, {
+            "ignite_extraction_id": str(row["id"]), "template": row.get("template_used") or "", "doc_kind": kind, "via": "ignite",
+            "rows": extracted, "insights": insights(kind, extracted, fields), **fields,
+        })
+        await asyncio.to_thread(flow_store.set_document_status, conn, document_id, "extracted")
+        if kind in flow_store.PAYMENT_KINDS:
+            payment_docs = True
+            lines.append(flow_line(row.get("file_name") or "documento", kind, fields) + " (procesado en Ignite API / Ignite Chat)")
+    await asyncio.to_thread(flow_store.close_batch, conn, batch_id, "processed")
+    return lines, payment_docs
+
+
+def read_source(source: dict[str, Any], ledger_entries: list[dict[str, Any]]) -> tuple[list[reconciliation.Invoice], list[reconciliation.Payment]]:
+    """(invoices, payments) from one user-registered source: an Excel/CSV, a folder of payment files or a database table/view.
+
+    Raises:
+        ToolError: the source cannot be read.
+        ValueError: the table has no recognizable columns for its role.
+    """
+    label = f"{source['label'] or source['location']} [fuente]"
+    kind, location = source["kind"], source["location"]
+    if kind == "folder":
+        names = {str(p) for p in expand_paths([location])}
+        return [], ledger_payments([e for e in ledger_entries if e.get("path") in names])
+    rows = read_table(confine(location)) if kind == "excel" else read_database_table(location)
+    if source.get("role") == "invoices":
+        return reconciliation.invoices_from_table(rows, label), []
+    return [], reconciliation.payments_from_table(rows, label)
+
+
+def read_sqlserver_table(target: str) -> list[list[Any]]:
+    """Rows (header first) of `<database>.<schema>.<table or view>` on the local SQL Server, read-only.
+
+    Raises:
+        ToolError: invalid name, missing driver or unreachable server.
+    """
+    parts = target.split(".")
+    if len(parts) != 3 or not all(SQL_IDENTIFIER.fullmatch(part) for part in parts):
+        raise ToolError("Usa 'sqlserver:<base>.<esquema>.<tabla o vista>' (solo letras, números y _).")
+    database, schema, table = parts
+    conn = database_server.connect_sqlserver(database)
+    try:
+        cursor = conn.cursor()
+        cursor.execute(f"select top (?) * from [{schema}].[{table}]", SOURCE_ROW_LIMIT)  # noqa: S608 — names match SQL_IDENTIFIER
+        header = [column[0] for column in cursor.description]
+        return [header] + [list(row) for row in cursor.fetchall()]
+    except database_server.DB_ERRORS as exc:
+        logger.warning("SQL Server source %s unreadable: %s", target, exc)
+        raise ToolError(f"No pude leer {target} en SQL Server: {exc}") from exc
+    finally:
+        conn.close()
+
+
+def read_database_table(location: str) -> list[list[Any]]:
+    """Rows (header first) of `sqlserver:<db>.<schema>.<table>`, `neon:<schema>.<table>` or `sqlite:<file>|<table>`, read-only.
+
+    Raises:
+        ToolError: unknown location format or the table cannot be read.
+    """
+    engine, _, target = location.partition(":")
+    if engine == "sqlserver":
+        return read_sqlserver_table(target)
+    try:
+        if engine == "neon":
+            schema, _, table = target.rpartition(".")
+            with flow_store.connect(read_only=True) as conn:
+                cursor = conn.execute(sql.SQL("select * from {} limit %s").format(sql.Identifier(*(p for p in (schema, table) if p))), (SOURCE_ROW_LIMIT,))
+                header = [column.name for column in cursor.description]
+                return [header] + [list(row.values()) for row in cursor.fetchall()]
+        if engine == "sqlite":
+            file_name, _, table = target.partition("|")
+            if not SQL_IDENTIFIER.fullmatch(table):
+                raise ToolError(f"Nombre de tabla no válido: {table!r}")
+            path = confine(file_name)
+            with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as conn:
+                cursor = conn.execute(f"select * from {table} limit ?", (SOURCE_ROW_LIMIT,))  # noqa: S608 — table matches SQL_IDENTIFIER
+                return [[column[0] for column in cursor.description]] + [list(row) for row in cursor.fetchall()]
+    except (psycopg.Error, sqlite3.Error, RuntimeError) as exc:
+        logger.warning("Reconciliation source %s unreadable: %s", location, exc)
+        raise ToolError(f"No pude leer la fuente {location}: {exc}") from exc
+    raise ToolError("Fuente de base de datos no reconocida: usa 'sqlserver:<base>.<esquema>.<tabla>', 'neon:<esquema>.<tabla>' o 'sqlite:<archivo>|<tabla>'.")
+
+
+async def reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, Any]) -> str:
+    """Reconcile the flow's invoices against its payment documents and the user's sources; store run and matches in Neon."""
+    documents = await asyncio.to_thread(flow_store.reconcilable_documents, conn, None)
+    labels: dict[str, str] = {}
+    invoices, payments = [], []
+    for doc in documents:
+        label = f"{doc['file_name']} [{str(doc['id'])[:8]}]"
+        labels[label] = str(doc["id"])
+        rows = doc["rows"] or []
+        if doc["doc_kind"] == "factura":
+            invoice = reconciliation.invoice_from_rows(rows, label)
+            if invoice and invoice.amounts:
+                invoices.append(invoice)
+        elif doc["doc_kind"] == "estado_cuenta":
+            payments.extend(reconciliation.payments_from_statement(rows, label))
+        elif doc["doc_kind"] == "comprobante_pago":
+            payments.extend(reconciliation.payments_from_receipt(rows, label))
+        elif doc["doc_kind"] == "pagos_excel":
+            try:
+                payments.extend(reconciliation.payments_from_table([r.get("_row", []) for r in rows], label))
+            except ValueError as exc:
+                logger.info("Payment table %s skipped: %s", label, exc)
+    sources = await asyncio.to_thread(flow_store.list_sources, conn)
+    source_ids: dict[str, str] = {}
+    registered: list[reconciliation.Invoice] = []
+    source_payments: list[reconciliation.Payment] = []
+    for source in sources:
+        try:
+            found_invoices, found_payments = await asyncio.to_thread(read_source, source, list(ledger["documents"].values()))
+        except (ToolError, ValueError) as exc:
+            logger.warning("Source %s skipped: %s", source["location"], exc)
+            continue
+        for item in [*found_invoices, *found_payments]:
+            source_ids[item.source] = str(source["id"])
+        registered += found_invoices
+        source_payments += found_payments
+    validated, not_registered = reconciliation.validate_invoices(invoices, registered) if registered else ([], [])
+    if registered:
+        for pair in validated:
+            labels[pair["registered"].source] = labels.get(pair["extracted"].source, "")
+        invoices = registered + not_registered
+    payments = reconciliation.dedupe_payments(source_payments + payments)
+    if not invoices or not payments:
+        missing = "facturas" if not invoices else "pagos (comprobantes, estados de cuenta o una fuente registrada)"
+        return f"Conciliación en espera: faltan {missing}."
+    result = reconciliation.reconcile(invoices, payments, 0.01, 60)
+    report = write_report(result, default_report(), (validated, not_registered) if registered else None)
+
+    def invoice_refs(invoice: reconciliation.Invoice) -> dict[str, Any]:
+        """Document and source ids of an invoice, with its number and total."""
+        return {"invoice_document_id": labels.get(invoice.source) or None, "invoice_source_id": source_ids.get(invoice.source),
+                "invoice_number": invoice.number, "invoice_total": round(invoice.total, 2)}
+
+    def payment_refs(payment: reconciliation.Payment) -> dict[str, Any]:
+        """Document and source ids of a payment, with its amount and reference."""
+        return {"payment_document_id": labels.get(payment.source) or None, "payment_source_id": source_ids.get(payment.source),
+                "payment_amount": round(payment.amount, 2), "payment_reference": payment.reference}
+
+    matches = [
+        {"outcome": outcome, "score": m.get("score", 0), "reasons": ", ".join(m.get("reasons") or []), **invoice_refs(m["invoice"]), **payment_refs(m["payment"])}
+        for outcome in ("matched", "review") for m in result[outcome]
+    ] + [{"outcome": "pending", **invoice_refs(i)} for i in result["pending"]] + [
+        {"outcome": "unidentified", **payment_refs(p)} for p in result["unidentified"]
+    ] + [
+        {"outcome": "validated", "reasons": ", ".join(pair["reasons"]), **invoice_refs(pair["registered"]),
+         "invoice_document_id": labels.get(pair["extracted"].source) or None} for pair in validated
+    ] + [{"outcome": "not_in_registry", **invoice_refs(i)} for i in not_registered]
+    summary = summarize(result, report, (validated, not_registered) if registered else None)
+    await asyncio.to_thread(flow_store.save_run, conn, {
+        "batch_id": batch_id, "matched": len(result["matched"]), "review": len(result["review"]), "pending": len(result["pending"]),
+        "unidentified": len(result["unidentified"]), "report_path": str(report), "summary": summary[:4000],
+    }, sorted(set(source_ids.values())), matches)
+    if batch_id:
+        await asyncio.to_thread(flow_store.close_batch, conn, batch_id, "reconciled")
+    return summary
+
+
+def open_flow() -> Any:
+    """Connect to Neon for the flow tools (user-safe error when Neon is not configured).
+
+    Raises:
+        ToolError: Neon is not configured or unreachable.
+    """
+    try:
+        conn = flow_store.connect()
+        ensure_flow_schema(conn)
+        return conn
+    except (RuntimeError, psycopg.Error) as exc:
+        logger.error("Shared flow store unavailable: %s", exc)
+        raise ToolError(f"El flujo compartido en Neon no está disponible: {exc}") from exc
+
+
+@server.tool(annotations=REVERSIBLE_WRITE)
+async def process_payment_inbox() -> str:
+    """Run the payment flow once: new Gmail attachments (spam, no attachment, non-payment, corrupt and infected ones rejected),
+    extraction with Ignite API, documents processed elsewhere (Ignite Chat) adopted from Ignite API's RAG, and reconciliation.
+
+    Everything lands in the shared Neon schema ignite_flow. Returns what was done ('' when nothing new); the engine runs it as a watcher.
+    Passes never overlap: a call that arrives while another pass runs waits for it and also returns that pass's output.
+    """
+    waited = _flow_lock.locked()
+    async with _flow_lock:
+        previous = _last_flow["text"] if waited else ""
+        text = await payment_flow_pass()
+        _last_flow["text"] = text
+    if previous:
+        return "\n\n".join(part for part in (f"Pasada del flujo que terminó mientras esperaba:\n{previous}", text) if part)
+    return text
+
+
+async def payment_flow_pass() -> str:
+    """One pass of the payment flow (see process_payment_inbox)."""
+    conn = await asyncio.to_thread(open_flow)
+    try:
+        ledger = load_ledger()
+        lines: list[str] = []
+        closed = await asyncio.to_thread(flow_store.close_stale_batches, conn, FLOW_STALE_BATCH_MINUTES)
+        if closed:
+            logger.info("Closed %d batch(es) left open by an interrupted pass", closed)
+        try:
+            email_lines, email_payments, batch_id = await intake_email(conn, ledger)
+        except (RuntimeError, OSError, imaplib.IMAP4.error) as exc:
+            logger.warning("Payment inbox not read: %s", exc)
+            email_lines, email_payments, batch_id = [f"Correo no leído: {exc}"], False, None
+        lines += email_lines
+        retry_lines, retry_payments = await retry_stalled(conn, ledger)
+        lines += retry_lines
+        linked = await asyncio.to_thread(flow_store.link_pending_extractions, conn)
+        adopted_lines, adopted_payments = await adopt_external(conn)
+        lines += adopted_lines
+        if email_payments or retry_payments or adopted_payments:
+            lines.append("\n" + await reconcile_in_flow(conn, batch_id, ledger))
+        if linked:
+            logger.info("Linked %d flow extraction(s) to Ignite API's RAG", linked)
+        return "Flujo de pagos:\n" + "\n".join(lines) if lines else ""
+    finally:
+        conn.close()
+
+
+@server.tool(annotations=REVERSIBLE_WRITE)
+async def reconcile_flow(batch_id: str = "") -> str:
+    """Reconcile every extracted payment document in the shared flow (and the registered sources) now; stores the run in Neon."""
+    async with _flow_lock:
+        conn = await asyncio.to_thread(open_flow)
+        try:
+            return await reconcile_in_flow(conn, batch_id or None, load_ledger())
+        finally:
+            conn.close()
+
+
+@server.tool(annotations=READ)
+async def flow_status(limit: int = 5) -> str:
+    """Summarize the newest batches of the shared payment flow: documents, extracted, reconciled, rejected and why."""
+    conn = await asyncio.to_thread(open_flow)
+    try:
+        batches = await asyncio.to_thread(flow_store.batch_summaries, conn, max(1, min(limit, 20)))
+    finally:
+        conn.close()
+    if not batches:
+        return "El flujo de pagos aún no tiene lotes."
+    lines = []
+    for b in batches:
+        reasons = ", ".join(f"{REJECT_LABELS.get(k, k)}: {n}" for k, n in b["reasons"].items() if k)
+        lines.append(f"• {b['label']} ({b['origin']}/{b['product']}, {b['status']}): {b['documents']} documentos, {b['extracted']} extraídos, "
+                     f"{b['reconciled']} conciliados, {b['rejected']} rechazados, {b['failed']} con error" + (f" — {reasons}" if reasons else ""))
+    return "\n".join(lines)
+
+
+@server.tool(annotations=REVERSIBLE_WRITE)
+async def register_reconciliation_source(kind: str, location: str, label: str = "", role: str = "payments") -> str:
+    """Register a source the flow reconciliation crosses extractions with: kind 'excel' (xlsx/csv), 'folder' (payment files)
+    or 'database' ('sqlserver:<db>.<schema>.<table or view>', 'neon:<schema>.<table>' or 'sqlite:<file>|<table>').
+
+    role 'payments' = bank movements / payment records; role 'invoices' = invoices registered in the user's system
+    (extracted invoices are validated against them and they become the invoices to collect payments for)."""
+    if kind not in ("excel", "folder", "database"):
+        raise ToolError("kind debe ser 'excel', 'folder' o 'database'.")
+    if role not in ("payments", "invoices"):
+        raise ToolError("role debe ser 'payments' o 'invoices'.")
+    if kind in ("excel", "folder"):
+        location = str(confine(location))
+    source = {"kind": kind, "location": location, "label": label, "role": role}
+    try:
+        invoices, payments = await asyncio.to_thread(read_source, source, list(load_ledger()["documents"].values()))
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    conn = await asyncio.to_thread(open_flow)
+    try:
+        source_id = await asyncio.to_thread(flow_store.register_source, conn, kind, location, label, role)
+    finally:
+        conn.close()
+    found = f"{len(invoices)} factura(s)" if role == "invoices" else f"{len(payments)} pago(s)"
+    return f"Fuente de conciliación registrada ({kind}, {role}): {location} [{source_id[:8]}] — leí {found}."
+
+
+@server.tool(annotations=READ)
+async def reconciliation_sources() -> str:
+    """List the reconciliation sources registered in the shared flow."""
+    conn = await asyncio.to_thread(open_flow)
+    try:
+        sources = await asyncio.to_thread(flow_store.list_sources, conn, False)
+    finally:
+        conn.close()
+    if not sources:
+        return "No hay fuentes de conciliación registradas (usa register_reconciliation_source)."
+    return "\n".join(f"• {s['kind']} ({s['role']}): {s['location']} {s['label']} {'(activa)' if s['enabled'] else '(inactiva)'}" for s in sources)
+
+
+@server.tool(annotations=READ)
+async def search_ignite_rag(query: str, limit: int = 5) -> str:
+    """Semantic search over Ignite API's RAG (every document Ignite API processed, from Autopilot, Ignite Chat or any client)."""
+    try:
+        vector = memory.to_pgvector((await memory.embed([query], task_type="RETRIEVAL_QUERY"))[0])
+    except (RuntimeError, ValueError, IndexError) as exc:
+        raise ToolError(f"No pude preparar la búsqueda (Gemini): {exc}") from exc
+    conn = await asyncio.to_thread(open_flow)
+    try:
+        hits = await asyncio.to_thread(flow_store.search_ignite_chunks, conn, vector, max(1, min(limit, 20)))
+    finally:
+        conn.close()
+    if not hits:
+        return "El RAG de Ignite API no tiene documentos todavía."
+    return "\n".join(f"• {h['file_name']} ({h['template_used']}, {h['created_at']:%d/%m/%Y}, similitud {h['score']:.2f}): {h['content'][:400]}" for h in hits)
 
 
 if __name__ == "__main__":

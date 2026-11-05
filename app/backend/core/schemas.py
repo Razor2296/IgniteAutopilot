@@ -69,6 +69,12 @@ class UploadRequest(BaseModel):
     data_base64: str = Field(min_length=1, max_length=36_000_000, description="Base64 bytes (a data: URL prefix is accepted).")
 
 
+class LanguageRequest(BaseModel):
+    """The language picked in Personalizar."""
+
+    language: Literal["en", "es"] = Field(description="UI, engine messages and agent replies language (ISO 639-1).")
+
+
 class RunRequest(BaseModel):
     """A user instruction that starts an agent run."""
 

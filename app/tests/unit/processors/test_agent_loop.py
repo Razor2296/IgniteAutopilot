@@ -8,8 +8,9 @@ import pytest
 
 from backend.core.runs import Run, ThreadStore
 from backend.core.schemas import EventType, Risk, RunRequest, RunState, ToolInfo
-from backend.processors.agent import AgentRunner, trim_history
-from backend.processors.brains import BrainReply
+from backend.core.settings import get_settings
+from backend.processors.agent import AgentRunner, fallback_for, trim_history
+from backend.processors.brains import BrainError, BrainReply
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +37,10 @@ class FakeClaude:
     async def step(self, model, system, tools, messages, max_tokens):
         """Record a snapshot of the request (the agent keeps mutating its lists) and pop the next reply."""
         self.requests.append(copy.deepcopy({"model": model, "system": system, "messages": messages}))
-        content, stop = self.script.pop(0)
+        item = self.script.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        content, stop = item
         return BrainReply(copy.deepcopy(content), stop)
 
 
@@ -175,6 +179,46 @@ async def test_model_choice_and_voice_rules_reach_the_brain(tmp_path):
     assert runner.threads.load("thr_agent06")["model"] == "gemini:gemini-3.8-flash"
     assert runner.threads.list()[0]["model"] == "gemini:gemini-3.8-flash"
     assert "Voice Input Detection" in claude.requests[0]["system"]
+
+
+@pytest.mark.asyncio
+async def test_failed_model_switches_once_to_the_fallback(tmp_path, monkeypatch):
+    """A dropped connection mid-run moves the run to the fallback model with the same history; it does not fail."""
+    monkeypatch.setenv("AUTOPILOT_FALLBACK_MODEL", "openai:gpt-4.1-mini")
+    get_settings.cache_clear()
+    script = [
+        ([tool_use("t7", "system__system_health", {})], "tool_use"),
+        BrainError("Claude no respondió: Connection error."),
+        ([text("Todo bien.")], "end_turn"),
+    ]
+    runner, claude, _host = make_runner(tmp_path, script, {"system__system_health": Risk.READ})
+    run = Run("thr_agent07")
+    await runner.execute(run, RunRequest(text="¿Cómo está mi equipo?"))
+    assert run.state is RunState.DONE
+    assert claude.providers == ["anthropic", "openai"]
+    assert claude.requests[2]["model"] == "gpt-4.1-mini" and claude.requests[2]["messages"] == claude.requests[1]["messages"]
+    assert any(e.type is EventType.STATUS and e.data.get("fallback") for e in run.events)
+    assert runner.threads.load("thr_agent07")["model"] == "openai:gpt-4.1-mini"
+
+
+@pytest.mark.asyncio
+async def test_fallback_failing_too_ends_the_run(tmp_path, monkeypatch):
+    """The fallback is tried once; if it fails as well the run fails with the error."""
+    monkeypatch.setenv("AUTOPILOT_FALLBACK_MODEL", "openai:gpt-4.1-mini")
+    get_settings.cache_clear()
+    runner, claude, _host = make_runner(tmp_path, [BrainError("Claude caído"), BrainError("Azure caído")], {})
+    run = Run("thr_agent08")
+    await runner.execute(run, RunRequest(text="hola"))
+    assert run.state is RunState.FAILED and claude.providers == ["anthropic", "openai"]
+    assert run.events[-2].type is EventType.ERROR and "Azure caído" in run.events[-2].data["text"]
+
+
+def test_fallback_for_skips_empty_invalid_or_same_model():
+    """No fallback when unset, unknown provider, or the run already uses it."""
+    assert fallback_for("anthropic", "claude-sonnet-5-5", "") is None
+    assert fallback_for("anthropic", "claude-sonnet-5-5", "mystery:model") is None
+    assert fallback_for("openai", "gpt-4.1-mini", "openai:gpt-4.1-mini") is None
+    assert fallback_for("anthropic", "claude-sonnet-5-5", "openai:gpt-4.1-mini") == ("openai", "gpt-4.1-mini")
 
 
 def test_trim_history_starts_on_a_plain_user_turn():

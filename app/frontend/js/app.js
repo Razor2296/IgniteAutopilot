@@ -23,79 +23,15 @@
         ticks: '<svg viewBox="0 0 16 11"><path d="M1 6l3 3 6-7M6 9l1 1 6-8"/></svg>',
         clock: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
     };
-    // Ignite Chat-style dynamic thinking phrases; tool events replace them with what is really happening.
-    const PHRASES_START = ['Leyendo tu pedido…', 'Entendiendo lo que necesitas…', 'Analizando la tarea…'];
-    const PHRASES_MIDDLE = ['Planificando los pasos…', 'Reuniendo contexto…', 'Revisando opciones…'];
-    const PHRASES_END = ['Preparando la respuesta…', 'Afinando detalles…', 'Casi listo…'];
-    const PHRASES_BY_TOPIC = [
-        [/c[oó]digo|proyecto|funci[oó]n|bug|test|python|script/i, ['Revisando el código…', 'Buscando en el proyecto…']],
-        [/correo|gmail|email|bandeja|mail/i, ['Abriendo tu correo…', 'Leyendo tus mensajes…']],
-        [/spotify|m[uú]sica|canci[oó]n|playlist|lista/i, ['Buscando música…', 'Revisando tus gustos…']],
-        [/disco|ram|memoria|cpu|equipo|lento|proceso/i, ['Revisando tu equipo…', 'Midiendo recursos…']],
-        [/carpeta|archivo|descargas|documentos|ordena|limpia/i, ['Explorando tus carpetas…', 'Revisando archivos…']],
-        [/recuerda|record|anterior|antes|memoria/i, ['Buscando en tu memoria…']],
-    ];
-    const SERVER_PHRASES = {
-        workspace: 'Trabajando en tus archivos…', system: 'Revisando tu equipo…', email: 'Consultando tu Gmail…',
-        memory: 'Buscando en tu memoria…', spotify: 'Hablando con Spotify (si se abrió el navegador, autoriza tu cuenta)…',
-        apple_music: 'Hablando con Apple Music (si se abrió el navegador, autoriza tu cuenta)…',
-        steam: 'Consultando Steam…', whatsapp: 'Abriendo WhatsApp…', zoom: 'Abriendo Zoom…',
-        office: 'Trabajando en Excel, Word o PowerPoint…', databases: 'Consultando tus bases de datos…',
-        documents: 'Procesando documentos con Ignite API…',
-    };
-    // Approval cards: what the action does in plain words, labelled arguments, raw JSON only under "Detalles técnicos".
-    const ACTION_LABELS = {
-        workspace__run_command: 'Ejecutar un comando en tu PC',
-        workspace__delete_path: 'Eliminar un archivo o carpeta',
-        system__kill_process: 'Cerrar un programa',
-        email__send_email: 'Enviar un correo',
-        databases__execute: 'Cambiar datos en una base de datos',
-        steam__checkout: 'Abrir el pago de tu carrito de Steam',
-        steam__buy_game: 'Comprar un juego en Steam',
-        steam__wishlist_remove: 'Quitar juegos de tu wishlist de Steam',
-        steam__open_store_page: 'Abrir una ficha de la tienda de Steam',
-        steam__open_store_pages: 'Abrir fichas de la tienda de Steam',
-        spotify__remove_from_playlist: 'Quitar canciones de una playlist de Spotify',
-        apple_music__remove_from_playlist: 'Quitar canciones de una playlist de Apple Music',
-        whatsapp__open_chat: 'Abrir un chat de WhatsApp',
-        whatsapp__draft_message: 'Preparar un mensaje de WhatsApp',
-        zoom__join_meeting: 'Unirte a una reunión de Zoom',
-        zoom__join_from_url: 'Unirte a una reunión de Zoom',
-    };
-    const ARG_LABELS = {
-        command: 'Comando', cwd: 'En la carpeta', path: 'Archivo', target: 'Abrir', to: 'Para', subject: 'Asunto', body: 'Mensaje',
-        sql: 'Consulta', connection: 'Base de datos', database: 'Base', appid: 'Juego (appid)', appids: 'Juegos (appid)',
-        phone: 'Teléfono', text: 'Texto', meeting_id: 'Reunión', url: 'Enlace', pid: 'Proceso', playlist_id: 'Playlist',
-        track_uris: 'Canciones', track_ids: 'Canciones', password: 'Contraseña', display_name: 'Tu nombre',
-    };
+    // Language-dependent lists (thinking phrases, approval cards, welcome, suggestions) live in i18n.js.
+    const t = window.i18n.t;
+    const L = (name) => window.i18n.data(name);
     const CODE_ARGS = new Set(['command', 'sql']);
     const PATH_ARGS = new Set(['cwd', 'path']);
     const HIDDEN_ARGS = new Set(['timeout_seconds']);
-    const RISK_NOTES = {
-        destructive: 'puede cambiar o borrar algo que no se deshace solo',
-        external: 'sale de tu PC: afecta a otras personas, servicios o dinero',
-    };
-    // What the welcome bubble offers, filtered by the connectors that are actually connected.
-    const WELCOME_CAPABILITIES = [
-        ['workspace', 'Trabajar en tus archivos y tu código'],
-        ['office', 'Crear y leer Word, Excel, PowerPoint y PDF'],
-        ['documents', 'Procesar facturas, conciliar pagos y vigilar contratos con Ignite API'],
-        ['databases', 'Consultar tus bases de datos (SQL Server, Neon, SQLite)'],
-        ['email', 'Revisar tu Gmail y mandarte reportes cuando los pidas'],
-        ['system', 'Revisar tu equipo y abrir tus programas'],
-        ['spotify', 'Armar playlists y poner música en Spotify'],
-        ['steam', 'Cuidar tu wishlist y tu carrito de Steam'],
-        ['memory', 'Recordar lo que hacemos juntos'],
-    ];
     const PHRASE_ROTATE_MS = 2400;
     const MAX_RECORD_MS = 5 * 60 * 1000;
     const VOICE_BARS = [6, 10, 16, 12, 22, 14, 8, 20, 18, 12, 24, 16, 10, 18, 14, 22, 8, 12, 16, 10, 6, 14, 20, 9, 13, 7];
-    const SUGGESTIONS = [
-        '¿Cómo está mi equipo? Revisa disco, RAM y procesos pesados',
-        'Ordena mi carpeta Descargas por tipo de archivo',
-        'Revisa mi bandeja de Gmail y resúmeme lo importante',
-        'Busca TODOs en mi proyecto y propón cómo resolverlos',
-    ];
 
     const $ = (sel) => document.querySelector(sel);
     const el = (tag, cls, html) => {
@@ -134,12 +70,16 @@
         attachments: [],
         dropFiles: [],
         dropHandled: true,
+        setup: null,
+        setupNeeded: false,
+        setupDismissed: false,
     };
+
+    const SETUP_POLL_MS = 3000;
 
     const MAX_ATTACHMENTS = 20;
     const MAX_UPLOAD_MB = 25;
     const NATIVE_DROP_WAIT_MS = 1500;
-    const ATTACH_DEFAULT_TEXT = 'Revisa lo que te adjunto.';
 
     // ---------- Provider icons + user avatar (same assets as Ignite Chat) ----------
     const PROVIDER_ICONS = {
@@ -172,7 +112,7 @@
             rail.innerHTML = '';
             const img = el('img');
             img.src = photo;
-            img.alt = 'Tu foto';
+            img.alt = t('your_photo');
             rail.appendChild(img);
         } else {
             rail.textContent = name ? name.charAt(0).toUpperCase() : 'J';
@@ -185,7 +125,7 @@
             reader.onerror = () => reject(reader.error);
             reader.onload = () => {
                 const img = new Image();
-                img.onerror = () => reject(new Error('imagen inválida'));
+                img.onerror = () => reject(new Error('invalid image'));
                 img.onload = () => {
                     const side = Math.min(img.width, img.height);
                     const canvas = document.createElement('canvas');
@@ -234,8 +174,8 @@
     function thinkingPhrases(text) {
         const pick = (list) => list[Math.floor(Math.random() * list.length)];
         const topical = [];
-        for (const [pattern, phrases] of PHRASES_BY_TOPIC) if (pattern.test(text || '')) topical.push(...phrases);
-        return [...new Set([pick(PHRASES_START), ...topical.slice(0, 3), pick(PHRASES_MIDDLE), pick(PHRASES_END)])];
+        for (const [pattern, phrases] of L('phrasesByTopic')) if (pattern.test(text || '')) topical.push(...phrases);
+        return [...new Set([pick(L('phrasesStart')), ...topical.slice(0, 3), pick(L('phrasesMiddle')), pick(L('phrasesEnd'))])];
     }
 
     function savePrefs() { localStorage.setItem(PREFS_KEY, JSON.stringify(state.prefs)); }
@@ -253,7 +193,7 @@
         const now = new Date();
         if (date.toDateString() === now.toDateString()) return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
         const yesterday = new Date(now); yesterday.setDate(now.getDate() - 1);
-        if (date.toDateString() === yesterday.toDateString()) return 'Ayer';
+        if (date.toDateString() === yesterday.toDateString()) return t('yesterday');
         return date.toLocaleDateString([], { day: '2-digit', month: '2-digit', year: '2-digit' });
     }
     const nowTime = () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -262,7 +202,7 @@
     // ---------- Bridge ----------
     async function api(name, ...args) {
         if (!window.pywebview || !window.pywebview.api || typeof window.pywebview.api[name] !== 'function') {
-            return { error: 'Puente de escritorio no disponible' };
+            return { error: t('bridge_missing') };
         }
         try {
             const result = await window.pywebview.api[name](...args);
@@ -283,11 +223,12 @@
 
     // ---------- Sidebar ----------
     function renderProjects() {
+        $('#project-chip-text').textContent = state.project ? baseName(state.project) : t('whole_pc');
         const list = $('#project-list');
         list.replaceChildren();
         const roots = (state.status && state.status.workspace_roots) || [];
         const all = [...new Set([...state.prefs.projects, ...roots])];
-        const whole = el('li', 'project-item' + (state.project === '' ? ' active' : ''), ICONS.system + '<span>Todo el equipo</span>');
+        const whole = el('li', 'project-item' + (state.project === '' ? ' active' : ''), ICONS.system + `<span>${escapeHtml(t('whole_pc'))}</span>`);
         whole.addEventListener('click', () => setProject(''));
         list.appendChild(whole);
         for (const path of all) {
@@ -300,7 +241,7 @@
 
     function setProject(path) {
         state.project = path;
-        $('#project-chip-text').textContent = path ? baseName(path) : 'Todo el equipo';
+        $('#project-chip-text').textContent = path ? baseName(path) : t('whole_pc');
         renderProjects();
         renderEmptyTitle();
     }
@@ -320,8 +261,8 @@
             row.innerHTML = `
                 <div class="thread-avatar">${initial}</div>
                 <div class="thread-main">
-                    <div class="thread-title">${escapeHtml(thread.title || 'Nueva tarea')}</div>
-                    <div class="thread-preview ${typing ? 'typing' : ''}">${typing ? 'trabajando…' : escapeHtml(thread.preview || '')}</div>
+                    <div class="thread-title">${escapeHtml(thread.title || t('new_task'))}</div>
+                    <div class="thread-preview ${typing ? 'typing' : ''}">${typing ? escapeHtml(t('working')) : escapeHtml(thread.preview || '')}</div>
                 </div>
                 <div class="thread-meta ${unread ? 'has-unread' : ''}">
                     <span class="thread-time">${escapeHtml(timeLabel(thread.updated_at))}</span>
@@ -359,7 +300,7 @@
 
     function greetingWord() {
         const hour = new Date().getHours();
-        return hour < 12 ? 'Buenos días' : hour < 19 ? 'Buenas tardes' : 'Buenas noches';
+        return t(hour < 12 ? 'good_morning' : hour < 19 ? 'good_afternoon' : 'good_evening');
     }
 
     // Welcome bubble for an empty task (like Ignite Chat): shown only, never stored in the thread nor sent to the model.
@@ -368,11 +309,11 @@
         if (!box) return;
         const name = state.status && state.status.profile && state.status.profile.name;
         const connected = new Set(((state.status && state.status.servers) || []).filter((s) => s.connected).map((s) => s.id));
-        const items = WELCOME_CAPABILITIES.filter(([id]) => !connected.size || connected.has(id));
+        const items = L('welcomeCapabilities').filter(([id]) => !connected.size || connected.has(id));
         const row = el('div', 'msg-row ai first');
         const bubble = el('div', 'bubble');
         const hello = el('p');
-        hello.textContent = `${greetingWord()}${name ? `, ${name}` : ''} 👋 Soy Autopilot, tu agente en esta PC. Esto es lo que puedo hacer por ti:`;
+        hello.textContent = t('welcome_intro', { greeting: greetingWord(), name: name ? `, ${name}` : '' });
         const list = el('ul');
         for (const [, text] of items) {
             const li = el('li');
@@ -384,9 +325,9 @@
             const link = el('u');
             link.id = 'empty-project';
             link.textContent = baseName(state.project);
-            ask.append('¿Qué hacemos en ', link, '?');
+            ask.append(t('welcome_project_before'), link, t('welcome_project_after'));
         } else {
-            ask.textContent = '¿Qué hacemos hoy? Escríbeme, mándame una nota de voz o elige una idea de abajo.';
+            ask.textContent = t('welcome_ask');
         }
         bubble.append(hello, list, ask);
         row.appendChild(bubble);
@@ -396,8 +337,10 @@
     function renderEmptyTitle() {
         renderWelcome();
         const box = $('#suggestions');
-        if (box && !box.childElementCount) {
-            for (const text of SUGGESTIONS) {
+        if (box && box.dataset.lang !== window.i18n.lang) {
+            box.replaceChildren();
+            box.dataset.lang = window.i18n.lang;
+            for (const text of L('suggestions')) {
                 const chip = el('button', 'suggestion');
                 chip.textContent = text;
                 chip.addEventListener('click', () => { $('#input').value = text; onInput(); $('#input').focus(); });
@@ -473,12 +416,12 @@
         const name = el('span', 'att-name');
         name.textContent = item.name || item.path;
         const meta = el('span', 'att-meta');
-        meta.textContent = kind === 'folder' ? 'Carpeta' : [String(item.name || '').split('.').pop().toUpperCase(), formatSize(item.size)].filter(Boolean).join(' · ');
+        meta.textContent = kind === 'folder' ? t('folder') : [String(item.name || '').split('.').pop().toUpperCase(), formatSize(item.size)].filter(Boolean).join(' · ');
         info.append(name, meta);
         chip.appendChild(info);
         if (onRemove) {
             const remove = el('button', 'att-remove', '&times;');
-            remove.title = 'Quitar';
+            remove.title = t('remove');
             remove.addEventListener('click', (ev) => { ev.stopPropagation(); onRemove(); });
             chip.appendChild(remove);
         }
@@ -498,7 +441,7 @@
     function addAttachments(items) {
         for (const item of items || []) {
             if (!item || !item.path || state.attachments.some((a) => a.path === item.path)) continue;
-            if (state.attachments.length >= MAX_ATTACHMENTS) { toast(`Máximo ${MAX_ATTACHMENTS} adjuntos por mensaje`); break; }
+            if (state.attachments.length >= MAX_ATTACHMENTS) { toast(t('max_attachments', { count: MAX_ATTACHMENTS })); break; }
             state.attachments.push(item);
         }
         renderAttachments();
@@ -522,12 +465,12 @@
 
     async function uploadFiles(files) {
         for (const file of files) {
-            if (file.size > MAX_UPLOAD_MB * 1024 * 1024) { toast(`${file.name} supera ${MAX_UPLOAD_MB} MB; adjúntalo desde su carpeta`); continue; }
+            if (file.size > MAX_UPLOAD_MB * 1024 * 1024) { toast(t('too_big', { name: file.name, mb: MAX_UPLOAD_MB })); continue; }
             try {
                 await attachFrom(api('upload_file', file.name, await readAsDataUrl(file)));
             } catch (err) {
                 console.warn('[attach] read failed', file.name, err);
-                toast(`No pude leer ${file.name}`);
+                toast(t('read_failed', { name: file.name }));
             }
         }
     }
@@ -535,7 +478,7 @@
     function pastedName(file) {
         if (file.name && file.name !== 'image.png') return file.name;
         const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '');
-        return `captura_${stamp}.${(file.type.split('/')[1] || 'png').replace('jpeg', 'jpg')}`;
+        return `${t('screenshot')}_${stamp}.${(file.type.split('/')[1] || 'png').replace('jpeg', 'jpg')}`;
     }
 
     function hasDraggedFiles(ev) {
@@ -603,6 +546,75 @@
         });
     }
 
+    // ---------- First-run setup (model keys through Azure CLI + Key Vault) ----------
+    function setStep(id, mode, detail) {
+        const step = $(`#${id}`);
+        step.className = `setup-step ${mode}`;
+        step.querySelector('.step-detail').textContent = detail;
+    }
+
+    function renderSetup() {
+        const s = state.setup || {};
+        $('#setup-overlay').hidden = !state.setupNeeded || state.setupDismissed;
+        if ($('#setup-overlay').hidden) return;
+        const job = s.job || '';
+        setStep('step-cli', job === 'install' ? 'busy' : (s.az_installed ? 'ok' : 'todo'),
+            t(job === 'install' ? 'setup_installing' : (s.az_installed ? 'setup_installed' : 'setup_not_installed')));
+        const vaultDenied = !!s.account && !s.vault_ok;
+        setStep('step-login', job === 'login' ? 'busy' : (s.account ? (vaultDenied ? 'bad' : 'ok') : 'todo'),
+            job === 'login' ? t('setup_login_busy')
+                : s.account ? (vaultDenied ? t('setup_denied', { account: s.account, vault: s.vault }) : s.account)
+                    : t('setup_login_hint'));
+        const ready = (s.providers_ready || []).join(', ');
+        setStep('step-vault', s.ready ? 'ok' : (s.vault_ok ? 'bad' : 'todo'),
+            s.ready ? t('setup_ready', { list: ready }) : s.vault_ok ? t('setup_missing', { provider: s.default_provider, vault: s.vault }) : t('setup_pending', { vault: s.vault || t('setup_your_vault') }));
+        $('#setup-install').hidden = !!s.az_installed;
+        $('#setup-login').hidden = !s.az_installed || (!!s.account && !vaultDenied);
+        $('#setup-login').textContent = t(vaultDenied ? 'setup_switch' : 'setup_login');
+        $('#setup-install').disabled = $('#setup-login').disabled = $('#setup-recheck').disabled = !!job;
+        $('#setup-download').hidden = !!s.az_installed;
+        $('#setup-error').hidden = !s.job_error;
+        $('#setup-error').textContent = s.job_error || '';
+    }
+
+    async function checkSetup(full) {
+        const result = await api('setup_status', !!full);
+        if (result.error) {
+            if (result.offline) setTimeout(() => checkSetup(full), SETUP_POLL_MS * 3);
+            return;
+        }
+        state.setup = result;
+        if (!result.ready) state.setupNeeded = true;
+        renderSetup();
+        if (result.job) { setTimeout(() => checkSetup(true), SETUP_POLL_MS); return; }
+        if (result.ready && state.setupNeeded) finishSetup();
+    }
+
+    async function finishSetup() {
+        setStep('step-vault', 'busy', t('setup_restarting'));
+        const restarted = await api('restart_engine');
+        state.setupNeeded = false;
+        renderSetup();
+        toast(t(restarted === true ? 'setup_done' : 'setup_reopen'));
+        refreshStatus();
+    }
+
+    function wireSetup() {
+        const startJob = async (name) => {
+            const result = await api(name);
+            if (result.error) { toast(result.error); return; }
+            checkSetup(true);
+        };
+        $('#setup-install').addEventListener('click', () => startJob('setup_install_cli'));
+        $('#setup-login').addEventListener('click', () => startJob('setup_login'));
+        $('#setup-recheck').addEventListener('click', () => {
+            setStep('step-vault', 'busy', t('setup_checking'));
+            checkSetup(true);
+        });
+        $('#setup-later').addEventListener('click', () => { state.setupDismissed = true; renderSetup(); });
+        $('#setup-download').addEventListener('click', () => api('open_external', (state.setup && state.setup.download_url) || 'https://aka.ms/installazurecliwindowsx64'));
+    }
+
     function setTicks(row, mode) {
         if (!row || !row.ticksNode) return;
         row.ticksNode.className = 'ticks' + (mode === 'read' ? ' read' : '');
@@ -655,11 +667,11 @@
             <div class="step-head">
                 <span class="step-icon">${ICONS[server] || ICONS.plug}</span>
                 <span class="step-name"><b>${escapeHtml(server)}</b> · ${escapeHtml(tool)}</span>
-                <span class="chip running">${done ? '' : 'en curso'}</span>
+                <span class="chip running">${done ? '' : escapeHtml(t('step_running'))}</span>
             </div>
             <div class="step-body">
-                <div class="step-label">Entrada</div><pre class="step-in"></pre>
-                <div class="step-label">Resultado</div><pre class="step-out">…</pre>
+                <div class="step-label">${escapeHtml(t('step_input'))}</div><pre class="step-in"></pre>
+                <div class="step-label">${escapeHtml(t('step_result'))}</div><pre class="step-out">…</pre>
             </div>`;
         node.querySelector('.step-in').textContent = data.input || '';
         node.querySelector('.step-head').addEventListener('click', () => node.classList.toggle('open'));
@@ -674,7 +686,7 @@
     function finishStep(node, status, output) {
         if (!node) return;
         const chip = node.querySelector('.chip');
-        const labels = { ok: 'listo', error: 'error', denied: 'rechazado' };
+        const labels = { ok: t('step_ok'), error: t('step_error'), denied: t('step_denied') };
         chip.className = `chip ${status}`;
         chip.textContent = labels[status] || status;
         node.querySelector('.step-out').textContent = output || '';
@@ -703,7 +715,7 @@
         }
         if (Array.isArray(value)) span.textContent = value.map((item) => (typeof item === 'object' ? JSON.stringify(item) : String(item))).join(', ');
         else if (value && typeof value === 'object') span.textContent = JSON.stringify(value);
-        else if (typeof value === 'boolean') span.textContent = value ? 'sí' : 'no';
+        else if (typeof value === 'boolean') span.textContent = t(value ? 'yes' : 'no');
         else span.textContent = String(value);
         return span;
     }
@@ -711,7 +723,7 @@
     function markApprovalResolved(node, approved) {
         if (!node || node.classList.contains('resolved')) return;
         node.classList.add('resolved', approved ? 'approved' : 'denied');
-        node.querySelector('.approval-outcome').textContent = approved ? '✔ Aprobado' : '✖ Rechazado';
+        node.querySelector('.approval-outcome').textContent = t(approved ? 'approved' : 'denied');
         node.addEventListener('click', (event) => {
             if (event.target.closest('summary, .approval-tech')) return;
             node.classList.toggle('open');
@@ -728,15 +740,15 @@
                 <span class="approval-outcome"></span>
             </div>
             <div class="approval-args"></div>
-            <details class="approval-tech"><summary>Detalles técnicos</summary><pre></pre></details>
+            <details class="approval-tech"><summary>${escapeHtml(t('tech_details'))}</summary><pre></pre></details>
             <div class="approval-actions">
-                <button class="btn ghost" data-ok="0">Rechazar</button>
-                <button class="btn primary" data-ok="1">Aprobar</button>
+                <button class="btn ghost" data-ok="0">${escapeHtml(t('deny'))}</button>
+                <button class="btn primary" data-ok="1">${escapeHtml(t('approve'))}</button>
             </div>`;
         const tool = data.tool || String(data.name || '').split('__')[1] || data.name;
         const serverTitle = data.server_title || data.server || String(data.name || '').split('__')[0];
-        node.querySelector('.approval-title').textContent = ACTION_LABELS[data.name] || data.description || `Usar ${tool} en ${serverTitle}`;
-        node.querySelector('.approval-sub').textContent = [serverTitle, RISK_NOTES[data.risk]].filter(Boolean).join(' · ');
+        node.querySelector('.approval-title').textContent = L('actionLabels')[data.name] || data.description || t('use_tool', { tool, server: serverTitle });
+        node.querySelector('.approval-sub').textContent = [serverTitle, L('riskNotes')[data.risk]].filter(Boolean).join(' · ');
         const args = approvalArguments(data);
         const box = node.querySelector('.approval-args');
         if (args && typeof args === 'object') {
@@ -744,7 +756,7 @@
                 if (HIDDEN_ARGS.has(key) || value === '' || value == null) continue;
                 const row = el('div', 'approval-row');
                 const label = el('span', 'approval-label');
-                label.textContent = ARG_LABELS[key] || key.replace(/_/g, ' ');
+                label.textContent = L('argLabels')[key] || key.replace(/_/g, ' ');
                 row.append(label, argumentValueNode(key, value));
                 box.appendChild(row);
             }
@@ -796,7 +808,7 @@
     function buildVoiceNote(audioUrl, durationSeconds, loader) {
         const wrap = el('div', 'voice-note');
         wrap.innerHTML = `
-            <button class="voice-play" title="Reproducir">${PLAY_ICON}</button>
+            <button class="voice-play" title="${escapeHtml(t('play'))}">${PLAY_ICON}</button>
             <div class="voice-wave">${VOICE_BARS.map((h) => `<i style="height:${h}px"></i>`).join('')}</div>
             <div class="voice-side"><span class="voice-mic">${MIC_ICON}</span><span class="voice-speed">1x</span></div>`;
         const bars = [...wrap.querySelectorAll('.voice-wave i')];
@@ -821,7 +833,7 @@
         playBtn.addEventListener('click', async () => {
             if (!loaded) {
                 const src = await loader();
-                if (!src) { toast('Esta nota de voz ya no está guardada.'); return; }
+                if (!src) { toast(t('voice_gone')); return; }
                 audio.src = src;
                 loaded = true;
             }
@@ -895,8 +907,8 @@
     let micStream = null;
 
     async function getMicStream() {
-        if (micStream && micStream.getAudioTracks().some((t) => t.readyState === 'live')) {
-            micStream.getAudioTracks().forEach((t) => { t.enabled = true; });
+        if (micStream && micStream.getAudioTracks().some((track) => track.readyState === 'live')) {
+            micStream.getAudioTracks().forEach((track) => { track.enabled = true; });
             return micStream;
         }
         micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
@@ -904,7 +916,7 @@
     }
 
     function releaseMic() {
-        if (micStream) micStream.getTracks().forEach((t) => t.stop());
+        if (micStream) micStream.getTracks().forEach((track) => track.stop());
         micStream = null;
     }
 
@@ -934,11 +946,10 @@
         } catch (err) {
             console.warn('[voice] microphone unavailable', err);
             state.voiceLoop = false;
-            toast('No pude usar el micrófono. Revisa los permisos de micrófono de Windows.');
+            toast(t('mic_failed'));
             if (state.callActive) endCall();
             return;
         }
-        if (!opts.fromLoop) state.voiceLoop = true;
         const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
         const recorder = new MediaRecorder(stream, { mimeType: mime });
         const chunks = [];
@@ -970,7 +981,7 @@
         }, 50);
         state.recorder = rec;
         recorder.start(250);
-        setCallStatus('Escuchando…');
+        setCallStatus(t('listening'));
         if (!state.callActive) {
             $('#composer').classList.add('recording');
             $('#recording-bar').hidden = false;
@@ -997,18 +1008,20 @@
         const seconds = (Date.now() - rec.started) / 1000;
         const blob = new Blob(rec.chunks, { type: rec.mime });
         if (!rec.hasSpoken || seconds < 0.6 || blob.size < 1500) {
-            // Silent capture: keep listening in the loop / call, like Ignite Chat.
-            if (state.voiceLoop || state.callActive) setTimeout(() => startRecording({ fromLoop: true }), 250);
+            // Silent capture: a call keeps listening; a single voice note just ends.
+            if (state.callActive) setTimeout(() => startRecording({ fromLoop: true }), 250);
+            else releaseMic();
             return;
         }
-        setCallStatus('Pensando…');
+        if (!state.callActive) releaseMic();
+        setCallStatus(t('thinking'));
         const row = appendVoiceBubble(URL.createObjectURL(blob), seconds, null, { ticks: 'sent' });
         const result = await api('transcribe', await blobToBase64(blob), rec.mime);
         const text = (result && result.text || '').trim();
         if (result.error || !text) {
             row.remove();
-            toast(result.error || 'No se entendió el audio. Inténtalo de nuevo.');
-            if (state.voiceLoop || state.callActive) setTimeout(() => startRecording({ fromLoop: true }), 400);
+            toast(result.error || t('not_understood'));
+            if (state.callActive) setTimeout(() => startRecording({ fromLoop: true }), 400);
             return;
         }
         send(text, { voice: true, userRow: row, voiceId: result.voice_id || '', seconds });
@@ -1067,7 +1080,7 @@
         $('#call-wave').replaceChildren();
         const started = Date.now();
         state.callTimer = setInterval(() => { $('#call-timer').textContent = fmtDuration((Date.now() - started) / 1000); }, 500);
-        setCallStatus(state.run ? 'Pensando…' : 'Escuchando…');
+        setCallStatus(t(state.run ? 'thinking' : 'listening'));
         if (!state.run) startRecording({ fromLoop: true });
     }
 
@@ -1088,10 +1101,10 @@
     // ---------- Read replies aloud (speechSynthesis, like Ignite Chat) ----------
     function plainForSpeech(markdown) {
         return String(markdown || '')
-            .replace(/```[\s\S]*?```/g, ' (bloque de código) ')
+            .replace(/```[\s\S]*?```/g, ` ${t('code_block')} `)
             .replace(/`([^`]+)`/g, '$1')
             .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
-            .replace(/https?:\/\/\S+/g, 'enlace')
+            .replace(/https?:\/\/\S+/g, t('link'))
             .replace(/[*_#>|~]/g, '')
             .replace(/\s+/g, ' ')
             .trim();
@@ -1101,7 +1114,7 @@
         const clean = plainForSpeech(text);
         const finish = () => { state.speaking = false; stopBargeInMonitor(); if (onDone) onDone(); };
         if (!window.speechSynthesis || !(state.prefs.tts || state.callActive) || !clean) { finish(); return; }
-        const lang = (state.status && state.status.profile && state.status.profile.language) || 'es';
+        const lang = window.i18n.lang;
         const utterance = new SpeechSynthesisUtterance(clean);
         const voices = window.speechSynthesis.getVoices();
         utterance.voice = voices.find((v) => v.lang && v.lang.toLowerCase().startsWith(lang) && /natural|online/i.test(v.name))
@@ -1110,7 +1123,7 @@
         utterance.onend = finish;
         utterance.onerror = finish;
         state.speaking = true;
-        setCallStatus('Hablando…');
+        setCallStatus(t('speaking'));
         window.speechSynthesis.cancel();
         window.speechSynthesis.speak(utterance);
         setTimeout(startBargeInMonitor, 700);
@@ -1119,7 +1132,7 @@
     function renderTtsButton() {
         const btn = $('#tts-btn');
         btn.classList.toggle('on', !!state.prefs.tts);
-        btn.title = state.prefs.tts ? 'Leer en voz alta las respuestas a tus notas de voz (activado)' : 'Leer respuestas en voz alta (desactivado)';
+        btn.title = t(state.prefs.tts ? 'tts_on' : 'tts_off');
     }
 
     function renderTranscript(transcript) {
@@ -1142,7 +1155,8 @@
         const data = await api('thread', threadId);
         if (data.error) { toast(data.error); return; }
         $('#chat-header').hidden = false;
-        $('#chat-title-text').textContent = data.title || 'Tarea';
+        $('#chat-title-text').textContent = data.title || t('task');
+        $('#chat-title-text').dataset.placeholder = '0';
         setHeaderAvatar(data.model);
         setProject(data.project || '');
         renderTranscript(data.transcript);
@@ -1153,6 +1167,8 @@
     function newTask() {
         state.threadId = '';
         $('#chat-header').hidden = true;
+        $('#chat-title-text').textContent = t('new_task');
+        $('#chat-title-text').dataset.placeholder = '1';
         clearMessages();
         const empty = $('#empty-state');
         if (empty) empty.hidden = false;
@@ -1166,7 +1182,7 @@
         const sub = $('#chat-sub');
         const running = state.run && state.run.threadId === state.threadId;
         sub.className = 'chat-sub' + (running ? (state.run.waiting ? ' waiting' : ' typing') : '');
-        sub.textContent = running ? (state.run.waiting ? 'esperando tu aprobación…' : 'escribiendo…') : (state.project ? baseName(state.project) : 'en línea');
+        sub.textContent = running ? t(state.run.waiting ? 'waiting_approval' : 'typing') : (state.project ? baseName(state.project) : t('online'));
         $('#cancel-run-btn').hidden = !running;
         const send = $('#send-btn');
         send.classList.toggle('stop', false);
@@ -1177,7 +1193,7 @@
         const input = $('#input');
         const voice = typeof voiceText === 'string';
         const attachments = state.attachments.slice();
-        const text = (voice ? voiceText.trim() : input.value.trim()) || (attachments.length ? ATTACH_DEFAULT_TEXT : '');
+        const text = (voice ? voiceText.trim() : input.value.trim()) || (attachments.length ? t('attach_default_text') : '');
         if (!text || state.run) return;
         window.speechSynthesis && window.speechSynthesis.cancel();
         if (!voice) input.value = '';
@@ -1204,8 +1220,9 @@
         state.phraseIndex = 0;
         setHeaderAvatar((selectedModel() || {}).id);
         $('#chat-header').hidden = false;
-        if ($('#chat-title-text').textContent === 'Nueva tarea' || !state.threads.some((t) => t.id === result.thread_id)) {
+        if ($('#chat-title-text').dataset.placeholder !== '0' || !state.threads.some((item) => item.id === result.thread_id)) {
             $('#chat-title-text').textContent = text.slice(0, 60);
+            $('#chat-title-text').dataset.placeholder = '0';
         }
         showTyping();
         updateHeaderStatus();
@@ -1250,7 +1267,7 @@
             case 'tool_call': {
                 appendStep(data, false);
                 const server = data.server || String(data.name || '').split('__')[0];
-                state.toolPhrase = SERVER_PHRASES[server] || `Usando ${server}…`;
+                state.toolPhrase = L('serverPhrases')[server] || t('using_server', { server });
                 if (!data.needs_approval) showTyping(state.toolPhrase);
                 break;
             }
@@ -1294,7 +1311,7 @@
         const box = $('#activity-list');
         const items = await api('activity');
         box.replaceChildren();
-        if (!Array.isArray(items) || !items.length) { box.appendChild(el('div', 'card-sub', 'Todavía no hay actividad.')); return; }
+        if (!Array.isArray(items) || !items.length) { box.appendChild(el('div', 'card-sub', escapeHtml(t('no_activity')))); return; }
         state.prefs.lastActivitySeen = Math.max(...items.map((i) => i.id));
         savePrefs();
         $('#activity-badge').hidden = true;
@@ -1303,7 +1320,7 @@
             node.innerHTML = `
                 <div class="activity-icon ${escapeHtml(item.kind)}">${item.kind === 'watcher' ? ICONS.eye : ICONS.bolt}</div>
                 <div><div class="activity-title"></div><div class="activity-detail"></div></div>
-                <div class="activity-meta">${escapeHtml(timeLabel(item.at))}<br>${item.emailed ? '✉ enviado' : ''}</div>`;
+                <div class="activity-meta">${escapeHtml(timeLabel(item.at))}<br>${item.emailed ? escapeHtml(t('emailed')) : ''}</div>`;
             node.querySelector('.activity-title').textContent = item.title;
             node.querySelector('.activity-detail').textContent = item.detail;
             node.addEventListener('click', () => node.classList.toggle('open'));
@@ -1315,7 +1332,7 @@
         const box = $('#connector-list');
         box.replaceChildren();
         const servers = (state.status && state.status.servers) || [];
-        if (!servers.length) box.appendChild(el('div', 'card-sub', 'Sin conectores (¿motor apagado?).'));
+        if (!servers.length) box.appendChild(el('div', 'card-sub', escapeHtml(t('no_connectors'))));
         for (const server of servers) {
             const card = el('div', 'card');
             card.innerHTML = `
@@ -1324,7 +1341,7 @@
                 <div class="card-sub"></div><div class="tool-tags"></div>`;
             card.querySelector('.card-title').textContent = server.title || server.id;
             card.querySelector('.card-sub').textContent = server.connected
-                ? `${server.transport} · ${server.tools.length} herramientas` : `Desconectado: ${server.error || 'sin detalle'}`;
+                ? t('connector_tools', { transport: server.transport, count: server.tools.length }) : t('disconnected', { error: server.error || t('no_detail') });
             const tags = card.querySelector('.tool-tags');
             for (const tool of server.tools || []) {
                 const tag = el('span', `tool-tag risk-${escapeHtml(tool.risk)}`);
@@ -1349,23 +1366,68 @@
         const watchers = status.watchers || {};
         const healthCard = el('div', 'card');
         let disks = '';
-        for (const [mount, pct] of Object.entries(health.disks || {})) disks += meter(`Disco ${mount}`, pct, 90);
-        healthCard.innerHTML = `<div class="card-head"><span class="step-icon">${ICONS.system}</span><span class="card-title">Salud del equipo</span></div>`
+        for (const [mount, pct] of Object.entries(health.disks || {})) disks += meter(t('disk', { mount }), pct, 90);
+        healthCard.innerHTML = `<div class="card-head"><span class="step-icon">${ICONS.system}</span><span class="card-title">${escapeHtml(t('health_title'))}</span></div>`
             + meter('CPU', health.cpu, 90) + meter('RAM', health.memory, 92) + disks;
         box.appendChild(healthCard);
-        const labels = { ignite: ['Ignite API', 'Cada archivo procesado por Ignite API te llega por correo.'], folders: ['Carpetas', 'Archivos nuevos o modificados.'], health: ['Alertas de salud', 'Disco lleno o RAM al límite.'] };
+        const labels = { ignite: [t('watch_ignite'), t('watch_ignite_sub')], folders: [t('watch_folders'), t('watch_folders_sub')], health: [t('watch_health'), t('watch_health_sub')] };
         for (const [key, info] of Object.entries(watchers)) {
-            if (key.startsWith('mcp:')) labels[key] = [info.title || key.slice(4), info.description || 'Vigilante de un conector MCP.'];
+            if (key.startsWith('mcp:')) labels[key] = [info.title || key.slice(4), info.description || t('watch_mcp_sub')];
         }
         for (const [key, [title, sub]] of Object.entries(labels)) {
             const info = watchers[key];
             const card = el('div', 'card');
             card.innerHTML = `<div class="card-head"><span class="step-icon">${ICONS.eye}</span><span class="card-title"></span><span class="status-dot ${info ? (info.ok ? 'ok' : 'bad') : ''}"></span></div><div class="card-sub"></div><div class="card-sub err"></div>`;
             card.querySelector('.card-title').textContent = title;
-            card.querySelector('.card-sub').textContent = info ? `${sub} Última revisión ${timeLabel(info.last_run)}.` : `${sub} Iniciando…`;
+            card.querySelector('.card-sub').textContent = info ? t('last_check', { sub, time: timeLabel(info.last_run) }) : t('starting', { sub });
             card.querySelector('.err').textContent = info && info.error ? info.error : '';
             box.appendChild(card);
         }
+    }
+
+    // ---------- Language (installer choice by default, switchable here) ----------
+    function refreshLanguage() {
+        window.i18n.applyI18n();
+        renderTtsButton();
+        renderProjects();
+        renderThreads();
+        renderEmptyTitle();
+        renderAttachments();
+        renderSetup();
+        updateHeaderStatus();
+        if (state.status) {
+            const tools = (state.status.servers || []).reduce((sum, s) => sum + (s.connected ? s.tools.length : 0), 0);
+            $('#tools-chip').textContent = t('tools_count', { count: tools });
+        }
+        if ($('#chat-title-text').dataset.placeholder !== '0') $('#chat-title-text').textContent = t('new_task');
+        if (document.querySelector('#view-settings.active')) renderSettings();
+        if (document.querySelector('#view-monitors.active')) renderMonitors();
+        if (document.querySelector('#view-connectors.active')) renderConnectors();
+    }
+
+    function syncLanguage(profile) {
+        const language = profile && profile.language;
+        if (language && window.i18n.setLang(language)) refreshLanguage();
+    }
+
+    function languageRow() {
+        const row = el('div', 'form-row', `<span class="card-sub">${escapeHtml(t('language'))}</span><div class="lang-switch"></div>`);
+        const box = row.querySelector('.lang-switch');
+        for (const [code, label] of [['en', 'English'], ['es', 'Español']]) {
+            const btn = el('button', 'lang-option' + (window.i18n.lang === code ? ' active' : ''));
+            btn.textContent = label;
+            btn.addEventListener('click', async () => {
+                if (window.i18n.lang === code) return;
+                const result = await api('set_language', code);
+                if (result.error || !result.profile) { toast(t('language_failed')); return; }
+                if (state.status) state.status.profile = result.profile;
+                syncLanguage(result.profile);
+                renderSettings();
+                toast(t('language_saved'));
+            });
+            box.appendChild(btn);
+        }
+        return row;
     }
 
     function renderSettings() {
@@ -1373,26 +1435,26 @@
         const profile = (state.status && state.status.profile) || {};
         box.replaceChildren();
         if (state.status && !state.status.email_configured) {
-            box.appendChild(el('div', 'notice', 'Para que Autopilot te escriba y lea tu Gmail, crea una <b>contraseña de aplicación</b> en tu cuenta de Google y guárdala en Key Vault <code>kvigniteautopilot</code> como <code>AUTOPILOT-SMTP-PASSWORD</code>.'));
+            box.appendChild(el('div', 'notice', t('notice_email')));
         }
         if (state.status && !state.status.memory_ready) {
-            box.appendChild(el('div', 'notice', 'La memoria en Neon aún no está lista (revisa <code>AUTOPILOT-DATABASE-URL</code>).'));
+            box.appendChild(el('div', 'notice', t('notice_memory')));
         }
         const rows = [
-            ['Nombre', escapeHtml(profile.name || '')],
-            ['Correo de avisos', escapeHtml(profile.email || '')],
-            ['Idioma', escapeHtml(profile.language || '')],
-            ['Modelo', escapeHtml((state.status && state.status.model) || '')],
+            [t('name'), escapeHtml(profile.name || '')],
+            [t('notify_email'), escapeHtml(profile.email || '')],
+            [t('model'), escapeHtml((state.status && state.status.model) || '')],
         ];
-        for (const [label, value] of rows) box.appendChild(el('div', 'form-row', `<span class="card-sub">${label}</span><span>${value || '—'}</span>`));
-        const photoRow = el('div', 'form-row', '<span class="card-sub">Tu foto</span><div class="photo-edit"><div class="photo-preview" id="photo-preview"></div><button class="btn ghost" id="photo-change">Cambiar foto</button><button class="btn ghost" id="photo-remove">Quitar</button><input type="file" id="photo-input" accept="image/*" hidden></div>');
+        for (const [label, value] of rows) box.appendChild(el('div', 'form-row', `<span class="card-sub">${escapeHtml(label)}</span><span>${value || '—'}</span>`));
+        box.appendChild(languageRow());
+        const photoRow = el('div', 'form-row', `<span class="card-sub">${escapeHtml(t('your_photo'))}</span><div class="photo-edit"><div class="photo-preview" id="photo-preview"></div><button class="btn ghost" id="photo-change">${escapeHtml(t('change_photo'))}</button><button class="btn ghost" id="photo-remove">${escapeHtml(t('remove'))}</button><input type="file" id="photo-input" accept="image/*" hidden></div>`);
         box.appendChild(photoRow);
         const preview = photoRow.querySelector('#photo-preview');
         const photo = localStorage.getItem(AVATAR_KEY) || '';
         if (photo.startsWith('data:image/')) {
             const img = el('img');
             img.src = photo;
-            img.alt = 'Tu foto';
+            img.alt = t('your_photo');
             preview.appendChild(img);
         } else {
             preview.textContent = (profile.name || 'J').charAt(0).toUpperCase();
@@ -1406,7 +1468,7 @@
                 localStorage.setItem(AVATAR_KEY, await resizePhoto(file));
             } catch (err) {
                 console.warn('[avatar] photo rejected', err);
-                toast('No pude usar esa imagen.');
+                toast(t('bad_image'));
                 return;
             }
             renderUserAvatar();
@@ -1417,7 +1479,7 @@
             renderUserAvatar();
             renderSettings();
         });
-        const accentRow = el('div', 'form-row', '<span class="card-sub">Color de acento</span><div class="swatches"></div>');
+        const accentRow = el('div', 'form-row', `<span class="card-sub">${escapeHtml(t('accent'))}</span><div class="swatches"></div>`);
         const swatches = accentRow.querySelector('.swatches');
         for (const color of ACCENTS) {
             const sw = el('button', 'swatch' + (color === state.prefs.accent ? ' active' : ''));
@@ -1426,8 +1488,8 @@
             swatches.appendChild(sw);
         }
         box.appendChild(accentRow);
-        const stepsRow = el('div', 'form-row', '<span class="card-sub">Pasos de herramientas</span>');
-        const stepsToggle = el('label', 'approve-toggle', `<input type="checkbox" ${state.prefs.showSteps ? 'checked' : ''}><span class="toggle-track"><span class="toggle-thumb"></span></span><span>Mostrar en el chat</span>`);
+        const stepsRow = el('div', 'form-row', `<span class="card-sub">${escapeHtml(t('tool_steps'))}</span>`);
+        const stepsToggle = el('label', 'approve-toggle', `<input type="checkbox" ${state.prefs.showSteps ? 'checked' : ''}><span class="toggle-track"><span class="toggle-thumb"></span></span><span>${escapeHtml(t('show_in_chat'))}</span>`);
         stepsToggle.querySelector('input').addEventListener('change', (ev) => {
             state.prefs.showSteps = ev.target.checked;
             savePrefs();
@@ -1435,7 +1497,7 @@
         });
         stepsRow.appendChild(stepsToggle);
         box.appendChild(stepsRow);
-        box.appendChild(el('div', 'card-sub', 'Nombre, correo e idioma se cambian en <code>%LOCALAPPDATA%\\IgniteAutopilot\\.env</code> (AUTOPILOT_USER_NAME, AUTOPILOT_USER_EMAIL, AUTOPILOT_LANGUAGE).'));
+        box.appendChild(el('div', 'card-sub', t('settings_note')));
     }
 
     // ---------- Status ----------
@@ -1449,10 +1511,11 @@
             return;
         }
         state.status = status;
+        syncLanguage(status.profile);
         dot.className = 'engine-dot online';
-        dot.title = `Motor ${status.version} en línea`;
+        dot.title = t('engine_online', { version: status.version });
         const tools = (status.servers || []).reduce((sum, s) => sum + (s.connected ? s.tools.length : 0), 0);
-        $('#tools-chip').textContent = `${tools} herramientas`;
+        $('#tools-chip').textContent = t('tools_count', { count: tools });
         renderModelPicker();
         renderUserAvatar();
         renderProjects();
@@ -1482,7 +1545,7 @@
         $('#call-mute').addEventListener('click', () => {
             state.muted = !state.muted;
             $('#call-mute').classList.toggle('muted', state.muted);
-            setCallStatus(state.muted ? 'Micrófono silenciado' : 'Escuchando…');
+            setCallStatus(t(state.muted ? 'mic_muted' : 'listening'));
         });
         $('#model-label').addEventListener('click', (ev) => { ev.stopPropagation(); $('#model-menu').hidden = !$('#model-menu').hidden; });
         document.addEventListener('click', (ev) => { if (!ev.target.closest('.model-picker')) $('#model-menu').hidden = true; });
@@ -1520,17 +1583,20 @@
         $('#add-project-btn').addEventListener('click', addFolder);
         $('#project-chip').addEventListener('click', addFolder);
         wireAttachments();
+        wireSetup();
         document.addEventListener('click', (ev) => { if (ev.target && ev.target.id === 'empty-project') addFolder(); });
     }
 
     async function bootstrap() {
         applyTheme();
         wire();
+        renderProjects();
         renderTtsButton();
         onInput();
         renderEmptyTitle();
         await refreshStatus();
         await refreshThreads();
+        checkSetup(false);
         setInterval(refreshStatus, STATUS_POLL_MS);
         $('#input').focus();
     }

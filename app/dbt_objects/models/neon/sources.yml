@@ -1,0 +1,78 @@
+version: 2
+
+sources:
+  - name: ignite_flow
+    description: "Flujo de pagos compartido (Neon), escrito por Ignite Autopilot: correos, documentos, extracciones y conciliaciones."
+    schema: ignite_flow
+    tables:
+      - name: batches
+        description: "Lotes (pilas de documentos procesados juntos)."
+        columns:
+          - name: id
+            data_tests: [unique, not_null]
+      - name: inbound_messages
+        description: "Correos leídos y su veredicto (aceptado o rechazado con motivo)."
+        columns:
+          - name: id
+            data_tests: [unique, not_null]
+          - name: status
+            data_tests:
+              - accepted_values:
+                  arguments:
+                    values: ["accepted", "rejected"]
+      - name: documents
+        description: "Documentos únicos por SHA-256 (correo, chat, carpeta o Ignite API)."
+        columns:
+          - name: id
+            data_tests: [unique, not_null]
+          - name: sha256
+            data_tests: [unique, not_null]
+          - name: batch_id
+            data_tests:
+              - relationships:
+                  arguments:
+                    to: source('ignite_flow', 'batches')
+                    field: id
+      - name: extractions
+        description: "Datos clave extraídos por Ignite API de cada documento."
+        columns:
+          - name: document_id
+            data_tests:
+              - unique
+              - relationships:
+                  arguments:
+                    to: source('ignite_flow', 'documents')
+                    field: id
+          - name: ignite_extraction_id
+            data_tests:
+              - relationships:
+                  arguments:
+                    to: source('ignite', 'extractions')
+                    field: id
+      - name: reconciliation_sources
+        description: "Fuentes del usuario contra las que se concilia (ERP, banco)."
+      - name: reconciliation_runs
+        description: "Cada conciliación ejecutada."
+      - name: reconciliation_matches
+        description: "Resultado de cada factura / pago en una conciliación."
+        columns:
+          - name: run_id
+            data_tests:
+              - relationships:
+                  arguments:
+                    to: source('ignite_flow', 'reconciliation_runs')
+                    field: id
+          - name: outcome
+            data_tests:
+              - accepted_values:
+                  arguments:
+                    values: ["matched", "review", "pending", "unidentified", "validated", "not_in_registry"]
+
+  - name: ignite
+    description: "RAG de Ignite API (Neon): cada extracción que procesó, de cualquier cliente."
+    schema: ignite
+    tables:
+      - name: extractions
+        columns:
+          - name: id
+            data_tests: [unique, not_null]

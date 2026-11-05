@@ -1,0 +1,70 @@
+version: 2
+
+sources:
+  - name: erp
+    description: "Cuentas por pagar del ERP (SQL Server local, base IgniteConciliacion, esquema ap). Las escriben los procedimientos ap.usp_*."
+    database: IgniteConciliacion
+    schema: ap
+    tables:
+      - name: proveedores
+        description: "Proveedores, únicos por RUC."
+        columns:
+          - name: proveedor_id
+            data_tests: [unique, not_null]
+          - name: ruc
+            data_tests: [unique, not_null]
+      - name: cuentas_bancarias
+        description: "Cuentas bancarias propias desde donde se paga."
+        columns:
+          - name: cuenta_id
+            data_tests: [unique, not_null]
+      - name: facturas
+        description: "Facturas por pagar (total = subtotal + IGV, columna calculada)."
+        columns:
+          - name: factura_id
+            data_tests: [unique, not_null]
+          - name: proveedor_id
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('erp', 'proveedores')
+                    field: proveedor_id
+          - name: estado
+            data_tests:
+              - accepted_values:
+                  arguments:
+                    values: ["pendiente", "parcial", "pagada", "anulada"]
+      - name: movimientos_bancarios
+        description: "Movimientos del extracto bancario (ingresos y egresos)."
+        columns:
+          - name: movimiento_id
+            data_tests: [unique, not_null]
+          - name: cuenta_id
+            data_tests:
+              - relationships:
+                  arguments:
+                    to: source('erp', 'cuentas_bancarias')
+                    field: cuenta_id
+          - name: tipo
+            data_tests:
+              - accepted_values:
+                  arguments:
+                    values: ["ingreso", "egreso"]
+      - name: pagos
+        description: "Pagos programados o ejecutados de cada factura, vinculados al movimiento que los cubre."
+        columns:
+          - name: pago_id
+            data_tests: [unique, not_null]
+          - name: factura_id
+            data_tests:
+              - relationships:
+                  arguments:
+                    to: source('erp', 'facturas')
+                    field: factura_id
+          - name: movimiento_id
+            data_tests:
+              - relationships:
+                  arguments:
+                    to: source('erp', 'movimientos_bancarios')
+                    field: movimiento_id

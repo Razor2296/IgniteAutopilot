@@ -1,0 +1,28 @@
+# No secrets here: SQL Server uses Windows authentication; Neon comes from environment variables
+# that run_dbt.ps1 fills from Key Vault (AUTOPILOT-DATABASE-URL) for the current session only.
+ignite_conciliacion:
+  target: erp
+  outputs:
+    erp:
+      type: sqlserver
+      driver: "ODBC Driver 18 for SQL Server"
+      # lpc: = shared memory (same as SSMS locally); TCP/IP is off by default in SQL Server Developer.
+      # port 0 keeps the port out of the connection string (set DBT_SQLSERVER_HOST=localhost,1433 to use TCP).
+      server: "{{ env_var('DBT_SQLSERVER_HOST', 'lpc:localhost') }}"
+      port: 0
+      database: IgniteConciliacion
+      schema: rpt
+      windows_login: true
+      encrypt: true
+      trust_cert: true
+      threads: 4
+    neon:
+      type: postgres
+      host: "{{ env_var('DBT_NEON_HOST', '') }}"
+      user: "{{ env_var('DBT_NEON_USER', '') }}"
+      password: "{{ env_var('DBT_NEON_PASSWORD', '') }}"
+      port: 5432
+      dbname: "{{ env_var('DBT_NEON_DBNAME', 'neondb') }}"
+      schema: rpt_conciliacion
+      sslmode: require
+      threads: 4
