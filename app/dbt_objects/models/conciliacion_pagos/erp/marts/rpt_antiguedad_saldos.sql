@@ -2,7 +2,7 @@
 with pendientes as (
     select ruc, proveedor, moneda, total, datediff(day, fecha_emision, cast(getdate() as date)) as dias
     from {{ ref('rpt_conciliacion') }}
-    where resultado in ('PENDIENTE DE PAGO', 'VENCIDA SIN PAGO')
+    where resultado_codigo in ('PENDING', 'OVERDUE')
 )
 
 select

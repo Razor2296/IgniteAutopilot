@@ -38,10 +38,8 @@ CHILD_ENV_ALLOWLIST = (
 """Parent env vars a stdio MCP server inherits; secrets are only passed explicitly."""
 
 TOOL_CALL_TIMEOUT_SECONDS = 300
-"""Upper bound for one MCP tool call (a registry entry may raise it with `tool_timeout_seconds`)."""
-
-MAX_TOOL_CALL_TIMEOUT_SECONDS = 1800
-"""Ceiling for a per-server `tool_timeout_seconds`."""
+"""Upper bound for one MCP tool call (a registry entry may raise it with `tool_timeout_seconds`, up to
+`AUTOPILOT_MAX_TOOL_TIMEOUT_SECONDS`)."""
 
 CONNECT_TIMEOUT_SECONDS = 45
 """Upper bound for starting and initializing one MCP server."""
@@ -67,13 +65,13 @@ def expand(value: str) -> str:
 
 
 def tool_timeout(config: dict) -> int:
-    """Seconds one tool call of a server may take: its `tool_timeout_seconds` (capped) or the default."""
+    """Seconds one tool call of a server may take: its `tool_timeout_seconds` (capped by settings) or the default."""
     try:
         value = int(config.get("tool_timeout_seconds", TOOL_CALL_TIMEOUT_SECONDS))
     except (TypeError, ValueError):
         logger.warning("Invalid tool_timeout_seconds %r; using %ss", config.get("tool_timeout_seconds"), TOOL_CALL_TIMEOUT_SECONDS)
         return TOOL_CALL_TIMEOUT_SECONDS
-    return max(1, min(value, MAX_TOOL_CALL_TIMEOUT_SECONDS))
+    return max(1, min(value, get_settings().max_tool_timeout_seconds))
 
 
 def build_child_env(extra: dict[str, str]) -> dict[str, str]:

@@ -1,4 +1,5 @@
--- Movimientos bancarios con su banco y cuenta.
+-- Bank movements with their bank and account. Primary key movimiento_id; natural key
+-- (cuenta_id, fecha, tipo, monto, clave_movimiento), clave_movimiento = reference or, without one, the description.
 select
     m.movimiento_id,
     m.cuenta_id,
@@ -9,6 +10,7 @@ select
     m.referencia,
     m.monto,
     m.tipo,
-    m.conciliado
+    m.conciliado,
+    m.clave_movimiento
 from {{ source('erp', 'movimientos_bancarios') }} m
 join {{ ref('stg_erp__cuentas_bancarias') }} c on c.cuenta_id = m.cuenta_id

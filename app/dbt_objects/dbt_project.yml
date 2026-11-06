@@ -1,11 +1,15 @@
-# Ignite · payment reconciliation as code (dbt).
-#   target erp  → SQL Server local, database IgniteConciliacion: ERP sources (ap.*) → schema rpt
-#   target neon → Neon: Autopilot's shared flow (ignite_flow.*, ignite.*) → schema rpt_conciliacion
+# Ignite · business use cases as code (dbt), one folder per use case in models/, macros/, seeds/, tests/ and sql/.
+#   conciliacion_pagos (payment reconciliation, the first use case):
+#     target erp  → SQL Server local, database IgniteConciliacion: ERP sources (ap.*) → schema rpt
+#     target neon → Neon: Autopilot's shared flow (ignite_flow.*, ignite.*) → schema rpt_conciliacion
+#   macros/comunes holds what every use case shares (schema names, report language, natural-key test).
 # Each model folder only builds on its own target (one dbt run talks to one database).
-name: ignite_conciliacion
+# A new use case = a sibling folder (models/<caso>/, macros/<caso>/, seeds/<caso>/, tests/<caso>/, sql/<caso>/)
+# plus its block below.
+name: ignite_dbt
 version: "1.0.0"
 config-version: 2
-profile: ignite_conciliacion
+profile: ignite_dbt
 
 model-paths: ["models"]
 seed-paths: ["seeds"]
@@ -15,37 +19,45 @@ analysis-paths: ["analyses"]
 clean-targets: ["target", "logs"]
 
 vars:
-  # Reconciliation window around the invoice date (same as Ignite Autopilot).
+  # Shared: language of the values people read in the reports, en (default) or es only when the user asks for Spanish.
+  report_language: en
+  # conciliacion_pagos: reconciliation window around the invoice date (same as Ignite Autopilot).
   ventana_dias_antes: 5
   ventana_dias_despues: 60
-  # Schema where the ERP report objects live (the stored procedures read from it).
+  # conciliacion_pagos: schema where the ERP report objects live (the stored procedures read from it).
   esquema_reporte: rpt
+  # conciliacion_pagos: rounding tolerance (ap.usp_registrar_pago refuses payments above the invoice total + this).
+  tolerancia_monto: 0.01
 
 models:
-  ignite_conciliacion:
+  ignite_dbt:
     +materialized: view
-    erp:
-      +enabled: "{{ target.name == 'erp' }}"
-      +schema: rpt
-    neon:
-      +enabled: "{{ target.name == 'neon' }}"
-      +schema: rpt_conciliacion
+    conciliacion_pagos:
+      erp:
+        +enabled: "{{ target.name == 'erp' }}"
+        +schema: rpt
+      neon:
+        +enabled: "{{ target.name == 'neon' }}"
+        +schema: rpt_conciliacion
 
 sources:
-  ignite_conciliacion:
-    erp:
-      +enabled: "{{ target.name == 'erp' }}"
-    neon:
-      +enabled: "{{ target.name == 'neon' }}"
+  ignite_dbt:
+    conciliacion_pagos:
+      erp:
+        +enabled: "{{ target.name == 'erp' }}"
+      neon:
+        +enabled: "{{ target.name == 'neon' }}"
 
 seeds:
-  ignite_conciliacion:
-    +enabled: "{{ target.name == 'erp' }}"
-    +schema: rpt
+  ignite_dbt:
+    conciliacion_pagos:
+      +enabled: "{{ target.name == 'erp' }}"
+      +schema: rpt
 
 data_tests:
-  ignite_conciliacion:
-    erp:
-      +enabled: "{{ target.name == 'erp' }}"
-    neon:
-      +enabled: "{{ target.name == 'neon' }}"
+  ignite_dbt:
+    conciliacion_pagos:
+      erp:
+        +enabled: "{{ target.name == 'erp' }}"
+      neon:
+        +enabled: "{{ target.name == 'neon' }}"

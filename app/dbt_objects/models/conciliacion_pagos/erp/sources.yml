@@ -18,8 +18,14 @@ sources:
         columns:
           - name: cuenta_id
             data_tests: [unique, not_null]
+          - name: numero_cuenta
+            data_tests: [unique, not_null]
       - name: facturas
-        description: "Facturas por pagar (total = subtotal + IGV, columna calculada)."
+        description: "Facturas por pagar (total = subtotal + IGV, columna calculada). Natural key: proveedor + número (anuladas incluidas)."
+        data_tests:
+          - unique_combination:
+              arguments:
+                columns: [proveedor_id, numero]
         columns:
           - name: factura_id
             data_tests: [unique, not_null]
@@ -36,7 +42,11 @@ sources:
                   arguments:
                     values: ["pendiente", "parcial", "pagada", "anulada"]
       - name: movimientos_bancarios
-        description: "Movimientos del extracto bancario (ingresos y egresos)."
+        description: "Movimientos del extracto bancario (ingresos y egresos). Natural key: cuenta, fecha, tipo, monto y referencia (o descripción)."
+        data_tests:
+          - unique_combination:
+              arguments:
+                columns: [cuenta_id, fecha, tipo, monto, clave_movimiento]
         columns:
           - name: movimiento_id
             data_tests: [unique, not_null]
@@ -52,7 +62,11 @@ sources:
                   arguments:
                     values: ["ingreso", "egreso"]
       - name: pagos
-        description: "Pagos programados o ejecutados de cada factura, vinculados al movimiento que los cubre."
+        description: "Pagos programados o ejecutados de cada factura, vinculados al movimiento que los cubre. Natural key: factura, fecha, monto y referencia (o método)."
+        data_tests:
+          - unique_combination:
+              arguments:
+                columns: [factura_id, fecha_pago, monto, clave_pago]
         columns:
           - name: pago_id
             data_tests: [unique, not_null]

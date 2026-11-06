@@ -2,7 +2,9 @@
    1. Proveedor nuevo y tres facturas en lote (JSON, como las extrae Ignite API); una con RUC inválido para ver el error
    2. Egresos del banco que las pagan (uno repetido a propósito: no se duplica)
    3. Vista previa de la conciliación y luego aplicarla
-   Se puede ejecutar varias veces: los procedimientos no duplican facturas ni movimientos. */
+   Se puede ejecutar varias veces: cada tabla tiene llave primaria y llave natural (UNIQUE), y los procedimientos buscan
+   por esa llave antes de insertar, así que no duplican proveedores, facturas, movimientos ni pagos. En una segunda
+   ejecución el pago de F001-002201 responde el error 50042 (ya está pagada): es el bloqueo del duplicado, no una falla. */
 SET ANSI_NULLS ON;
 SET QUOTED_IDENTIFIER ON;
 GO
@@ -27,6 +29,7 @@ EXEC ap.usp_registrar_movimiento @numero_cuenta = N'191-1234567-0-01', @fecha = 
      @descripcion = N'PAGO DISTRIBUIDORA ANDINA', @referencia = N'7790345', @monto = 590.00;   -- repetido: no se inserta
 
 EXEC ap.usp_registrar_pago @ruc = '20777666555', @numero_factura = N'F001-002201', @fecha_pago = '2026-11-06', @monto = 3540.00;
+    -- second run: 50042, the payment would exceed the invoice total (duplicate refused)
 
 EXEC ap.usp_conciliar @aplicar = 0;   -- vista previa
 EXEC ap.usp_conciliar @aplicar = 1;   -- vincula pagos, marca movimientos conciliados y facturas pagadas

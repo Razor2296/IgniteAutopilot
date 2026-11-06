@@ -8,7 +8,9 @@
      dbt run-operation crear_procedimientos_erp  → ap.usp_*
 
    Los datos de ejemplo cubren cada resultado: conciliada por referencia, por monto + proveedor,
-   pendiente y pago sin identificar. Idempotente: vuelve a ejecutarlo para reiniciar el ejemplo. */
+   pendiente y pago sin identificar. Idempotente: vuelve a ejecutarlo para reiniciar el ejemplo.
+   Every table has its primary key and its natural key (UNIQUE), so nothing is stored twice; an existing
+   database gets the same keys with `dbt run-operation crear_llaves_erp --target erp`. */
 
 SET ANSI_NULLS ON;
 SET QUOTED_IDENTIFIER ON;  -- required by the computed column and the filtered index (sqlcmd starts with it OFF)
@@ -75,7 +77,10 @@ CREATE TABLE ap.movimientos_bancarios (
     referencia     NVARCHAR(60)   NOT NULL CONSTRAINT df_movimientos_ref DEFAULT N'',
     monto          DECIMAL(18, 2) NOT NULL CONSTRAINT ck_movimientos_monto CHECK (monto > 0),
     tipo           NVARCHAR(10)   NOT NULL CONSTRAINT ck_movimientos_tipo CHECK (tipo IN (N'ingreso', N'egreso')),
-    conciliado     BIT            NOT NULL CONSTRAINT df_movimientos_conciliado DEFAULT 0
+    conciliado     BIT            NOT NULL CONSTRAINT df_movimientos_conciliado DEFAULT 0,
+    -- natural key: the bank reference, or the description when the bank gives none
+    clave_movimiento AS (CASE WHEN referencia <> N'' THEN referencia ELSE LEFT(descripcion, 200) END) PERSISTED,
+    CONSTRAINT uq_movimientos_natural UNIQUE (cuenta_id, fecha, tipo, monto, clave_movimiento)
 );
 
 CREATE TABLE ap.pagos (
@@ -86,7 +91,10 @@ CREATE TABLE ap.pagos (
     monto          DECIMAL(18, 2) NOT NULL CONSTRAINT ck_pagos_monto CHECK (monto > 0),
     metodo         NVARCHAR(30)   NOT NULL,
     referencia     NVARCHAR(60)   NOT NULL CONSTRAINT df_pagos_ref DEFAULT N'',
-    estado         NVARCHAR(20)   NOT NULL CONSTRAINT ck_pagos_estado CHECK (estado IN (N'programado', N'ejecutado', N'conciliado'))
+    estado         NVARCHAR(20)   NOT NULL CONSTRAINT ck_pagos_estado CHECK (estado IN (N'programado', N'ejecutado', N'conciliado')),
+    -- natural key: the payment reference, or the method when there is none
+    clave_pago     AS (CASE WHEN referencia <> N'' THEN referencia ELSE metodo END) PERSISTED,
+    CONSTRAINT uq_pagos_natural UNIQUE (factura_id, fecha_pago, monto, clave_pago)
 );
 CREATE UNIQUE INDEX ux_pagos_movimiento ON ap.pagos (movimiento_id) WHERE movimiento_id IS NOT NULL;
 CREATE INDEX ix_facturas_estado ON ap.facturas (estado);

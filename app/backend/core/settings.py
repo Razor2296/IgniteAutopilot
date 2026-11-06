@@ -148,6 +148,12 @@ class Settings(BaseModel):
     max_steps: int = Field(description="Max tool-use iterations per run.")
     approval_timeout_seconds: int = Field(description="How long a run waits for an approval decision.")
     tool_result_max_chars: int = Field(description="Tool output is truncated to this size before Claude sees it.")
+    max_tool_timeout_seconds: int = Field(description="Ceiling for a connector's own `tool_timeout_seconds` in the MCP registry.")
+    report_language: str = Field(description="Language of reconciliation results: 'en', or 'es' only when the user asks for Spanish.")
+    bank_charge_keywords: list[str] = Field(description="Words that mark an unmatched bank movement as a bank charge.")
+    flow_stale_batch_minutes: int = Field(description="An open payment-flow batch older than this is closed (interrupted pass).")
+    flow_retry_after_minutes: int = Field(description="An email attachment still 'received' this long is extracted again.")
+    flow_retry_batch: int = Field(description="Interrupted attachments retried per payment-flow pass.")
     host: str = Field(description="Interface the local engine binds to.")
     port: int = Field(description="Port of the local engine.")
     vault_name: str = Field(description="Azure Key Vault used for secret fallback.")
@@ -193,6 +199,12 @@ def get_settings() -> Settings:
         max_steps=_env_int("AUTOPILOT_MAX_STEPS", 25),
         approval_timeout_seconds=_env_int("AUTOPILOT_APPROVAL_TIMEOUT_SECONDS", 900),
         tool_result_max_chars=_env_int("AUTOPILOT_TOOL_RESULT_MAX_CHARS", 20000),
+        max_tool_timeout_seconds=_env_int("AUTOPILOT_MAX_TOOL_TIMEOUT_SECONDS", 1800),
+        report_language=_env_choice("AUTOPILOT_REPORT_LANGUAGE", ("en", "es"), "en"),
+        bank_charge_keywords=_env_list("AUTOPILOT_BANK_CHARGE_KEYWORDS"),
+        flow_stale_batch_minutes=_env_int("AUTOPILOT_FLOW_STALE_BATCH_MINUTES", 30),
+        flow_retry_after_minutes=_env_int("AUTOPILOT_FLOW_RETRY_AFTER_MINUTES", 10),
+        flow_retry_batch=_env_int("AUTOPILOT_FLOW_RETRY_BATCH", 5),
         host=os.getenv("AUTOPILOT_HOST", "127.0.0.1"),
         port=_env_int("AUTOPILOT_PORT", 8765),
         vault_name=os.getenv("AUTOPILOT_VAULT_NAME", "kvigniteautopilot"),

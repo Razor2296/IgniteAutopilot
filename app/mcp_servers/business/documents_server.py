@@ -30,6 +30,7 @@ from mcp.types import ToolAnnotations
 from openpyxl.styles import Font
 from psycopg import sql
 
+from backend.core.settings import get_settings
 from backend.tools import memory
 from mcp_servers.business import database_server, flow_store, ignite_client, payment_inbox, reconciliation, vision
 from mcp_servers.shared.common import confine, setup_server_logging
@@ -103,11 +104,11 @@ TEMPLATE_KINDS = {"Invoice_Standard": "factura", "Bank_Statement": "estado_cuent
 """Document kind of an Ignite API extraction made by another client (by its template)."""
 
 REJECT_LABELS = {
-    "spam": "correo no deseado", "no_attachment": "sin adjuntos", "not_payment": "no es un documento de pago",
-    "corrupt": "archivo dañado", "virus": "Defender detectó una amenaza", "unsupported": "archivo demasiado grande o no soportado",
-    "duplicate": "duplicado",
+    "spam": "spam", "no_attachment": "no attachments", "not_payment": "not a payment document",
+    "corrupt": "damaged file", "virus": "Defender found a threat", "unsupported": "file too large or not supported",
+    "duplicate": "duplicate",
 }
-"""Readable reject reasons (tool output for the model, which answers in the user's language)."""
+"""Readable reject reasons (English tool output; the model answers in the user's language)."""
 
 EXTERNAL_BATCH = 20
 """Ignite API extractions from other clients adopted per run."""
@@ -118,14 +119,105 @@ SOURCE_ROW_LIMIT = 5000
 SQL_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,62}")
 """Plain SQL identifier (SQLite table names cannot be bound as parameters)."""
 
-FLOW_STALE_BATCH_MINUTES = 30
-"""An open batch older than this belongs to an interrupted pass and is closed."""
+REPORT_LANGUAGES = ("en", "es")
+"""Languages the reconciliation result has texts for (the default comes from AUTOPILOT_REPORT_LANGUAGE)."""
 
-FLOW_RETRY_AFTER_MINUTES = 10
-"""An email attachment still 'received' this long after its last update is extracted again."""
+_R = reconciliation
+"""Short alias for the scoring constants quoted in the report texts."""
 
-FLOW_RETRY_BATCH = 5
-"""Interrupted attachments retried per pass."""
+REPORT_TEXT: dict[str, dict[str, Any]] = {
+    "en": {
+        "sheets": {"matched": "Matched", "review": "Review", "pending": "Pending invoices", "unidentified": "Unidentified payments",
+                   "bank_charges": "Bank charges", "no_charge": "No amount due", "rules": "Criteria", "validation": "Validation"},
+        "matched": ["Invoice", "Issuer", "Invoice date", "Invoice total", "Payment date", "Payment amount", "Reference",
+                    "Payment detail", "Score", "Confidence", "Reasons", "Invoice file", "Payment file"],
+        "review": ["Invoice", "Invoice total", "Payment amount", "Payment date", "Payment detail", "Score", "Reasons"],
+        "pending": ["Invoice", "Issuer", "Receiver", "Date", "Total", "Currency", "File"],
+        "payments": ["Date", "Amount", "Direction", "Reference", "Detail", "File"],
+        "no_charge_header": ["Invoice", "Issuer", "Date", "Total", "Currency", "File"],
+        "rules_header": ["Rule", "Points or threshold"],
+        "validation": ["Result", "Extracted invoice", "Extracted total", "File", "Registered invoice", "Registered total", "Supplier", "Reasons"],
+        "confirmed": "Confirmed", "not_registered": "NOT REGISTERED", "not_in_system": "not in your system",
+        "rules": [
+            ["Amount equals an invoice total (tolerance 0.01 or 0.1%)", f"+{_R.SCORE_AMOUNT}"],
+            ["Invoice number in the payment description or reference", f"+{_R.SCORE_REFERENCE}"],
+            ["Supplier name in the payment detail", f"+{_R.SCORE_PARTY}"],
+            ["Payment date inside the window (5 days before to 60 after the invoice)", f"+{_R.SCORE_DATE}"],
+            ["Payment date outside the window", f"-{_R.PENALTY_DATE}"],
+            ["Matched: minimum score and equal amount", f">= {_R.MATCH_THRESHOLD}"],
+            ["High confidence (otherwise medium)", f">= {_R.HIGH_CONFIDENCE}"],
+            ["Review: middle score, no equal amount, or a future-dated payment", f"{_R.REVIEW_THRESHOLD} to {_R.MATCH_THRESHOLD - 1}, or the rule"],
+            ["Assignment", "one to one, highest score first"],
+            ["Bank charge", "unmatched movement with commission, account maintenance, ITF, fees or interest"],
+        ],
+        "summary": "Reconciliation: {matched} matched, {review} to review, {pending} invoices pending payment, "
+                   "{unidentified} unidentified payments, {bank} bank charges.",
+        "report": "Report: {path}",
+        "criterion": "Criterion: matched with >= {threshold} points and an equal amount (high >= {high}); future-dated payments go to review.",
+        "cross": "Cross with your system: {validated} extracted invoice(s) confirmed, {missing} not registered.",
+        "confirmed_line": "☑ {number} confirmed in your system ({reasons})",
+        "missing_line": "⚠ {number} ({total}) arrived but is NOT registered in your system",
+        "matched_line": "✔ {number} ({total}) ↔ payment {amount} on {date} [{confidence}, {score} pts: {reasons}]",
+        "review_line": "🔎 Review: {number} ({total}) ↔ payment {amount} on {date} [{score} pts: {reasons}]",
+        "pending_line": "⏳ Pending: {number} · {issuer} · {total} {currency}",
+        "bank_line": "🏦 Bank charge: {detail} · {amount} on {date}",
+        "no_charge_line": "∅ No amount due: {number} · {issuer} · 0.00 {currency}",
+        "waiting": "Reconciliation on hold: missing {missing}.",
+        "missing_invoices": "invoices",
+        "missing_payments": "payments (receipts, bank statements or a registered source)",
+        "file": "Reconciliation",
+    },
+    "es": {
+        "sheets": {"matched": "Conciliados", "review": "Revisar", "pending": "Facturas pendientes", "unidentified": "Pagos sin identificar",
+                   "bank_charges": "Gastos bancarios", "no_charge": "Sin importe", "rules": "Criterios", "validation": "Validación"},
+        "matched": ["Factura", "Emisor", "Fecha factura", "Total factura", "Fecha pago", "Monto pago", "Referencia",
+                    "Detalle pago", "Puntaje", "Confianza", "Motivos", "Archivo factura", "Archivo pago"],
+        "review": ["Factura", "Total factura", "Monto pago", "Fecha pago", "Detalle pago", "Puntaje", "Motivos"],
+        "pending": ["Factura", "Emisor", "Receptor", "Fecha", "Total", "Moneda", "Archivo"],
+        "payments": ["Fecha", "Monto", "Tipo", "Referencia", "Detalle", "Archivo"],
+        "no_charge_header": ["Factura", "Emisor", "Fecha", "Total", "Moneda", "Archivo"],
+        "rules_header": ["Regla", "Puntos o umbral"],
+        "validation": ["Resultado", "Factura extraída", "Total extraído", "Archivo", "Factura registrada", "Total registrado", "Proveedor", "Motivos"],
+        "confirmed": "Confirmada", "not_registered": "NO REGISTRADA", "not_in_system": "no existe en tu sistema",
+        "rules": [
+            ["Monto igual a un total de la factura (tolerancia 0.01 o 0.1 %)", f"+{_R.SCORE_AMOUNT}"],
+            ["N° de factura en la descripción o referencia del pago", f"+{_R.SCORE_REFERENCE}"],
+            ["Nombre del proveedor en el detalle del pago", f"+{_R.SCORE_PARTY}"],
+            ["Fecha de pago dentro de la ventana (5 días antes a 60 después de la factura)", f"+{_R.SCORE_DATE}"],
+            ["Fecha de pago fuera de la ventana", f"-{_R.PENALTY_DATE}"],
+            ["Conciliada: puntaje mínimo y monto igual", f">= {_R.MATCH_THRESHOLD}"],
+            ["Confianza alta (si no, media)", f">= {_R.HIGH_CONFIDENCE}"],
+            ["Para revisar: puntaje intermedio, sin monto igual o pago con fecha futura", f"{_R.REVIEW_THRESHOLD} a {_R.MATCH_THRESHOLD - 1}, o la regla"],
+            ["Asignación", "uno a uno, de mayor a menor puntaje"],
+            ["Gasto bancario", "movimiento sin factura con comisión, mantenimiento de cuenta, ITF, portes o intereses"],
+        ],
+        "summary": "Conciliación: {matched} conciliadas, {review} para revisar, {pending} facturas pendientes de pago, "
+                   "{unidentified} pagos sin identificar, {bank} gastos bancarios.",
+        "report": "Reporte: {path}",
+        "criterion": "Criterio: conciliada con >= {threshold} puntos y el monto igual (alta >= {high}); los pagos con fecha futura van a revisión.",
+        "cross": "Cruce con tu sistema: {validated} factura(s) extraída(s) confirmada(s), {missing} no registrada(s).",
+        "confirmed_line": "☑ {number} confirmada en tu sistema ({reasons})",
+        "missing_line": "⚠ {number} ({total}) llegó pero NO está registrada en tu sistema",
+        "matched_line": "✔ {number} ({total}) ↔ pago {amount} del {date} [{confidence}, {score} pts: {reasons}]",
+        "review_line": "🔎 Revisar: {number} ({total}) ↔ pago {amount} del {date} [{score} pts: {reasons}]",
+        "pending_line": "⏳ Pendiente: {number} · {issuer} · {total} {currency}",
+        "bank_line": "🏦 Gasto bancario: {detail} · {amount} del {date}",
+        "no_charge_line": "∅ Sin importe a pagar: {number} · {issuer} · 0.00 {currency}",
+        "waiting": "Conciliación en espera: faltan {missing}.",
+        "missing_invoices": "facturas",
+        "missing_payments": "pagos (comprobantes, estados de cuenta o una fuente registrada)",
+        "file": "Conciliacion",
+        "words": {
+            _R.REASON_AMOUNT: "monto", _R.REASON_NUMBER: "n° de factura", _R.REASON_TAX_ID: "RUC", _R.REASON_PARTY: "contraparte",
+            _R.REASON_DATE: "fecha", _R.REASON_LATE: "fecha fuera de plazo", _R.FUTURE_PAYMENT_REASON: "fecha de pago futura",
+            "high": "alta", "medium": "media", "incoming": "ingreso", "outgoing": "egreso",
+        },
+    },
+}
+"""Every text of the reconciliation result (Excel workbook, summary, Neon run summary) in English and Spanish."""
+
+DIRECTION_WORDS = {"ingreso": "incoming", "egreso": "outgoing"}
+"""Payment directions (stored in Spanish by the parsers) as English words."""
 
 _flow_schema_ready = False
 """True once the shared schema was ensured in this server process."""
@@ -359,37 +451,63 @@ def _fmt_date(value: date | None) -> str:
     return value.strftime("%d/%m/%Y") if value else ""
 
 
-def write_report(result: dict[str, list[Any]], target: Path, validation: tuple[list[dict[str, Any]], list[Any]] | None = None) -> Path:
-    """Write the reconciliation to an Excel workbook (Conciliados, Revisar, Facturas pendientes, Pagos sin identificar,
-    plus 'Validación' when extracted invoices were crossed with the user's registered invoices)."""
+def report_language(language: str) -> str:
+    """The requested language, else AUTOPILOT_REPORT_LANGUAGE; one of REPORT_LANGUAGES (the first when unknown)."""
+    chosen = (language or get_settings().report_language or "").strip().lower()[:2]
+    return chosen if chosen in REPORT_LANGUAGES else REPORT_LANGUAGES[0]
+
+
+def say(language: str, word: str) -> str:
+    """A reason, confidence or direction in the report language (stored in English, directions in Spanish)."""
+    if language == "es":
+        return REPORT_TEXT["es"]["words"].get(word, word)
+    return DIRECTION_WORDS.get(word, word)
+
+
+def say_all(language: str, words: list[str]) -> str:
+    """Comma-separated reasons in the report language."""
+    return ", ".join(say(language, word) for word in words)
+
+
+def write_report(result: dict[str, list[Any]], target: Path, validation: tuple[list[dict[str, Any]], list[Any]] | None = None,
+                 language: str = "") -> Path:
+    """Write the reconciliation to an Excel workbook (matched, review, pending invoices, unidentified payments, bank charges,
+    no amount due, criteria, plus validation when extracted invoices were crossed with the user's registered invoices).
+    English unless `language` is 'es'."""
+    lang = report_language(language)
+    text = REPORT_TEXT[lang]
+    names = text["sheets"]
     book = openpyxl.Workbook()
     sheets = {
-        "Conciliados": (
-            ["Factura", "Emisor", "Fecha factura", "Total factura", "Fecha pago", "Monto pago", "Referencia",
-             "Detalle pago", "Confianza", "Motivos", "Archivo factura", "Archivo pago"],
+        names["matched"]: (
+            text["matched"],
             [[m["invoice"].number, m["invoice"].issuer, _fmt_date(m["invoice"].issued), m["invoice"].total, _fmt_date(m["payment"].paid),
-              m["payment"].amount, m["payment"].reference, m["payment"].text, m["confidence"], ", ".join(m["reasons"]),
+              m["payment"].amount, m["payment"].reference, m["payment"].text, m["score"], say(lang, m["confidence"]), say_all(lang, m["reasons"]),
               m["invoice"].source, m["payment"].source]
              for m in result["matched"]],
         ),
-        "Revisar": (["Factura", "Total factura", "Monto pago", "Fecha pago", "Detalle pago", "Puntaje", "Motivos"],
-                    [[m["invoice"].number, m["invoice"].total, m["payment"].amount, _fmt_date(m["payment"].paid), m["payment"].text, m["score"], ", ".join(m["reasons"])]
-                     for m in result["review"]]),
-        "Facturas pendientes": (["Factura", "Emisor", "Receptor", "Fecha", "Total", "Moneda", "Archivo"],
-                                [[i.number, i.issuer, i.receiver, _fmt_date(i.issued), i.total, i.currency, i.source] for i in result["pending"]]),
-        "Pagos sin identificar": (["Fecha", "Monto", "Tipo", "Referencia", "Detalle", "Archivo"],
-                                  [[_fmt_date(p.paid), p.amount, p.direction, p.reference, p.text, p.source] for p in result["unidentified"]]),
+        names["review"]: (text["review"],
+                          [[m["invoice"].number, m["invoice"].total, m["payment"].amount, _fmt_date(m["payment"].paid), m["payment"].text, m["score"],
+                            say_all(lang, m["reasons"])] for m in result["review"]]),
+        names["pending"]: (text["pending"],
+                           [[i.number, i.issuer, i.receiver, _fmt_date(i.issued), i.total, i.currency, i.source] for i in result["pending"]]),
+        names["unidentified"]: (text["payments"],
+                                [[_fmt_date(p.paid), p.amount, say(lang, p.direction), p.reference, p.text, p.source] for p in result["unidentified"]]),
     }
+    if result.get("bank_charges"):
+        sheets[names["bank_charges"]] = (text["payments"], [[_fmt_date(p.paid), p.amount, say(lang, p.direction), p.reference, p.text, p.source]
+                                                            for p in result["bank_charges"]])
     if result.get("no_charge"):
-        sheets["Sin importe"] = (["Factura", "Emisor", "Fecha", "Total", "Moneda", "Archivo"],
-                                 [[i.number, i.issuer, _fmt_date(i.issued), i.total, i.currency, i.source] for i in result["no_charge"]])
+        sheets[names["no_charge"]] = (text["no_charge_header"],
+                                      [[i.number, i.issuer, _fmt_date(i.issued), i.total, i.currency, i.source] for i in result["no_charge"]])
+    sheets[names["rules"]] = (text["rules_header"], text["rules"])
     if validation is not None:
         validated, missing = validation
-        sheets["Validación"] = (
-            ["Resultado", "Factura extraída", "Total extraído", "Archivo", "Factura registrada", "Total registrado", "Proveedor", "Motivos"],
-            [["Confirmada", v["extracted"].number, v["extracted"].total, v["extracted"].source, v["registered"].number, v["registered"].total,
-              v["registered"].issuer, ", ".join(v["reasons"])] for v in validated]
-            + [["NO REGISTRADA", i.number, i.total, i.source, "", "", i.issuer, "no existe en tu sistema"] for i in missing],
+        sheets[names["validation"]] = (
+            text["validation"],
+            [[text["confirmed"], v["extracted"].number, v["extracted"].total, v["extracted"].source, v["registered"].number, v["registered"].total,
+              v["registered"].issuer, say_all(lang, v["reasons"])] for v in validated]
+            + [[text["not_registered"], i.number, i.total, i.source, "", "", i.issuer, text["not_in_system"]] for i in missing],
         )
     book.remove(book.active)
     for title, (header, rows) in sheets.items():
@@ -410,42 +528,60 @@ def write_report(result: dict[str, list[Any]], target: Path, validation: tuple[l
     return target
 
 
-def summarize(result: dict[str, list[Any]], report: Path, validation: tuple[list[dict[str, Any]], list[Any]] | None = None) -> str:
-    """Short text summary of a reconciliation (with the cross against registered invoices when there was one)."""
+def summarize(result: dict[str, list[Any]], report: Path, validation: tuple[list[dict[str, Any]], list[Any]] | None = None,
+              language: str = "") -> str:
+    """Short text summary of a reconciliation (with the cross against registered invoices when there was one); English unless 'es'."""
+    lang = report_language(language)
+    text = REPORT_TEXT[lang]
+
+    def money(value: float) -> str:
+        """Amount with thousands separators."""
+        return f"{value:,.2f}"
+
     lines = [
-        f"Conciliación: {len(result['matched'])} conciliadas, {len(result['review'])} para revisar, "
-        f"{len(result['pending'])} facturas pendientes de pago, {len(result['unidentified'])} pagos sin identificar.",
-        f"Reporte: {report}",
+        text["summary"].format(matched=len(result["matched"]), review=len(result["review"]), pending=len(result["pending"]),
+                               unidentified=len(result["unidentified"]), bank=len(result.get("bank_charges", []))),
+        text["report"].format(path=report),
+        text["criterion"].format(threshold=reconciliation.MATCH_THRESHOLD, high=reconciliation.HIGH_CONFIDENCE),
     ]
     if validation is not None:
         validated, missing = validation
-        lines.append(f"Cruce con tu sistema: {len(validated)} factura(s) extraída(s) confirmada(s), {len(missing)} no registrada(s).")
-        lines += [f"☑ {v['extracted'].number} confirmada en tu sistema ({', '.join(v['reasons'])})" for v in validated[:10]]
-        lines += [f"⚠ {i.number or i.source} ({i.total:,.2f}) llegó pero NO está registrada en tu sistema" for i in missing[:10]]
-    for match in result["matched"][:10]:
-        lines.append(f"✔ {match['invoice'].number or match['invoice'].source} ({match['invoice'].total:,.2f}) ↔ pago {match['payment'].amount:,.2f} "
-                     f"del {_fmt_date(match['payment'].paid)} [{match['confidence']}]")
-    for invoice in result["pending"][:10]:
-        lines.append(f"⏳ Pendiente: {invoice.number or invoice.source} · {invoice.issuer} · {invoice.total:,.2f} {invoice.currency}")
-    for invoice in result.get("no_charge", [])[:10]:
-        lines.append(f"∅ Sin importe a pagar: {invoice.number or invoice.source} · {invoice.issuer} · 0.00 {invoice.currency}")
+        lines.append(text["cross"].format(validated=len(validated), missing=len(missing)))
+        lines += [text["confirmed_line"].format(number=v["extracted"].number, reasons=say_all(lang, v["reasons"])) for v in validated[:10]]
+        lines += [text["missing_line"].format(number=i.number or i.source, total=money(i.total)) for i in missing[:10]]
+    for m in result["matched"][:10]:
+        lines.append(text["matched_line"].format(
+            number=m["invoice"].number or m["invoice"].source, total=money(m["invoice"].total), amount=money(m["payment"].amount),
+            date=_fmt_date(m["payment"].paid), confidence=say(lang, m["confidence"]), score=m["score"], reasons=say_all(lang, m["reasons"])))
+    for m in result["review"][:10]:
+        lines.append(text["review_line"].format(
+            number=m["invoice"].number or m["invoice"].source, total=money(m["invoice"].total), amount=money(m["payment"].amount),
+            date=_fmt_date(m["payment"].paid), score=m["score"], reasons=say_all(lang, m["reasons"])))
+    for i in result["pending"][:10]:
+        lines.append(text["pending_line"].format(number=i.number or i.source, issuer=i.issuer, total=money(i.total), currency=i.currency))
+    for p in result.get("bank_charges", [])[:10]:
+        lines.append(text["bank_line"].format(detail=p.text or p.reference, amount=money(p.amount), date=_fmt_date(p.paid)))
+    for i in result.get("no_charge", [])[:10]:
+        lines.append(text["no_charge_line"].format(number=i.number or i.source, issuer=i.issuer, currency=i.currency))
     return "\n".join(lines)
 
 
-async def run_reconciliation(entries: list[dict[str, Any]], output: Path, tolerance: float, days_window: int) -> tuple[dict[str, list[Any]], Path]:
+async def run_reconciliation(entries: list[dict[str, Any]], output: Path, tolerance: float, days_window: int,
+                             language: str = "") -> tuple[dict[str, list[Any]], Path]:
     """Reconcile the invoices and payments among ledger entries and write the report."""
     invoices, payments = ledger_invoices(entries), ledger_payments(entries)
     if not invoices:
-        raise ToolError("No hay facturas con montos legibles para conciliar.")
+        raise ToolError("No invoices with readable amounts to reconcile.")
     if not payments:
-        raise ToolError("No hay pagos (estado de cuenta, comprobantes o Excel de pagos) para conciliar.")
-    result = reconciliation.reconcile(invoices, payments, tolerance, days_window)
-    return result, write_report(result, output)
+        raise ToolError("No payments (bank statement, receipts or payments spreadsheet) to reconcile.")
+    result = reconciliation.reconcile(invoices, payments, tolerance, days_window, bank_charge_words=get_settings().bank_charge_keywords)
+    return result, write_report(result, output, language=language)
 
 
-def default_report() -> Path:
+def default_report(language: str = "") -> Path:
     """Path of a new timestamped reconciliation report in the reports folder."""
-    return autopilot_folder("AUTOPILOT_DOCUMENTS_REPORTS", "Reportes") / f"Conciliacion_{datetime.now():%Y%m%d_%H%M}.xlsx"
+    name = REPORT_TEXT[report_language(language)]["file"]
+    return autopilot_folder("AUTOPILOT_DOCUMENTS_REPORTS", "Reportes") / f"{name}_{datetime.now():%Y%m%d_%H%M}.xlsx"
 
 
 @server.tool(annotations=READ)
@@ -473,11 +609,12 @@ async def extract_document(path: str, doc_type: str = "auto") -> str:
 
 @server.tool(annotations=REVERSIBLE_WRITE)
 async def reconcile_payments(invoices: list[str] | None = None, payments: list[str] | None = None, output_path: str = "",
-                             tolerance: float = 0.01, days_window: int = 60) -> str:
+                             tolerance: float = 0.01, days_window: int = 60, language: str = "") -> str:
     """Reconcile invoices against payments and write an Excel report.
 
     `invoices` / `payments` are files or folders (PDF, images, Excel/CSV of payments). When both are
     empty, everything already in the ledger (inbox and earlier extractions) is reconciled.
+    The report and summary are in English; pass language='es' only when the user asks for them in Spanish.
     """
     ledger = load_ledger()
     if invoices or payments:
@@ -488,12 +625,12 @@ async def reconcile_payments(invoices: list[str] | None = None, payments: list[s
         save_ledger(ledger)
     else:
         entries = list(ledger["documents"].values())
-    output = confine(output_path) if output_path else default_report()
-    result, report = await run_reconciliation(entries, output, tolerance, days_window)
+    output = confine(output_path) if output_path else default_report(language)
+    result, report = await run_reconciliation(entries, output, tolerance, days_window, language)
     ledger["last_reconciliation"] = {"at": datetime.now().isoformat(timespec="seconds"), "report": str(report),
                                      "matched": len(result["matched"]), "pending": len(result["pending"])}
     save_ledger(ledger)
-    return summarize(result, report)
+    return summarize(result, report, language=language)
 
 
 def contract_record(entry: dict[str, Any], path: Path) -> dict[str, Any]:
@@ -629,25 +766,25 @@ async def process_inbox(max_files: int = INBOX_BATCH) -> str:
             registry = load_contracts()
             registry["contracts"][entry["sha"]] = {**contract_record(entry, path), "alerted": []}
             save_contracts(registry)
-            lines.append(f"📄 {path.name}: contrato registrado — {contract_line(registry['contracts'][entry['sha']])}")
+            lines.append(f"📄 {path.name}: contract registered — {contract_line(registry['contracts'][entry['sha']])}")
         elif entry["type"] in ("factura", "estado_cuenta", "comprobante_pago", "pagos_excel"):
             money_docs = True
             lines.append(f"🧾 {path.name}: {entry['type']} · {entry['summary']} ({entry['via']}, {elapsed:.0f} s)")
         elif entry["type"] == "imagen":
             lines.append(f"🖼 {path.name}: {entry['summary'][:300]}")
         else:
-            lines.append(f"• {path.name}: {entry['type']} · {entry['summary'] or 'guardado'}")
+            lines.append(f"• {path.name}: {entry['type']} · {entry['summary'] or 'saved'}")
     if money_docs:
         try:
             result, report = await run_reconciliation(list(ledger["documents"].values()), default_report(), 0.01, 60)
             lines.append("\n" + summarize(result, report))
         except ToolError as exc:
             logger.info("Inbox reconciliation skipped: %s", exc)
-            lines.append(f"\nConciliación pendiente: {exc}")
+            lines.append(f"\nReconciliation pending: {exc}")
     remaining = len([p for p in candidates if file_hash(p) not in set(ledger["documents"])])
     if remaining:
-        lines.append(f"\nQuedan {remaining} archivo(s) para la próxima pasada.")
-    return f"Procesé {len(new_files)} archivo(s) de {inbox}:\n" + "\n".join(lines)
+        lines.append(f"\n{remaining} file(s) left for the next pass.")
+    return f"Processed {len(new_files)} file(s) from {inbox}:\n" + "\n".join(lines)
 
 
 # ---------------------------------------------------------------- Shared payment flow (Neon ignite_flow)
@@ -791,10 +928,10 @@ async def intake_messages(conn: Any, ledger: dict[str, Any], fresh: list[Any], b
                   "subject": message.subject, "received_at": message.received_at, "batch_id": batch_id}
         if message.reject_reason:
             await asyncio.to_thread(flow_store.record_message, conn, {**record, "status": "rejected", "reject_reason": message.reject_reason})
-            lines.append(f"✖ «{message.subject[:60]}» de {message.sender[:40]}: {REJECT_LABELS[message.reject_reason]}")
+            lines.append(f"✖ «{message.subject[:60]}» from {message.sender[:40]}: {REJECT_LABELS[message.reject_reason]}")
             continue
         message_row = await asyncio.to_thread(flow_store.record_message, conn, {**record, "status": "accepted"})
-        lines.append(f"✉ «{message.subject[:60]}» de {message.sender[:40]}: aceptado, {len(message.attachments)} adjunto(s)")
+        lines.append(f"✉ «{message.subject[:60]}» from {message.sender[:40]}: accepted, {len(message.attachments)} attachment(s)")
         for attachment in message.attachments:
             await asyncio.to_thread(payment_inbox.store_attachment, folder, message, attachment)
             base = {"sha256": attachment.sha256, "file_name": attachment.name, "mime_type": attachment.mime_type, "size_bytes": len(attachment.data),
@@ -808,14 +945,14 @@ async def intake_messages(conn: Any, ledger: dict[str, Any], fresh: list[Any], b
             if previous in ("extracted", "reconciled"):
                 stored = await asyncio.to_thread(flow_store.extraction_fields, conn, document_id)
                 known = flow_line(attachment.name, stored["doc_kind"], stored).split(": ", 1)[1] if stored else ""
-                lines.append(f"↺ {attachment.name}: ya estaba procesado" + (f" ({known})" if known else ""))
+                lines.append(f"↺ {attachment.name}: already processed" + (f" ({known})" if known else ""))
                 continue
             try:
                 kind, fields = await flow_extract(conn, attachment.path, document_id, ledger)
             except ToolError as exc:
                 logger.warning("Extraction of %s failed: %s", attachment.name, exc)
                 await asyncio.to_thread(flow_store.set_document_status, conn, document_id, "failed")
-                lines.append(f"✖ {attachment.name}: Ignite API no pudo extraerlo ({exc})")
+                lines.append(f"✖ {attachment.name}: Ignite API could not extract it ({exc})")
                 continue
             if kind in flow_store.PAYMENT_KINDS:
                 payment_docs = True
@@ -827,24 +964,25 @@ async def intake_messages(conn: Any, ledger: dict[str, Any], fresh: list[Any], b
 
 async def retry_stalled(conn: Any, ledger: dict[str, Any]) -> tuple[list[str], bool]:
     """Extract again the email attachments an interrupted pass left 'received'. Returns (lines, new payment docs)."""
-    rows = await asyncio.to_thread(flow_store.stalled_documents, conn, FLOW_RETRY_AFTER_MINUTES, FLOW_RETRY_BATCH)
+    settings = get_settings()
+    rows = await asyncio.to_thread(flow_store.stalled_documents, conn, settings.flow_retry_after_minutes, settings.flow_retry_batch)
     lines, payment_docs = [], False
     for row in rows:
         document_id, path = str(row["id"]), Path(row["local_path"])
         if not path.is_file():
             await asyncio.to_thread(flow_store.set_document_status, conn, document_id, "failed")
-            lines.append(f"✖ {row['file_name']}: la copia local ya no existe, no se pudo reintentar")
+            lines.append(f"✖ {row['file_name']}: the local copy is gone, could not retry")
             continue
         try:
             kind, fields = await flow_extract(conn, path, document_id, ledger)
         except ToolError as exc:
             logger.warning("Retry of %s failed: %s", row["file_name"], exc)
             await asyncio.to_thread(flow_store.set_document_status, conn, document_id, "failed")
-            lines.append(f"✖ {row['file_name']}: Ignite API no pudo extraerlo en el reintento ({exc})")
+            lines.append(f"✖ {row['file_name']}: Ignite API could not extract it on retry ({exc})")
             continue
         if kind in flow_store.PAYMENT_KINDS:
             payment_docs = True
-            lines.append(flow_line(row["file_name"], kind, fields) + " (reintento de una pasada interrumpida)")
+            lines.append(flow_line(row["file_name"], kind, fields) + " (retry of an interrupted pass)")
         else:
             lines.append(f"✖ {row['file_name']}: {REJECT_LABELS['not_payment']} ({kind})")
     if rows:
@@ -874,7 +1012,7 @@ async def adopt_external(conn: Any) -> tuple[list[str], bool]:
         await asyncio.to_thread(flow_store.set_document_status, conn, document_id, "extracted")
         if kind in flow_store.PAYMENT_KINDS:
             payment_docs = True
-            lines.append(flow_line(row.get("file_name") or "documento", kind, fields) + " (procesado en Ignite API / Ignite Chat)")
+            lines.append(flow_line(row.get("file_name") or "document", kind, fields) + " (processed in Ignite API / Ignite Chat)")
     await asyncio.to_thread(flow_store.close_batch, conn, batch_id, "processed")
     return lines, payment_docs
 
@@ -886,7 +1024,7 @@ def read_source(source: dict[str, Any], ledger_entries: list[dict[str, Any]]) ->
         ToolError: the source cannot be read.
         ValueError: the table has no recognizable columns for its role.
     """
-    label = f"{source['label'] or source['location']} [fuente]"
+    label = f"{source['label'] or source['location']} [source]"
     kind, location = source["kind"], source["location"]
     if kind == "folder":
         names = {str(p) for p in expand_paths([location])}
@@ -950,8 +1088,12 @@ def read_database_table(location: str) -> list[list[Any]]:
     raise ToolError("Fuente de base de datos no reconocida: usa 'sqlserver:<base>.<esquema>.<tabla>', 'neon:<esquema>.<tabla>' o 'sqlite:<archivo>|<tabla>'.")
 
 
-async def reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, Any]) -> str:
-    """Reconcile the flow's invoices against its payment documents and the user's sources; store run and matches in Neon."""
+async def reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, Any], allow_future: bool = False,
+                            language: str = "") -> str:
+    """Reconcile the flow's invoices against its payment documents and the user's sources; store run and matches in Neon.
+    Payments dated after today go to review unless `allow_future`; the report and summary are English unless `language` is 'es'
+    (match reasons are always stored in English)."""
+    text = REPORT_TEXT[report_language(language)]
     documents = await asyncio.to_thread(flow_store.reconcilable_documents, conn, None)
     labels: dict[str, str] = {}
     invoices, payments = [], []
@@ -993,10 +1135,10 @@ async def reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, A
         invoices = registered + not_registered
     payments = reconciliation.dedupe_payments(source_payments + payments)
     if not invoices or not payments:
-        missing = "facturas" if not invoices else "pagos (comprobantes, estados de cuenta o una fuente registrada)"
-        return f"Conciliación en espera: faltan {missing}."
-    result = reconciliation.reconcile(invoices, payments, 0.01, 60)
-    report = write_report(result, default_report(), (validated, not_registered) if registered else None)
+        return text["waiting"].format(missing=text["missing_invoices"] if not invoices else text["missing_payments"])
+    result = reconciliation.reconcile(invoices, payments, 0.01, 60, allow_future=allow_future,
+                                      bank_charge_words=get_settings().bank_charge_keywords)
+    report = write_report(result, default_report(language), (validated, not_registered) if registered else None, language)
 
     def invoice_refs(invoice: reconciliation.Invoice) -> dict[str, Any]:
         """Document and source ids of an invoice, with its number and total."""
@@ -1014,10 +1156,12 @@ async def reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, A
     ] + [{"outcome": "pending", **invoice_refs(i)} for i in result["pending"]] + [
         {"outcome": "unidentified", **payment_refs(p)} for p in result["unidentified"]
     ] + [
+        {"outcome": "bank_charge", "reasons": p.text, **payment_refs(p)} for p in result.get("bank_charges", [])
+    ] + [
         {"outcome": "validated", "reasons": ", ".join(pair["reasons"]), **invoice_refs(pair["registered"]),
          "invoice_document_id": labels.get(pair["extracted"].source) or None} for pair in validated
     ] + [{"outcome": "not_in_registry", **invoice_refs(i)} for i in not_registered]
-    summary = summarize(result, report, (validated, not_registered) if registered else None)
+    summary = summarize(result, report, (validated, not_registered) if registered else None, language)
     await asyncio.to_thread(flow_store.save_run, conn, {
         "batch_id": batch_id, "matched": len(result["matched"]), "review": len(result["review"]), "pending": len(result["pending"]),
         "unidentified": len(result["unidentified"]), "report_path": str(report), "summary": summary[:4000],
@@ -1056,7 +1200,7 @@ async def process_payment_inbox() -> str:
         text = await payment_flow_pass()
         _last_flow["text"] = text
     if previous:
-        return "\n\n".join(part for part in (f"Pasada del flujo que terminó mientras esperaba:\n{previous}", text) if part)
+        return "\n\n".join(part for part in (f"Flow pass that finished while this call waited:\n{previous}", text) if part)
     return text
 
 
@@ -1066,14 +1210,14 @@ async def payment_flow_pass() -> str:
     try:
         ledger = load_ledger()
         lines: list[str] = []
-        closed = await asyncio.to_thread(flow_store.close_stale_batches, conn, FLOW_STALE_BATCH_MINUTES)
+        closed = await asyncio.to_thread(flow_store.close_stale_batches, conn, get_settings().flow_stale_batch_minutes)
         if closed:
             logger.info("Closed %d batch(es) left open by an interrupted pass", closed)
         try:
             email_lines, email_payments, batch_id = await intake_email(conn, ledger)
         except (RuntimeError, OSError, imaplib.IMAP4.error) as exc:
             logger.warning("Payment inbox not read: %s", exc)
-            email_lines, email_payments, batch_id = [f"Correo no leído: {exc}"], False, None
+            email_lines, email_payments, batch_id = [f"Mailbox not read: {exc}"], False, None
         lines += email_lines
         retry_lines, retry_payments = await retry_stalled(conn, ledger)
         lines += retry_lines
@@ -1084,18 +1228,23 @@ async def payment_flow_pass() -> str:
             lines.append("\n" + await reconcile_in_flow(conn, batch_id, ledger))
         if linked:
             logger.info("Linked %d flow extraction(s) to Ignite API's RAG", linked)
-        return "Flujo de pagos:\n" + "\n".join(lines) if lines else ""
+        return "Payment flow:\n" + "\n".join(lines) if lines else ""
     finally:
         conn.close()
 
 
 @server.tool(annotations=REVERSIBLE_WRITE)
-async def reconcile_flow(batch_id: str = "") -> str:
-    """Reconcile every extracted payment document in the shared flow (and the registered sources) now; stores the run in Neon."""
+async def reconcile_flow(batch_id: str = "", allow_future_payments: bool = False, language: str = "") -> str:
+    """Reconcile every extracted payment document in the shared flow (and the registered sources) now; stores the run in Neon.
+
+    Payments dated after today are never confirmed automatically (they go to review); set allow_future_payments only
+    when the user explicitly says those dates are right (e.g. scheduled transfers). The Excel report and the summary are
+    in English; pass language='es' only when the user asks for the result in Spanish.
+    """
     async with _flow_lock:
         conn = await asyncio.to_thread(open_flow)
         try:
-            return await reconcile_in_flow(conn, batch_id or None, load_ledger())
+            return await reconcile_in_flow(conn, batch_id or None, load_ledger(), allow_future_payments, language)
         finally:
             conn.close()
 
@@ -1109,12 +1258,12 @@ async def flow_status(limit: int = 5) -> str:
     finally:
         conn.close()
     if not batches:
-        return "El flujo de pagos aún no tiene lotes."
+        return "The payment flow has no batches yet."
     lines = []
     for b in batches:
         reasons = ", ".join(f"{REJECT_LABELS.get(k, k)}: {n}" for k, n in b["reasons"].items() if k)
-        lines.append(f"• {b['label']} ({b['origin']}/{b['product']}, {b['status']}): {b['documents']} documentos, {b['extracted']} extraídos, "
-                     f"{b['reconciled']} conciliados, {b['rejected']} rechazados, {b['failed']} con error" + (f" — {reasons}" if reasons else ""))
+        lines.append(f"• {b['label']} ({b['origin']}/{b['product']}, {b['status']}): {b['documents']} documents, {b['extracted']} extracted, "
+                     f"{b['reconciled']} reconciled, {b['rejected']} rejected, {b['failed']} failed" + (f" — {reasons}" if reasons else ""))
     return "\n".join(lines)
 
 

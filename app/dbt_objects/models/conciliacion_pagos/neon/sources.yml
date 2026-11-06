@@ -66,7 +66,7 @@ sources:
             data_tests:
               - accepted_values:
                   arguments:
-                    values: ["matched", "review", "pending", "unidentified", "validated", "not_in_registry"]
+                    values: ["matched", "review", "pending", "unidentified", "bank_charge", "validated", "not_in_registry"]
 
   - name: ignite
     description: "RAG de Ignite API (Neon): cada extracción que procesó, de cualquier cliente."

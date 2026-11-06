@@ -1,4 +1,0 @@
-puntaje,criterio,descripcion
-3,Pago registrado en el ERP,El pago de la factura ya está vinculado a este movimiento en ap.pagos
-2,Monto + n° de factura en el banco,Mismo monto y el número de factura aparece en la descripción o referencia bancaria
-1,Monto + proveedor,Mismo monto y el nombre del proveedor aparece en la descripción bancaria

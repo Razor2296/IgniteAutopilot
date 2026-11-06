@@ -1,0 +1,60 @@
+version: 2
+
+# Primary key of every Neon model (unique + not_null); natural keys are enforced by Autopilot's DDL
+# (documents by sha256, messages by Message-ID, one extraction per document) and tested here too.
+models:
+  - name: stg_flow__documentos
+    columns:
+      - name: documento_id
+        data_tests: [unique, not_null]
+      - name: estado
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["received", "rejected", "extracted", "failed", "reconciled"]
+  - name: stg_flow__extracciones
+    columns:
+      - name: extraccion_id
+        data_tests: [unique, not_null]
+      - name: documento_id
+        data_tests: [unique, not_null]
+  - name: stg_flow__mensajes
+    columns:
+      - name: mensaje_id
+        data_tests: [unique, not_null]
+      - name: message_id
+        data_tests: [unique, not_null]
+  - name: stg_flow__lotes
+    columns:
+      - name: lote_id
+        data_tests: [unique, not_null]
+  - name: stg_flow__cruces
+    columns:
+      - name: cruce_id
+        data_tests: [unique, not_null]
+  - name: stg_flow__fuentes
+    columns:
+      - name: fuente_id
+        data_tests: [unique, not_null]
+  - name: stg_ignite__extracciones
+    columns:
+      - name: ignite_extraction_id
+        data_tests: [unique, not_null]
+
+  - name: rpt_flow_documentos
+    description: "Every flow document: origin, sender, extracted data and whether Ignite API's RAG has it."
+    columns:
+      - name: documento_id
+        data_tests: [unique, not_null]
+  - name: rpt_flow_cruce_erp
+    description: "Latest reconciliation: extracted documents crossed with the ERP and the bank, in plain words."
+    columns:
+      - name: cruce_id
+        data_tests: [unique, not_null]
+      - name: resultado
+        data_tests: [not_null]
+  - name: rpt_flow_lotes
+    description: "Each batch with its mail, documents, rejections and reasons (what Ignite Chat reports)."
+    columns:
+      - name: lote_id
+        data_tests: [unique, not_null]
