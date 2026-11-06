@@ -1,0 +1,137 @@
+version: 2
+
+# Every model declares its primary key (unique + not_null) and, where the business has one, its natural key
+# (unique_combination), so a duplicated row fails `dbt build` instead of reaching the report.
+models:
+  - name: stg_erp__proveedores
+    description: "Proveedores con la palabra clave de su razón social."
+    columns:
+      - name: proveedor_id
+        data_tests: [unique, not_null]
+      - name: ruc
+        data_tests: [unique, not_null]
+  - name: stg_erp__cuentas_bancarias
+    description: "Cuentas bancarias propias."
+    columns:
+      - name: cuenta_id
+        data_tests: [unique, not_null]
+      - name: numero_cuenta
+        data_tests: [unique, not_null]
+  - name: stg_erp__facturas
+    description: "Facturas vigentes (sin anuladas) con número normalizado."
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [proveedor_id, numero]
+    columns:
+      - name: factura_id
+        data_tests: [unique, not_null]
+      - name: total
+        data_tests: [not_null]
+  - name: stg_erp__movimientos
+    description: "Movimientos bancarios con banco y cuenta."
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [cuenta_id, fecha, tipo, monto, clave_movimiento]
+    columns:
+      - name: movimiento_id
+        data_tests: [unique, not_null]
+  - name: stg_erp__pagos
+    description: "Pagos de facturas."
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [factura_id, fecha_pago, monto, clave_pago]
+    columns:
+      - name: pago_id
+        data_tests: [unique, not_null]
+      - name: movimiento_id
+        data_tests: [unique]
+
+  - name: int_cruce_conciliacion
+    description: >
+      Cada factura con el egreso que la paga (uno a uno) y el criterio: 3 pago vinculado en el ERP,
+      2 monto + n° de factura en el banco, 1 monto + proveedor. Lo usa ap.usp_conciliar para aplicar la conciliación.
+    columns:
+      - name: factura_id
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_erp__facturas')
+                field: factura_id
+      - name: movimiento_id
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_erp__movimientos')
+                field: movimiento_id
+      - name: puntaje
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [1, 2, 3]
+                quote: false
+
+  - name: rpt_conciliacion
+    description: "The reconciliation report: matched, to review (future payment date), overdue, pending, unidentified payments and bank charges."
+    columns:
+      - name: factura_id
+        description: "Primary key of invoice rows (null on movements without an invoice)."
+        data_tests: [unique]
+      - name: movimiento_id
+        description: "Each outgoing movement appears once (on the invoice it pays or as its own row)."
+        data_tests: [unique]
+      - name: resultado_codigo
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["MATCHED", "REVIEW_FUTURE_DATE", "OVERDUE", "PENDING", "UNIDENTIFIED", "BANK_CHARGE"]
+      - name: resultado
+        description: "Readable result, English unless report_language: es."
+        data_tests: [not_null]
+  - name: rpt_resumen_conciliacion
+    description: "Count and amounts per result."
+    columns:
+      - name: resultado_codigo
+        data_tests: [unique, not_null]
+  - name: rpt_facturas_por_vencer
+    description: "Unpaid invoices with the days left until they fall due (negative = overdue)."
+    columns:
+      - name: factura_id
+        data_tests: [unique, not_null]
+  - name: rpt_antiguedad_saldos
+    description: "Outstanding debt per supplier and currency in 0-30, 31-60, 61-90 and +90 day buckets."
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [ruc, moneda]
+  - name: rpt_facturas_para_conciliar
+    description: "Ignite Autopilot's 'invoices' source: what the ERP says is owed."
+    columns:
+      - name: factura_id
+        data_tests: [unique, not_null]
+      - name: numero_factura
+        data_tests: [not_null]
+  - name: rpt_movimientos_para_conciliar
+    description: "Ignite Autopilot's 'payments' source: what left the bank."
+    columns:
+      - name: movimiento_id
+        data_tests: [unique, not_null]
+
+seeds:
+  - name: criterios_cruce
+    description: "Invoice ↔ movement cross criteria and their score, in English (criterion) and Spanish (criterio)."
+    columns:
+      - name: puntaje
+        data_tests: [unique, not_null]
+  - name: palabras_gasto_bancario
+    description: "Words that mark an outgoing movement without an invoice as a bank charge (uppercase, no accents)."
+    columns:
+      - name: palabra
+        data_tests: [unique, not_null]

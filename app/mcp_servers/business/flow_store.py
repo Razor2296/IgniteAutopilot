@@ -166,7 +166,7 @@ begin
 end $$;
 alter table ignite_flow.reconciliation_matches drop constraint if exists reconciliation_matches_outcome_check;
 alter table ignite_flow.reconciliation_matches add constraint reconciliation_matches_outcome_check
-    check (outcome in ('matched', 'review', 'pending', 'unidentified', 'validated', 'not_in_registry'));
+    check (outcome in ('matched', 'review', 'pending', 'unidentified', 'bank_charge', 'validated', 'not_in_registry'));
 alter table ignite_flow.reconciliation_matches add column if not exists invoice_source_id uuid
     references ignite_flow.reconciliation_sources (id) on delete set null;
 

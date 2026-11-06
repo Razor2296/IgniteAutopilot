@@ -135,7 +135,7 @@ Merging to `main` builds the Linux image (`Dockerfile`) and deploys the **headle
 | Folder | What it holds |
 | --- | --- |
 | `app/` | the product, folders only: `backend/`, `server/` (engine), `mcp_servers/`, `desktop/` (window + exe entry), `frontend/`, `config/`, `dbt_objects/`, `tests/unit/<layer>/` |
-| `app/dbt_objects/` | reconciliation as code: ERP base SQL, dbt models for SQL Server (`models/erp`) and Neon (`models/neon`), stored procedures |
+| `app/dbt_objects/` | business use cases as code (dbt project `ignite_dbt`), one folder per use case in `models/`, `macros/`, `seeds/`, `tests/` and `sql/` (shared macros in `macros/comunes`); first use case `conciliacion_pagos`: ERP base SQL, models for SQL Server (`erp`) and Neon (`neon`), keys and stored procedures |
 | `packaging/` | Windows installer (PyInstaller + Inno Setup) |
 | `scripts/` | Key Vault secrets, cloud setup, CI helpers |
 | `.github/` | CI, installer and deploy workflows |

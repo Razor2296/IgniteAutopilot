@@ -54,8 +54,36 @@ SPREADSHEET_COLUMNS = {
     "amount": ("monto", "importe", "amount", "valor", "total", "abono", "deposito", "depósito", "cargo", "retiro", "credito", "débito", "debito", "crédito"),
     "description": ("descripcion", "descripción", "concepto", "detalle", "glosa", "description", "movimiento"),
     "reference": ("referencia", "ref", "operacion", "operación", "numero", "número", "nro", "documento", "folio"),
+    "direction": ("tipo", "direccion", "dirección", "naturaleza", "direction"),
 }
 """Header keywords used to find each column in a payments spreadsheet."""
+
+DIRECTION_VALUES = {
+    "egreso": ("egreso", "cargo", "debito", "retiro", "salida", "outgoing", "debit"),
+    "ingreso": ("ingreso", "abono", "credito", "deposito", "entrada", "incoming", "credit"),
+}
+"""Values of a direction column; anything else falls back to the sign of the amount."""
+
+REASON_AMOUNT = "amount"
+"""Reason: the payment amount equals an invoice total."""
+
+REASON_NUMBER = "invoice number"
+"""Reason: the invoice number appears in the payment text (or both invoices share it)."""
+
+REASON_TAX_ID = "tax ID"
+"""Reason: same supplier tax ID (RUC) on the extracted and the registered invoice."""
+
+REASON_PARTY = "counterparty"
+"""Reason: the supplier's name appears in the payment text."""
+
+REASON_DATE = "date"
+"""Reason: the payment date falls in the invoice's payment window."""
+
+REASON_LATE = "date outside the window"
+"""Reason: the payment date falls outside the invoice's payment window (penalized)."""
+
+FUTURE_PAYMENT_REASON = "future payment date"
+"""Reason added to a pair whose payment is dated after today; such pairs go to review, never matched."""
 
 INVOICE_COLUMNS = {
     "number": ("numero_factura", "numero factura", "n factura", "nro factura", "factura", "comprobante", "numero", "serie"),
@@ -248,7 +276,7 @@ def payments_from_table(rows: list[list[Any]], source: str) -> list[Payment]:
     """Turn spreadsheet rows (first row with a date and amount column = header) into payments."""
     start = next((index for index, row in enumerate(rows[:15]) if {"amount", "date"} <= set(find_columns(list(row)))), None)
     if start is None:
-        raise ValueError(f"No encontré columnas de fecha y monto en {source}.")
+        raise ValueError(f"No date and amount columns found in {source}.")
     header = list(rows[start])
     columns = find_columns(header)
     payments = []
@@ -257,13 +285,26 @@ def payments_from_table(rows: list[list[Any]], source: str) -> list[Payment]:
         amount = parse_amount(row[columns["amount"]])
         if not amount:
             continue
+        stated = direction_of(row[columns["direction"]]) if "direction" in columns else ""
         payments.append(Payment(
             amount=abs(amount), paid=parse_date(row[columns["date"]]),
             text=clean(row[columns["description"]]) if "description" in columns else "",
             reference=clean(row[columns["reference"]]) if "reference" in columns else "",
-            direction="ingreso" if amount > 0 else "egreso", source=source,
+            direction=stated or ("ingreso" if amount > 0 else "egreso"), source=source,
         ))
     return payments
+
+
+def direction_of(value: Any) -> str:
+    """'ingreso' / 'egreso' from a direction cell ('' when the value is not recognized)."""
+    word = fold(clean(value)).strip()
+    return next((direction for direction, words in DIRECTION_VALUES.items() if word in words), "")
+
+
+def is_bank_charge(payment: Payment, keywords: list[str] | tuple[str, ...]) -> bool:
+    """True when a movement contains one of the configured bank-charge words (AUTOPILOT_BANK_CHARGE_KEYWORDS)."""
+    text = f" {fold(f'{payment.text} {payment.reference}')}"
+    return any(f" {fold(keyword).strip()}" in text for keyword in keywords if keyword.strip())
 
 
 def invoices_from_table(rows: list[list[Any]], source: str) -> list[Invoice]:
@@ -274,7 +315,7 @@ def invoices_from_table(rows: list[list[Any]], source: str) -> list[Invoice]:
     """
     start = next((index for index, row in enumerate(rows[:15]) if {"number", "total"} <= set(find_columns(list(row), INVOICE_COLUMNS))), None)
     if start is None:
-        raise ValueError(f"No encontré columnas de número de factura y total en {source}.")
+        raise ValueError(f"No invoice number and total columns found in {source}.")
     header = list(rows[start])
     columns = find_columns(header, INVOICE_COLUMNS)
 
@@ -311,12 +352,12 @@ def validate_invoices(extracted: list[Invoice], registered: list[Invoice], toler
                 continue
             reasons = []
             if len(compact(invoice.number)) >= 3 and compact(invoice.number) == compact(known.number):
-                reasons.append("n° de factura")
+                reasons.append(REASON_NUMBER)
             if any(abs(a - b) <= tolerance for a in invoice.amounts for b in known.amounts):
-                reasons.append("monto")
+                reasons.append(REASON_AMOUNT)
             if invoice.tax_id and compact(invoice.tax_id) == compact(known.tax_id):
-                reasons.append("RUC")
-            strong = "n° de factura" in reasons and len(reasons) >= 2 or {"monto", "RUC"} <= set(reasons)
+                reasons.append(REASON_TAX_ID)
+            strong = REASON_NUMBER in reasons and len(reasons) >= 2 or {REASON_AMOUNT, REASON_TAX_ID} <= set(reasons)
             if strong and (best is None or len(reasons) > len(best[2])):
                 best = (len(reasons), index, reasons)
         if best is None:
@@ -346,35 +387,44 @@ def score(invoice: Invoice, payment: Payment, tolerance: float, days_window: int
     points, reasons = 0, []
     if any(abs(amount - payment.amount) <= max(tolerance, amount * 0.001) for amount in invoice.amounts):
         points += SCORE_AMOUNT
-        reasons.append("monto")
+        reasons.append(REASON_AMOUNT)
     haystack = compact(f"{payment.text} {payment.reference}")
     number = compact(invoice.number)
     if len(number) >= 3 and number in haystack:
         points += SCORE_REFERENCE
-        reasons.append("n° de factura")
+        reasons.append(REASON_NUMBER)
     party_words = {w for w in fold(f"{invoice.issuer} {invoice.receiver}").split() if len(w) >= 4}
     if party_words and party_words & set(fold(payment.text).split()):
         points += SCORE_PARTY
-        reasons.append("contraparte")
+        reasons.append(REASON_PARTY)
     if invoice.issued and payment.paid:
         if invoice.issued - timedelta(days=5) <= payment.paid <= invoice.issued + timedelta(days=days_window):
             points += SCORE_DATE
-            reasons.append("fecha")
+            reasons.append(REASON_DATE)
         else:
             points -= PENALTY_DATE
-            reasons.append("fecha fuera de plazo")
+            reasons.append(REASON_LATE)
     return points, reasons
 
 
-def reconcile(invoices: list[Invoice], payments: list[Payment], tolerance: float = 0.01, days_window: int = 60) -> dict[str, list[dict[str, Any]]]:
-    """Match invoices and payments one-to-one; return matched, review, pending invoices, unidentified payments and
-    no_charge invoices (total 0.00: listed, never pending nor matched)."""
+def reconcile(invoices: list[Invoice], payments: list[Payment], tolerance: float = 0.01, days_window: int = 60,
+              today: date | None = None, allow_future: bool = False,
+              bank_charge_words: list[str] | tuple[str, ...] = ()) -> dict[str, list[dict[str, Any]]]:
+    """Match invoices and payments one-to-one; return matched, review, pending invoices, unidentified payments,
+    bank_charges (unmatched movements with one of `bank_charge_words`) and no_charge invoices (total 0.00: listed,
+    never pending nor matched).
+
+    A payment dated after `today` is never matched automatically (its pair goes to review) unless `allow_future`.
+    """
+    today = today or date.today()
     no_charge = [invoice for invoice in invoices if invoice.no_charge]
     invoices = [invoice for invoice in invoices if not invoice.no_charge]
     pairs = []
     for i, invoice in enumerate(invoices):
         for p, payment in enumerate(payments):
             points, reasons = score(invoice, payment, tolerance, days_window)
+            if not allow_future and payment.paid and payment.paid > today:
+                reasons = [*reasons, FUTURE_PAYMENT_REASON]
             if points >= REVIEW_THRESHOLD:
                 pairs.append((points, i, p, reasons))
     pairs.sort(key=lambda item: item[0], reverse=True)
@@ -386,13 +436,16 @@ def reconcile(invoices: list[Invoice], payments: list[Payment], tolerance: float
         used_invoices.add(i)
         used_payments.add(p)
         entry = {"invoice": invoices[i], "payment": payments[p], "score": points, "reasons": reasons}
-        if points >= MATCH_THRESHOLD and "monto" in reasons:
-            entry["confidence"] = "alta" if points >= HIGH_CONFIDENCE else "media"
+        if points >= MATCH_THRESHOLD and REASON_AMOUNT in reasons and FUTURE_PAYMENT_REASON not in reasons:
+            entry["confidence"] = "high" if points >= HIGH_CONFIDENCE else "medium"
             matched.append(entry)
         else:
             review.append(entry)
     pending = [inv for i, inv in enumerate(invoices) if i not in used_invoices]
-    unidentified = [pay for p, pay in enumerate(payments) if p not in used_payments]
-    logger.info("Reconciliation: %d matched, %d review, %d pending, %d unidentified, %d no charge",
-                len(matched), len(review), len(pending), len(unidentified), len(no_charge))
-    return {"matched": matched, "review": review, "pending": pending, "unidentified": unidentified, "no_charge": no_charge}
+    leftover = [pay for p, pay in enumerate(payments) if p not in used_payments]
+    bank_charges = [pay for pay in leftover if is_bank_charge(pay, bank_charge_words)]
+    unidentified = [pay for pay in leftover if not is_bank_charge(pay, bank_charge_words)]
+    logger.info("Reconciliation: %d matched, %d review, %d pending, %d unidentified, %d bank charges, %d no charge",
+                len(matched), len(review), len(pending), len(unidentified), len(bank_charges), len(no_charge))
+    return {"matched": matched, "review": review, "pending": pending, "unidentified": unidentified,
+            "bank_charges": bank_charges, "no_charge": no_charge}

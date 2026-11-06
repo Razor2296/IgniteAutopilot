@@ -1,6 +1,6 @@
 # No secrets here: SQL Server uses Windows authentication; Neon comes from environment variables
 # that run_dbt.ps1 fills from Key Vault (AUTOPILOT-DATABASE-URL) for the current session only.
-ignite_conciliacion:
+ignite_dbt:
   target: erp
   outputs:
     erp:

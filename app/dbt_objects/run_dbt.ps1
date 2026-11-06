@@ -12,10 +12,12 @@
   .\run_dbt.ps1 -Target erp           # only SQL Server
   .\run_dbt.ps1 -Target erp -Command "run-operation crear_procedimientos_erp"
   .\run_dbt.ps1 -Command "docs generate"
+  .\run_dbt.ps1 -Language es          # report values in Spanish (English is the default)
 #>
 param(
     [ValidateSet('erp', 'neon', 'all')][string]$Target = 'all',
     [string]$Command = 'build',
+    [ValidateSet('en', 'es')][string]$Language = 'en',
     [string]$Vault = 'kvigniteautopilot'
 )
 $ErrorActionPreference = 'Stop'
@@ -37,8 +39,8 @@ if ('neon' -in $targets -and -not $env:DBT_NEON_HOST) {
 
 $failed = 0
 foreach ($t in $targets) {
-    Write-Host "== dbt $Command --target $t" -ForegroundColor Cyan
-    & $dbt @($Command -split ' ') --target $t --profiles-dir $PSScriptRoot --project-dir $PSScriptRoot
+    Write-Host "== dbt $Command --target $t (report language: $Language)" -ForegroundColor Cyan
+    & $dbt @($Command -split ' ') --target $t --profiles-dir $PSScriptRoot --project-dir $PSScriptRoot --vars "report_language: $Language"
     if ($LASTEXITCODE -ne 0) { $failed++ }
 }
 exit $failed

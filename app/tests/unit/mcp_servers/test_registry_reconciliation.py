@@ -6,28 +6,33 @@ import logging
 from datetime import date
 from decimal import Decimal
 
+import openpyxl
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
+from backend.core.settings import get_settings
 from mcp_servers.business import documents_server, flow_store, reconciliation
 
 logger = logging.getLogger(__name__)
 
 ERP_VIEW = [
-    ["numero_factura", "ruc", "proveedor", "fecha_emision", "total", "moneda", "estado"],
-    ["F001-000888", "20555123456", "Distribuidora Andina SAC", date(2026, 11, 3), Decimal("2340.00"), "PEN", "pendiente"],
-    ["F001-000777", "20123456789", "Ferreteria Lima SAC", date(2026, 11, 4), Decimal("1250.40"), "PEN", "pendiente"],
-    ["F002-004512", "20488877766", "Logistica Sur EIRL", date(2026, 10, 30), Decimal("1003.00"), "PEN", "pendiente"],
+    ["numero_factura", "ruc", "proveedor", "fecha_emision", "total", "moneda", "estado", "factura_id"],
+    ["F001-000888", "20555123456", "Distribuidora Andina SAC", date(2026, 11, 3), Decimal("2340.00"), "PEN", "pendiente", 1],
+    ["F001-000777", "20123456789", "Ferreteria Lima SAC", date(2026, 11, 4), Decimal("1250.40"), "PEN", "pendiente", 2],
+    ["F002-004512", "20488877766", "Logistica Sur EIRL", date(2026, 10, 30), Decimal("1003.00"), "PEN", "pendiente", 4],
 ]
-"""Rows as pyodbc returns them from ap.vw_facturas_para_conciliar (Decimal totals, date objects)."""
+"""Rows as pyodbc returns them from rpt.rpt_facturas_para_conciliar (Decimal totals, date objects, primary key last)."""
 
 BANK_VIEW = [
-    ["fecha", "monto", "descripcion", "referencia", "banco", "cuenta"],
-    [date(2026, 11, 4), Decimal("2340.00"), "TRANSF. A DISTRIBUIDORA ANDINA SAC - PAGO F001-000888", "7781234", "BCP", "191"],
-    [date(2026, 10, 31), Decimal("1003.00"), "TRANSF. LOGISTICA SUR EIRL", "6659912", "BCP", "191"],
-    [date(2026, 11, 2), Decimal("25.00"), "COMISION MANTENIMIENTO DE CUENTA", "", "BCP", "191"],
+    ["fecha", "monto", "descripcion", "referencia", "banco", "cuenta", "tipo", "movimiento_id"],
+    [date(2026, 11, 4), Decimal("2340.00"), "TRANSF. A DISTRIBUIDORA ANDINA SAC - PAGO F001-000888", "7781234", "BCP", "191", "egreso", 1],
+    [date(2026, 10, 31), Decimal("1003.00"), "TRANSF. LOGISTICA SUR EIRL", "6659912", "BCP", "191", "egreso", 3],
+    [date(2026, 11, 2), Decimal("25.00"), "COMISION MANTENIMIENTO DE CUENTA", "", "BCP", "191", "egreso", 4],
 ]
-"""Rows of ap.vw_movimientos_para_conciliar."""
+"""Rows of rpt.rpt_movimientos_para_conciliar (outgoing movements with their stated direction, primary key last)."""
+
+TODAY = date(2026, 11, 5)
+"""Fixed 'today' for the future-date rule."""
 
 
 def test_invoices_from_an_erp_view():
@@ -49,8 +54,8 @@ def test_extracted_invoices_are_validated_against_the_registry():
     unknown = reconciliation.Invoice("HYTQ-TTAY", None, "SpaceX", "", "", "USD", [12.0], "mail-c")
     validated, missing = reconciliation.validate_invoices([exact, misread, unknown], registered)
     pairs = {v["extracted"].source: (v["registered"].number, v["reasons"]) for v in validated}
-    assert pairs["mail-a"] == ("F001-000777", ["n° de factura", "monto", "RUC"])
-    assert pairs["mail-b"][0] == "F001-000888" and set(pairs["mail-b"][1]) == {"monto", "RUC"}
+    assert pairs["mail-a"] == ("F001-000777", ["invoice number", "amount", "tax ID"])
+    assert pairs["mail-b"][0] == "F001-000888" and set(pairs["mail-b"][1]) == {"amount", "tax ID"}
     assert missing == [unknown]
 
 
@@ -65,14 +70,68 @@ def test_voucher_and_bank_movement_of_one_transfer_count_once():
 
 
 def test_erp_and_bank_reconcile_with_every_outcome():
-    """ERP invoices vs bank movements: matched by reference, matched by amount and supplier, pending and unidentified."""
+    """ERP invoices vs bank movements: matched by reference, matched by amount and supplier, pending, and the account
+    maintenance commission as a bank charge (outgoing, as the view states), not an unidentified payment."""
     invoices = reconciliation.invoices_from_table(ERP_VIEW, "ERP")
     payments = reconciliation.payments_from_table(BANK_VIEW, "banco")
-    result = reconciliation.reconcile(invoices, payments)
-    matched = {m["invoice"].number: m["confidence"] for m in result["matched"]}
-    assert matched == {"F001-000888": "alta", "F002-004512": "media"}
+    assert {p.direction for p in payments} == {"egreso"}
+    result = reconciliation.reconcile(invoices, payments, today=TODAY, bank_charge_words=get_settings().bank_charge_keywords)
+    matched = {m["invoice"].number: (m["confidence"], m["score"]) for m in result["matched"]}
+    assert matched == {"F001-000888": ("high", 100), "F002-004512": ("medium", 65)}
     assert [i.number for i in result["pending"]] == ["F001-000777"]
-    assert [p.amount for p in result["unidentified"]] == [25.0]
+    assert result["unidentified"] == [] and [(p.amount, p.direction) for p in result["bank_charges"]] == [(25.0, "egreso")]
+
+
+def test_direction_comes_from_the_column_when_there_is_one():
+    """A stated direction wins over the sign; without the column the sign decides; unknown values fall back to the sign."""
+    rows = [["fecha", "monto", "descripcion", "tipo"], ["01/11/2026", "50", "x", "Cargo"], ["01/11/2026", "-20", "y", "?"],
+            ["01/11/2026", "30", "z", "abono"]]
+    assert [p.direction for p in reconciliation.payments_from_table(rows, "b")] == ["egreso", "egreso", "ingreso"]
+    assert [p.direction for p in reconciliation.payments_from_table([r[:3] for r in rows], "b")] == ["ingreso", "egreso", "ingreso"]
+
+
+def test_future_dated_payments_go_to_review_unless_allowed():
+    """A payment dated after today never confirms a match automatically; the rule can be lifted on request."""
+    invoice = reconciliation.Invoice("F001-000901", date(2026, 11, 5), "Distribuidora Andina SAC", "", "", "PEN", [590.0], "ERP")
+    payment = reconciliation.Payment(590.0, date(2026, 11, 7), "PAGO F001-000901 ANDINA", "7790345", "egreso", "banco")
+    held = reconciliation.reconcile([invoice], [payment], today=TODAY)
+    assert held["matched"] == [] and held["review"][0]["reasons"][-1] == reconciliation.FUTURE_PAYMENT_REASON
+    allowed = reconciliation.reconcile([invoice], [payment], today=TODAY, allow_future=True)
+    assert [m["invoice"].number for m in allowed["matched"]] == ["F001-000901"]
+
+
+def test_bank_charges_are_recognized_by_the_configured_words(monkeypatch):
+    """Commissions, maintenance, ITF, fees and interest (AUTOPILOT_BANK_CHARGE_KEYWORDS) are bank charges; a supplier
+    transfer is not; the word list is configuration, not code."""
+    def pay(text: str) -> reconciliation.Payment:
+        """A movement with this description."""
+        return reconciliation.Payment(10.0, None, text, "", "egreso", "b")
+
+    words = get_settings().bank_charge_keywords
+    assert all(reconciliation.is_bank_charge(pay(t), words) for t in ("COMISION MANTENIMIENTO DE CUENTA", "ITF 0.005%", "Intereses por sobregiro"))
+    assert not reconciliation.is_bank_charge(pay("TRANSF. A DISTRIBUIDORA ANDINA SAC"), words)
+    assert not reconciliation.is_bank_charge(pay("COMISION"), [])
+    monkeypatch.setenv("AUTOPILOT_BANK_CHARGE_KEYWORDS", "seguro desgravamen")
+    get_settings.cache_clear()
+    assert reconciliation.is_bank_charge(pay("SEGURO DESGRAVAMEN NOV"), get_settings().bank_charge_keywords)
+
+
+def test_report_is_english_with_scores_and_criteria_and_spanish_on_request(tmp_path):
+    """The workbook carries the numeric score, the reasons and a Criteria sheet; Spanish only when asked for."""
+    invoices = reconciliation.invoices_from_table(ERP_VIEW, "ERP")
+    result = reconciliation.reconcile(invoices, reconciliation.payments_from_table(BANK_VIEW, "banco"), today=TODAY,
+                                      bank_charge_words=get_settings().bank_charge_keywords)
+    book = openpyxl.load_workbook(documents_server.write_report(result, tmp_path / "en.xlsx"))
+    assert book.sheetnames == ["Matched", "Review", "Pending invoices", "Unidentified payments", "Bank charges", "Criteria"]
+    header = [c.value for c in book["Matched"][1]]
+    row = {header[i]: c.value for i, c in enumerate(book["Matched"][2])}
+    assert row["Score"] == 100 and row["Confidence"] == "high" and "invoice number" in row["Reasons"]
+    assert book["Bank charges"]["C2"].value == "outgoing"
+    assert any(str(c.value).startswith(">= 50") for c in book["Criteria"]["B"])
+    book = openpyxl.load_workbook(documents_server.write_report(result, tmp_path / "es.xlsx", language="es"))
+    assert book.sheetnames == ["Conciliados", "Revisar", "Facturas pendientes", "Pagos sin identificar", "Gastos bancarios", "Criterios"]
+    assert book["Conciliados"]["J2"].value == "alta" and "n° de factura" in book["Conciliados"]["K2"].value
+    assert book["Gastos bancarios"]["C2"].value == "egreso"
 
 
 def test_sources_are_read_by_role(monkeypatch):

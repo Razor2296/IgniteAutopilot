@@ -7,13 +7,19 @@
     ap.usp_registrar_proveedor       supplier by RUC (insert or update)
     ap.usp_registrar_factura         invoice (creates the supplier when new; subtotal+IGV or only the total)
     ap.usp_registrar_facturas_lote   many invoices from JSON (what Ignite API / Autopilot extract)
-    ap.usp_registrar_movimiento      bank movement (duplicates ignored)
-    ap.usp_registrar_pago            scheduled or executed payment of an invoice
+    ap.usp_registrar_movimiento      bank movement, upsert by its natural key (same movement twice = one row)
+    ap.usp_registrar_pago            scheduled or executed payment, upsert by its natural key; refuses a payment that
+                                     would exceed the invoice total (a duplicate under another reference)
+  Every procedure is idempotent: it looks the row up by its natural key under UPDLOCK + HOLDLOCK before inserting.
+  The keys themselves are created first (crear_llaves_erp).
     ap.usp_anular_factura            cancels an unpaid invoice
-    ap.usp_conciliar                 preview (@aplicar = 0) or apply (@aplicar = 1) the reconciliation
+    ap.usp_conciliar                 preview (@aplicar = 0) or apply (@aplicar = 1) the reconciliation; payments dated after
+                                     today are left for review unless @permitir_fechas_futuras = 1
 #}
 {% macro crear_procedimientos_erp() %}
+{% do crear_llaves_erp() %}
 {% set rpt = var('esquema_reporte', 'rpt') %}
+{% set tolerancia = var('tolerancia_monto') %}
 
 {% set proveedor %}
 CREATE OR ALTER PROCEDURE ap.usp_registrar_proveedor
@@ -132,22 +138,33 @@ END
 {% set movimiento %}
 CREATE OR ALTER PROCEDURE ap.usp_registrar_movimiento
     @numero_cuenta NVARCHAR(40), @fecha DATE, @descripcion NVARCHAR(300), @monto DECIMAL(18, 2),
-    @referencia NVARCHAR(60) = N'', @tipo NVARCHAR(10) = N'egreso', @movimiento_id INT = NULL OUTPUT
+    @referencia NVARCHAR(60) = N'', @tipo NVARCHAR(10) = N'egreso', @movimiento_id INT = NULL OUTPUT,
+    @accion NVARCHAR(20) = NULL OUTPUT
 AS
 BEGIN
     SET NOCOUNT ON;
+    SET XACT_ABORT ON;
     DECLARE @cuenta_id INT = (SELECT cuenta_id FROM ap.cuentas_bancarias WHERE numero_cuenta = @numero_cuenta);
     IF @cuenta_id IS NULL THROW 50030, N'La cuenta bancaria no está registrada en ap.cuentas_bancarias.', 1;
     IF @monto <= 0 THROW 50031, N'El monto debe ser positivo (usa @tipo para ingreso o egreso).', 1;
-    SET @referencia = COALESCE(@referencia, N'');
-    SELECT @movimiento_id = movimiento_id FROM ap.movimientos_bancarios
-    WHERE cuenta_id = @cuenta_id AND fecha = @fecha AND referencia = @referencia AND monto = @monto;
-    IF @movimiento_id IS NULL
-    BEGIN
-        INSERT INTO ap.movimientos_bancarios (cuenta_id, fecha, descripcion, referencia, monto, tipo)
-        VALUES (@cuenta_id, @fecha, @descripcion, @referencia, @monto, @tipo);
-        SET @movimiento_id = SCOPE_IDENTITY();
-    END
+    IF @tipo NOT IN (N'ingreso', N'egreso') THROW 50032, N'@tipo debe ser ingreso o egreso.', 1;
+    SET @referencia = LTRIM(RTRIM(COALESCE(@referencia, N'')));
+    SET @descripcion = LTRIM(RTRIM(@descripcion));
+    DECLARE @clave NVARCHAR(300) = CASE WHEN @referencia <> N'' THEN @referencia ELSE LEFT(@descripcion, 200) END;
+    BEGIN TRANSACTION;
+        SET @movimiento_id = NULL;
+        SELECT @movimiento_id = movimiento_id FROM ap.movimientos_bancarios WITH (UPDLOCK, HOLDLOCK)
+        WHERE cuenta_id = @cuenta_id AND fecha = @fecha AND tipo = @tipo AND monto = @monto AND clave_movimiento = @clave;
+        IF @movimiento_id IS NULL
+        BEGIN
+            INSERT INTO ap.movimientos_bancarios (cuenta_id, fecha, descripcion, referencia, monto, tipo)
+            VALUES (@cuenta_id, @fecha, @descripcion, @referencia, @monto, @tipo);
+            SET @movimiento_id = SCOPE_IDENTITY();
+            SET @accion = N'creado';
+        END
+        ELSE
+            SET @accion = N'existente';
+    COMMIT TRANSACTION;
 END
 {% endset %}
 
@@ -155,19 +172,39 @@ END
 CREATE OR ALTER PROCEDURE ap.usp_registrar_pago
     @ruc CHAR(11), @numero_factura NVARCHAR(20), @fecha_pago DATE, @monto DECIMAL(18, 2),
     @metodo NVARCHAR(30) = N'transferencia', @referencia NVARCHAR(60) = N'', @estado NVARCHAR(20) = N'programado',
-    @pago_id INT = NULL OUTPUT
+    @pago_id INT = NULL OUTPUT, @accion NVARCHAR(20) = NULL OUTPUT
 AS
 BEGIN
     SET NOCOUNT ON;
-    DECLARE @factura_id INT, @estado_factura NVARCHAR(20);
-    SELECT @factura_id = f.factura_id, @estado_factura = f.estado
-    FROM ap.facturas f JOIN ap.proveedores p ON p.proveedor_id = f.proveedor_id
-    WHERE p.ruc = @ruc AND f.numero = UPPER(LTRIM(RTRIM(@numero_factura)));
-    IF @factura_id IS NULL THROW 50040, N'La factura no existe para ese RUC.', 1;
-    IF @estado_factura = N'anulada' THROW 50041, N'La factura está anulada.', 1;
-    INSERT INTO ap.pagos (factura_id, fecha_pago, monto, metodo, referencia, estado)
-    VALUES (@factura_id, @fecha_pago, @monto, @metodo, COALESCE(@referencia, N''), @estado);
-    SET @pago_id = SCOPE_IDENTITY();
+    SET XACT_ABORT ON;
+    SET @referencia = LTRIM(RTRIM(COALESCE(@referencia, N'')));
+    DECLARE @clave NVARCHAR(60) = CASE WHEN @referencia <> N'' THEN @referencia ELSE @metodo END;
+    DECLARE @factura_id INT, @estado_factura NVARCHAR(20), @total DECIMAL(18, 2), @pagado DECIMAL(18, 2);
+    BEGIN TRANSACTION;
+        SELECT @factura_id = f.factura_id, @estado_factura = f.estado, @total = f.total
+        FROM ap.facturas f WITH (UPDLOCK, HOLDLOCK) JOIN ap.proveedores p ON p.proveedor_id = f.proveedor_id
+        WHERE p.ruc = @ruc AND f.numero = UPPER(LTRIM(RTRIM(@numero_factura)));
+        IF @factura_id IS NULL THROW 50040, N'La factura no existe para ese RUC.', 1;
+        IF @estado_factura = N'anulada' THROW 50041, N'La factura está anulada.', 1;
+        SET @pago_id = NULL;
+        SELECT @pago_id = pago_id FROM ap.pagos WITH (UPDLOCK, HOLDLOCK)
+        WHERE factura_id = @factura_id AND fecha_pago = @fecha_pago AND monto = @monto AND clave_pago = @clave;
+        IF @pago_id IS NOT NULL
+        BEGIN
+            UPDATE ap.pagos SET estado = @estado WHERE pago_id = @pago_id AND estado <> N'conciliado';
+            SET @accion = N'existente';
+        END
+        ELSE
+        BEGIN
+            SELECT @pagado = COALESCE(SUM(monto), 0) FROM ap.pagos WHERE factura_id = @factura_id;
+            IF @pagado + @monto > @total + {{ tolerancia }}
+                THROW 50042, N'El pago supera el saldo de la factura: ya está pagada o es un pago duplicado.', 1;
+            INSERT INTO ap.pagos (factura_id, fecha_pago, monto, metodo, referencia, estado)
+            VALUES (@factura_id, @fecha_pago, @monto, @metodo, @referencia, @estado);
+            SET @pago_id = SCOPE_IDENTITY();
+            SET @accion = N'creado';
+        END
+    COMMIT TRANSACTION;
 END
 {% endset %}
 
@@ -186,7 +223,8 @@ END
 
 {% set conciliar %}
 CREATE OR ALTER PROCEDURE ap.usp_conciliar
-    @aplicar BIT = 0
+    @aplicar BIT = 0,
+    @permitir_fechas_futuras BIT = 0
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -197,7 +235,8 @@ BEGIN
         INSERT INTO @cruce
         SELECT c.factura_id, c.movimiento_id, m.fecha, m.monto, m.referencia
         FROM {{ rpt }}.int_cruce_conciliacion c
-        JOIN ap.movimientos_bancarios m ON m.movimiento_id = c.movimiento_id;
+        JOIN ap.movimientos_bancarios m ON m.movimiento_id = c.movimiento_id
+        WHERE c.fecha_futura = 0 OR @permitir_fechas_futuras = 1;
 
         BEGIN TRANSACTION;
             UPDATE pg SET estado = N'conciliado'
@@ -221,7 +260,7 @@ BEGIN
         COMMIT TRANSACTION;
     END
     SELECT * FROM {{ rpt }}.rpt_conciliacion ORDER BY orden, proveedor, factura;
-    SELECT * FROM {{ rpt }}.rpt_resumen_conciliacion ORDER BY resultado;
+    SELECT * FROM {{ rpt }}.rpt_resumen_conciliacion ORDER BY resultado_codigo;
 END
 {% endset %}
 

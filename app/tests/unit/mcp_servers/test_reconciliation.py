@@ -72,7 +72,7 @@ def test_reconcile_one_to_one_with_review_and_pending():
         rec.Payment(42.0, date(2026, 10, 9), "yape amigo", "", "egreso", "eecc"),
     ]
     result = rec.reconcile([paid, partial, unpaid], payments)
-    assert [m["invoice"].number for m in result["matched"]] == ["F001-123"] and result["matched"][0]["confidence"] == "alta"
+    assert [m["invoice"].number for m in result["matched"]] == ["F001-123"] and result["matched"][0]["confidence"] == "high"
     assert [m["invoice"].number for m in result["review"]] == ["F001-200"]
     assert [i.number for i in result["pending"]] == ["F001-300"]
     assert [p.amount for p in result["unidentified"]] == [42.0]

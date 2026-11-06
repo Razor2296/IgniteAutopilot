@@ -216,13 +216,13 @@ def test_intake_rejects_and_extracts_into_the_shared_flow(tmp_path, monkeypatch)
     assert reasons["Hola"] == "no_attachment" and reasons["Factura"] == "spam" and reasons["Factura F001-888 y voucher"] is None
     invoice = next(x for did, x in flow.extractions.items() if flow.documents[did]["file_name"].startswith("Factura"))
     assert invoice["amount"] == 2340.0 and invoice["doc_number"] == "F001-888" and invoice["counterparty"] == "Andina SAC"
-    assert any("Factura_F001-888.txt" in line for line in lines) and any("archivo dañado" in line for line in lines)
-    assert any(line.startswith("✉ «Factura F001-888 y voucher»") and "3 adjunto(s)" in line for line in lines)
+    assert any("Factura_F001-888.txt" in line for line in lines) and any("damaged file" in line for line in lines)
+    assert any(line.startswith("✉ «Factura F001-888 y voucher»") and "3 attachment(s)" in line for line in lines)
     raw[13] = mail("Reenvío factura", attachments=(("Factura_F001-888.txt", b"FACTURA"),))
     monkeypatch.setattr(payment_inbox, "fetch_new", lambda state: [payment_inbox.parse_message("13", raw[13])])
     again, payments_again, _ = asyncio.run(documents_server.intake_email(object(), {"documents": {}}))
     assert payments_again is False
-    assert "↺ Factura_F001-888.txt: ya estaba procesado (factura · F001-888 · Andina SAC · 2,340.00 PEN · 03/11/2026)" in again
+    assert "↺ Factura_F001-888.txt: already processed (factura · F001-888 · Andina SAC · 2,340.00 PEN · 03/11/2026)" in again
 
 
 def test_an_interrupted_pass_still_closes_its_batch(tmp_path, monkeypatch):
@@ -267,14 +267,14 @@ def test_attachments_left_received_are_retried(tmp_path, monkeypatch):
     monkeypatch.setattr(documents_server, "process_file", fake_process)
     lines, payments = asyncio.run(documents_server.retry_stalled(object(), {"documents": {}}))
     assert payments is True and flow.documents["d1"]["status"] == "extracted" and flow.documents["d2"]["status"] == "failed"
-    assert flow.extractions["d1"]["amount"] == 0.24 and any("reintento" in line for line in lines)
+    assert flow.extractions["d1"]["amount"] == 0.24 and any("retry" in line for line in lines)
 
 
 def test_flow_passes_never_overlap_and_a_waiting_call_gets_the_running_result(monkeypatch):
     """The watcher and a chat request share the server: the second call waits and also returns what the first pass did."""
     monkeypatch.setattr(documents_server, "_flow_lock", asyncio.Lock())
     monkeypatch.setitem(documents_server._last_flow, "text", "")
-    running, peak, outputs = [0], [0], iter(["Flujo de pagos:\n🧾 xAI_API_Invoice_2026-09.pdf", ""])
+    running, peak, outputs = [0], [0], iter(["Payment flow:\n🧾 xAI_API_Invoice_2026-09.pdf", ""])
 
     async def fake_pass():
         """One slow pass that records how many run at once."""
@@ -295,7 +295,7 @@ def test_flow_passes_never_overlap_and_a_waiting_call_gets_the_running_result(mo
 
     watcher_text, chat_text = asyncio.run(both())
     assert peak[0] == 1
-    assert watcher_text.startswith("Flujo de pagos") and "xAI_API_Invoice_2026-09.pdf" in chat_text and "mientras esperaba" in chat_text
+    assert watcher_text.startswith("Payment flow") and "xAI_API_Invoice_2026-09.pdf" in chat_text and "while this call waited" in chat_text
 
 
 def test_zero_total_invoices_are_listed_but_never_pending():
@@ -308,7 +308,9 @@ def test_zero_total_invoices_are_listed_but_never_pending():
     assert result["no_charge"] == [zero] and result["pending"] == [due]
     assert documents_server.key_fields("factura", [{"Numero_Factura": "B54U", "Importe_Total": "0.00"}], "a")["amount"] == 0.0
     summary = documents_server.summarize(result, Path("r.xlsx"))
-    assert "Sin importe a pagar: B54U-LKD2-D786" in summary and "Pendiente: EPK8-XXA4-D786" in summary
+    assert "No amount due: B54U-LKD2-D786" in summary and "Pending: EPK8-XXA4-D786" in summary
+    spanish = documents_server.summarize(result, Path("r.xlsx"), language="es")
+    assert "Sin importe a pagar: B54U-LKD2-D786" in spanish and "Pendiente: EPK8-XXA4-D786" in spanish
 
 
 def test_invoice_without_totals_is_completed_with_gemini(tmp_path, monkeypatch):

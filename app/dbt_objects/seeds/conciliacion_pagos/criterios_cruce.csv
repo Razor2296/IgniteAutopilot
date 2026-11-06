@@ -1,0 +1,4 @@
+puntaje,criterion,criterio,description,descripcion
+3,Payment registered in the ERP,Pago registrado en el ERP,The invoice payment is already linked to this movement in ap.pagos,El pago de la factura ya está vinculado a este movimiento en ap.pagos
+2,Amount + invoice number at the bank,Monto + n° de factura en el banco,Same amount and the invoice number appears in the bank description or reference,Mismo monto y el número de factura aparece en la descripción o referencia bancaria
+1,Amount + supplier,Monto + proveedor,Same amount and the supplier name appears in the bank description,Mismo monto y el nombre del proveedor aparece en la descripción bancaria

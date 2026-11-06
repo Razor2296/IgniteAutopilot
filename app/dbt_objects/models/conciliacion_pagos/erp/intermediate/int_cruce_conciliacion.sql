@@ -2,6 +2,8 @@
   Each invoice with the outgoing bank movement that pays it (one to one), with the criterion that confirmed it:
     3 payment already linked in ap.pagos · 2 same amount + invoice number in the bank · 1 same amount + supplier name.
   Always within the window around the invoice date (vars ventana_dias_antes / ventana_dias_despues).
+  fecha_futura = 1 when the bank movement is dated after today: the report shows it for review and
+  ap.usp_conciliar does not apply it unless asked to.
   ap.usp_conciliar reads this model to apply the reconciliation.
 #}
 with egresos as (
@@ -38,7 +40,9 @@ rankeados as (
     from candidatos
 )
 
-select r.factura_id, r.movimiento_id, r.puntaje, c.criterio
+select r.factura_id, r.movimiento_id, r.puntaje, c.{{ rpt_column('criterion', 'criterio') }} as criterio,
+       case when e.fecha > cast(getdate() as date) then 1 else 0 end as fecha_futura
 from rankeados r
+join egresos e on e.movimiento_id = r.movimiento_id
 join {{ ref('criterios_cruce') }} c on c.puntaje = r.puntaje
 where r.rn_factura = 1 and r.rn_movimiento = 1

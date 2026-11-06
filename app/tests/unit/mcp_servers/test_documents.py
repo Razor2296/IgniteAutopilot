@@ -76,16 +76,20 @@ async def test_extraction_is_cached_by_hash(env):
 
 @pytest.mark.asyncio
 async def test_reconcile_payments_writes_excel_report(env):
-    """An invoice and a statement that pays it produce a matched row in the Excel report."""
+    """An invoice and a statement that pays it produce a matched row in the Excel report (English unless asked for Spanish)."""
     ws, _ = env
     (ws / "factura.pdf").write_bytes(b"inv")
     (ws / "estado de cuenta.pdf").write_bytes(b"bank")
     text = await docs.reconcile_payments([str(ws / "factura.pdf")], [str(ws / "estado de cuenta.pdf")])
-    assert "1 conciliadas" in text and "0 facturas pendientes" in text
-    report = next((ws / "Reportes").glob("Conciliacion_*.xlsx"))
-    book = openpyxl.load_workbook(report)
-    assert book.sheetnames == ["Conciliados", "Revisar", "Facturas pendientes", "Pagos sin identificar"]
-    assert book["Conciliados"]["A2"].value == "F001-123"
+    assert "1 matched" in text and "0 invoices pending" in text
+    book = openpyxl.load_workbook(next((ws / "Reportes").glob("Reconciliation_*.xlsx")))
+    assert book.sheetnames == ["Matched", "Review", "Pending invoices", "Unidentified payments", "Criteria"]
+    assert book["Matched"]["A2"].value == "F001-123" and book["Matched"]["I1"].value == "Score" and isinstance(book["Matched"]["I2"].value, int)
+    spanish = await docs.reconcile_payments(language="es")
+    assert "1 conciliadas" in spanish and "0 facturas pendientes" in spanish
+    book = openpyxl.load_workbook(next((ws / "Reportes").glob("Conciliacion_*.xlsx")))
+    assert book.sheetnames == ["Conciliados", "Revisar", "Facturas pendientes", "Pagos sin identificar", "Criterios"]
+    assert book["Conciliados"]["J2"].value in ("alta", "media")
 
 
 @pytest.mark.asyncio
@@ -98,7 +102,7 @@ async def test_inbox_processes_new_files_once_and_registers_contracts(env):
     (inbox / "estado de cuenta oct.pdf").write_bytes(b"bank")
     (inbox / "contrato de trabajo Ana.pdf").write_bytes(b"ctr")
     text = await docs.process_inbox()
-    assert "Procesé 3" in text and "contrato registrado" in text and "1 conciliadas" in text
+    assert "Processed 3" in text and "contract registered" in text and "1 matched" in text
     assert await docs.process_inbox() == ""
     assert "Ana" in docs.contracts_list()
 
