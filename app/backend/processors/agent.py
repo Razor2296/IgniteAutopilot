@@ -38,6 +38,9 @@ RUN_OUTCOME_KEYS = {"done": "run_done", "failed": "run_failed", "cancelled": "ru
 APPROVAL_VALUE_CHARS = 2000
 """Longest string argument shown on an approval card."""
 
+EMPTY_REPLY_NUDGE = "Continue the task from the tool results above and reply to the user."
+"""User turn sent once (never stored) when a model answers with no content at all after a tool result."""
+
 APPROVAL_LIST_ITEMS = 20
 """Longest list argument shown on an approval card."""
 
@@ -262,6 +265,12 @@ class AgentRunner:
                     thread["model"] = f"{provider}:{model}"
                     run.emit(EventType.STATUS, text="thinking", model=f"{provider}:{model}", fallback=True)
                     response = await brain.step(model, system, tools, history, settings.max_tokens)
+                if not response.content:
+                    logger.warning("Run %s step %d: empty reply (%s); asking the model to continue", run.run_id, step + 1, response.stop_reason)
+                    response = await brain.step(model, system, tools, history + [{"role": "user", "content": EMPTY_REPLY_NUDGE}], settings.max_tokens)
+                    if not response.content:
+                        run.emit(EventType.ASSISTANT_TEXT, text=tr("empty_reply"))
+                        break
                 content = response.content
                 thread["messages"].append({"role": "assistant", "content": content})
                 for block in content:

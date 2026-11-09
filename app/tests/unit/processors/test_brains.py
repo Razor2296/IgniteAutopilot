@@ -1,11 +1,13 @@
 """Provider translation: Anthropic sanitizing, OpenAI and Gemini function calling (no network)."""
 
 import logging
+from types import SimpleNamespace
 
 import pytest
 
 from backend.core.settings import get_settings
 from backend.processors.brains import (
+    AnthropicBrain,
     BrainError,
     from_gemini,
     from_openai,
@@ -47,6 +49,21 @@ def test_anthropic_drops_foreign_fields():
     clean = to_anthropic(HISTORY)
     assert clean[1]["content"][1] == {"type": "tool_use", "id": "t1", "name": "system__system_health", "input": {}}
     assert clean[2]["content"][0]["content"] == "RAM 96%"
+
+
+@pytest.mark.asyncio
+async def test_claude_reply_with_only_empty_blocks_is_an_empty_reply():
+    """Claude answering with an empty text block (or only block types we do not keep) gives [] instead of IndexError."""
+    brain = AnthropicBrain.__new__(AnthropicBrain)
+    empty_text = SimpleNamespace(model_dump=lambda exclude_none: {"type": "text", "text": ""})
+
+    async def create(**kwargs):
+        """Scripted Messages API answer."""
+        return SimpleNamespace(content=[empty_text], stop_reason="end_turn")
+
+    brain.client = SimpleNamespace(messages=SimpleNamespace(create=create))
+    reply = await brain.step("claude-sonnet-5-5", "", [], HISTORY, 100)
+    assert reply.content == [] and reply.stop_reason == "end_turn"
 
 
 def test_openai_roundtrip():

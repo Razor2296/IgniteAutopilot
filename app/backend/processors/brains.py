@@ -138,7 +138,10 @@ class AnthropicBrain:
             logger.error("Claude call failed: %s", exc)
             raise BrainError(tr("brain_failed", name="Claude", detail=getattr(exc, "message", str(exc))[:300])) from exc
         blocks = [block.model_dump(exclude_none=True) for block in response.content]
-        return BrainReply(to_anthropic([{"role": "assistant", "content": blocks}])[0]["content"] if blocks else [], response.stop_reason or "end_turn")
+        kept = to_anthropic([{"role": "assistant", "content": blocks}])
+        if not kept:
+            logger.warning("Claude returned no usable content (stop_reason=%s, blocks=%s)", response.stop_reason, [b.get("type") for b in blocks])
+        return BrainReply(kept[0]["content"] if kept else [], response.stop_reason or "end_turn")
 
 
 # ---------------------------------------------------------------- Azure OpenAI
