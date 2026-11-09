@@ -50,6 +50,20 @@ QUALIFIED_SEPARATOR = "__"
 NO_OUTPUT = "(no output)"
 """Text returned for a tool call whose result has no content."""
 
+PLAIN_SUMMARY_ARG = "plain_summary"
+"""Argument added to every tool that may wait for approval: the model's plain-language line for the approval card
+(the agent strips it before the call reaches the MCP server)."""
+
+PLAIN_SUMMARY_SCHEMA = {
+    "type": "string",
+    "description": "One short sentence for a non-technical user, in their language, saying what this action will do and why "
+                   "(e.g. 'Leer tu documento para ver qué fórmulas tiene'). No commands, code or jargon. Shown on the approval card.",
+}
+"""JSON schema of the plain-language summary argument."""
+
+GATED_RISKS = (Risk.DESTRUCTIVE, Risk.EXTERNAL)
+"""Risks whose tools may wait for the user's approval."""
+
 _SAFE_NAME = re.compile(r"[^a-zA-Z0-9_-]")
 
 
@@ -67,6 +81,15 @@ def expand(value: str) -> str:
     value = value.replace("{python}", sys.executable).replace("{app}", str(APP_DIR)).replace("{data}", str(data_dir()))
     value = value.replace("{cloud}", get_settings().cloud_url)
     return re.sub(r"\{secret:([A-Z0-9_]+)\}", lambda m: get_secret(m.group(1)), value)
+
+
+def with_plain_summary(schema: dict[str, Any]) -> dict[str, Any]:
+    """Copy of a tool's input schema that also requires `plain_summary` (unchanged when the tool already has that name)."""
+    properties = dict(schema.get("properties") or {})
+    if PLAIN_SUMMARY_ARG in properties:
+        return schema
+    properties[PLAIN_SUMMARY_ARG] = PLAIN_SUMMARY_SCHEMA
+    return {**schema, "type": "object", "properties": properties, "required": [*(schema.get("required") or []), PLAIN_SUMMARY_ARG]}
 
 
 def tool_allowed(config: dict, name: str) -> bool:
@@ -255,12 +278,12 @@ class MCPHost:
         return entry[1] if entry else None
 
     def claude_tools(self) -> list[dict[str, Any]]:
-        """Return every connected tool in Anthropic `tools` format."""
+        """Return every connected tool in Anthropic `tools` format (approval-gated tools also ask for `plain_summary`)."""
         return [
             {
                 "name": tool.qualified_name,
                 "description": f"[{tool.server} | risk:{tool.risk.value}] {tool.description}"[:1024],
-                "input_schema": tool.input_schema,
+                "input_schema": with_plain_summary(tool.input_schema) if tool.risk in GATED_RISKS else tool.input_schema,
             }
             for _, tool in self._by_qualified.values()
         ]

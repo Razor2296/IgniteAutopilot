@@ -15,7 +15,7 @@ from backend.core.runs import Run, ThreadStore
 from backend.core.schemas import ActivityRecord, EventType, Risk, RunRequest, RunState
 from backend.core.settings import get_settings
 from backend.processors.brains import BrainError, brain_for, parse_model
-from backend.tools.mcp_host import MCPHost
+from backend.tools.mcp_host import GATED_RISKS, PLAIN_SUMMARY_ARG, MCPHost
 from backend.tools.memory import MemoryStore
 
 logger = get_logger("agent")
@@ -44,6 +44,9 @@ EMPTY_REPLY_NUDGE = "Continue the task from the tool results above and reply to 
 APPROVAL_LIST_ITEMS = 20
 """Longest list argument shown on an approval card."""
 
+PLAIN_SUMMARY_MAX_CHARS = 300
+"""Longest plain-language summary shown on an approval card."""
+
 SYSTEM_PROMPT = """You are Ignite Autopilot, a personal agent running on the user's Windows computer.
 You act through MCP tools: files and code in the user's workspaces (like Codex), installed programs,
 system health, email, Microsoft 365 files, databases, documents through Ignite API (invoices, payment
@@ -67,6 +70,9 @@ How you work:
   write ad-hoc scripts for something a tool already does (PDFs: office pdf_read / export_pdf; Office files,
   documents, databases each have their tools). Use run_command only when no tool fits, one command at a time,
   and say in one short line why you need it before calling it.
+- Actions that may need approval have a plain_summary argument: the user reads it on the approval card to decide.
+  Write it for someone who does not know programming (what you will do and why, in {language}); never paste
+  the command, code, SQL or long paths there.
 - Spotify playlists: learn the user's taste first (top_items, recently_played), pick songs that fit the request,
   get exact URIs with search (use "artist:X track:Y"), then create_playlist with all URIs and share the link.
 - Steam: learn the taste from owned_games/recently_played, find candidates with search_store/game_details, then
@@ -146,6 +152,17 @@ def display_arguments(arguments: Any, limit: int = APPROVAL_VALUE_CHARS) -> Any:
     if isinstance(arguments, str) and len(arguments) > limit:
         return arguments[:limit] + "…"
     return arguments
+
+
+def split_plain_summary(arguments: dict[str, Any], risk: Risk, schema: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """(arguments for the MCP server, plain-language summary for the user) of one tool call.
+
+    The host adds `plain_summary` to approval-gated tools; it is removed here unless the tool declares that name itself."""
+    if risk not in GATED_RISKS or PLAIN_SUMMARY_ARG in (schema.get("properties") or {}):
+        return arguments, ""
+    clean = dict(arguments)
+    summary = " ".join(str(clean.pop(PLAIN_SUMMARY_ARG, "") or "").split())
+    return clean, summary[:PLAIN_SUMMARY_MAX_CHARS]
 
 
 def approval_label(gated: bool, approve_for_me: bool, risk: Risk, status: str) -> str:
@@ -301,21 +318,22 @@ class AgentRunner:
 
     async def _run_tool(self, run: Run, block: dict[str, Any], request: RunRequest, thread: dict, actions: list[dict[str, Any]]) -> dict[str, Any]:
         """Apply the policy to one tool_use block, execute it, track it as an action and return its tool_result."""
-        name, call_id, arguments = block["name"], block["id"], block.get("input") or {}
+        name, call_id = block["name"], block["id"]
         info = self.host.tool(name)
         risk = self.host.risk_of(name)
+        arguments, summary = split_plain_summary(block.get("input") or {}, risk, info.input_schema if info else {})
         gated = needs_approval(risk, request.approve_for_me)
         started = time.monotonic()
         run.emit(
             EventType.TOOL_CALL, call_id=call_id, name=name, server=info.server if info else "?",
-            tool=info.name if info else name, risk=risk.value, needs_approval=gated, input=preview(arguments),
+            tool=info.name if info else name, risk=risk.value, needs_approval=gated, input=preview(arguments), summary=summary,
         )
         status = "ok"
         if gated:
             servers = (getattr(self.host, "registry", None) or {}).get("servers", {})
             server_id = info.server if info else name.split("__")[0]
             run.emit(
-                EventType.APPROVAL_REQUIRED, call_id=call_id, name=name, risk=risk.value, input=preview(arguments),
+                EventType.APPROVAL_REQUIRED, call_id=call_id, name=name, risk=risk.value, input=preview(arguments), summary=summary,
                 arguments=display_arguments(arguments), server=server_id, tool=info.name if info else name,
                 server_title=servers.get(server_id, {}).get("title", server_id),
                 description=(info.description if info else "").split("\n")[0][:240],
@@ -333,11 +351,12 @@ class AgentRunner:
             text = text[:limit] + f"\n…[truncated {len(text) - limit} chars]"
         run.emit(EventType.TOOL_RESULT, call_id=call_id, status=status, output=preview(text))
         thread["transcript"].append({
-            "role": "tool", "name": name, "risk": risk.value, "status": status,
+            "role": "tool", "name": name, "risk": risk.value, "status": status, "summary": summary,
             "input": preview(arguments, 200), "output": preview(text, 300),
         })
         action = {
             "server": info.server if info else "?", "tool": info.name if info else name, "risk": risk.value, "status": status,
+            "summary": summary,
             "approval": approval_label(gated, request.approve_for_me, risk, status),
             "duration_ms": int((time.monotonic() - started) * 1000),
             "input": preview(arguments), "output": preview(text),
@@ -359,7 +378,7 @@ class AgentRunner:
             await self.activity.record(
                 ActivityRecord(
                     kind="action",
-                    title=f"{action['server']} · {action['tool']} — {status_label(action['status'])}",
+                    title=f"{action.get('summary') or action['server'] + ' · ' + action['tool']} — {status_label(action['status'])}",
                     detail=detail,
                     meta={"run_id": run.run_id, "thread_id": run.thread_id, **action},
                 ),
