@@ -72,9 +72,13 @@ ENV_VARS=(
   "AUTOPILOT_DISABLE_VAULT=1"
   "AUTOPILOT_IGNITE_WATCH_ENABLED=false"
   "AUTOPILOT_NOTIFY_WATCHERS=false"
+  "AUTOPILOT_RUNTIME_MODE=local"
+  "AUTOPILOT_EXPOSE_MCP_SERVERS=documents"
   "${SECRET_ENVS[@]}"
 )
 SUFFIX="g$(echo "${GITHUB_SHA}" | cut -c1-7)"
+# One replica always on: the payment-flow watcher runs 24/7 here; 2 GiB because clamscan loads ClamAV's signatures per scan.
+RESOURCES=(--cpu 1 --memory 2.0Gi --min-replicas 1 --max-replicas 1)
 
 if ! az containerapp show -g "${RESOURCE_GROUP}" -n "${CONTAINER_APP_NAME}" -o none 2>/dev/null; then
   echo "Creating ${CONTAINER_APP_NAME} in ${CONTAINER_ENV} ..."
@@ -87,8 +91,7 @@ if ! az containerapp show -g "${RESOURCE_GROUP}" -n "${CONTAINER_APP_NAME}" -o n
     --registry-server "${ACR_LOGIN_SERVER}" \
     --registry-identity "${IDENTITY_ID}" \
     --ingress external --target-port 8765 \
-    --cpu 0.5 --memory 1.0Gi \
-    --min-replicas 0 --max-replicas 1 \
+    "${RESOURCES[@]}" \
     --secrets "${SECRET_BINDINGS[@]}" \
     --env-vars "${ENV_VARS[@]}" \
     --revision-suffix "${SUFFIX}" \
@@ -101,7 +104,7 @@ else
   sleep 10
   az_retry az containerapp secret set -g "${RESOURCE_GROUP}" -n "${CONTAINER_APP_NAME}" --secrets "${SECRET_BINDINGS[@]}" -o none
   az_retry az containerapp update -g "${RESOURCE_GROUP}" -n "${CONTAINER_APP_NAME}" \
-    --image "${IMAGE}" --set-env-vars "${ENV_VARS[@]}" --revision-suffix "${SUFFIX}" -o none
+    --image "${IMAGE}" "${RESOURCES[@]}" --set-env-vars "${ENV_VARS[@]}" --revision-suffix "${SUFFIX}" -o none
 fi
 
 FQDN="$(az containerapp show -g "${RESOURCE_GROUP}" -n "${CONTAINER_APP_NAME}" --query properties.configuration.ingress.fqdn -o tsv)"

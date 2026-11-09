@@ -155,6 +155,7 @@
                 steam: 'Checking Steam…', whatsapp: 'Opening WhatsApp…', zoom: 'Opening Zoom…',
                 office: 'Working in Excel, Word or PowerPoint…', databases: 'Querying your databases…',
                 documents: 'Processing documents with Ignite API…',
+                payments: 'Running the payment flow in the cloud…',
             },
             actionLabels: {
                 workspace__run_command: 'Run a command on your PC', workspace__delete_path: 'Delete a file or folder',
@@ -214,6 +215,7 @@
                 steam: 'Consultando Steam…', whatsapp: 'Abriendo WhatsApp…', zoom: 'Abriendo Zoom…',
                 office: 'Trabajando en Excel, Word o PowerPoint…', databases: 'Consultando tus bases de datos…',
                 documents: 'Procesando documentos con Ignite API…',
+                payments: 'Corriendo el flujo de pagos en la nube…',
             },
             actionLabels: {
                 workspace__run_command: 'Ejecutar un comando en tu PC', workspace__delete_path: 'Eliminar un archivo o carpeta',

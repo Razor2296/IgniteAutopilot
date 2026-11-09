@@ -26,8 +26,18 @@
         "IGNITE_API_KEY": "{secret:IGNITE_API_KEY}",
         "GEMINI_API_KEY": "{secret:GEMINI_API_KEY}",
         "AUTOPILOT_DATABASE_URL": "{secret:AUTOPILOT_DATABASE_URL}",
-        "AUTOPILOT_VISION_MODEL": "gemini-3.8-flash"
-      }
+        "AUTOPILOT_SMTP_PASSWORD": "{secret:AUTOPILOT_SMTP_PASSWORD}",
+        "AUTOPILOT_VISION_MODEL": "gemini-3.8-flash",
+        "AUTOPILOT_FLOW_READS_LOCAL_SOURCES": "false"
+      },
+      "watch": [
+        {
+          "tool": "process_payment_inbox",
+          "interval_seconds": 300,
+          "title": "Payment flow (Gmail → Ignite API → Neon), cloud node",
+          "description": "Reads new emails with attachments around the clock, rejects spam, damaged, infected (ClamAV) and non-payment files, extracts them with Ignite API and stores them in Neon; the desktop reconciles against the PC's own sources."
+        }
+      ]
     }
   }
 }

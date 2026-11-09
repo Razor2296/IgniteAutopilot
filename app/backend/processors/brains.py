@@ -40,7 +40,7 @@ HTTP_TIMEOUT_SECONDS = 180
 MODEL_LABELS = {
     "claude-fable-5-1": "Claude Fable 5.1", "claude-opus-5-5": "Claude Opus 5.5",
     "claude-sonnet-5-5": "Claude Sonnet 5.5", "claude-haiku-5-5": "Claude Haiku 5.5",
-    "gpt-4.1-mini": "GPT-4.1 Mini", "gpt-6.1-sol": "GPT-6.1 Sol", "gpt-6.1-terra": "GPT-6.1 Terra",
+    "gpt-4.1-mini": "GPT-4.1 Mini", "gpt-5-mini": "GPT-5 Mini", "gpt-5.4-mini": "GPT-5.4 Mini", "gpt-6.1-sol": "GPT-6.1 Sol", "gpt-6.1-terra": "GPT-6.1 Terra",
     "gemini-4-argon": "Gemini 4 Argon", "gemini-3.8-flash": "Gemini 3.8 Flash",
     "grok-4.7": "Grok 4.7", "grok-4.6": "Grok 4.6", "deepseek-flash": "DeepSeek V4.1 Flash", "deepseek-v4-pro": "DeepSeek V4 Pro",
 }

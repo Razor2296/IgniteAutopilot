@@ -16,8 +16,11 @@ import imaplib
 import json
 import os
 import re
+import socket
 import sqlite3
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -105,7 +108,7 @@ TEMPLATE_KINDS = {"Invoice_Standard": "factura", "Bank_Statement": "estado_cuent
 
 REJECT_LABELS = {
     "spam": "spam", "no_attachment": "no attachments", "not_payment": "not a payment document",
-    "corrupt": "damaged file", "virus": "Defender found a threat", "unsupported": "file too large or not supported",
+    "corrupt": "damaged file", "virus": "the antivirus found a threat", "unsupported": "file too large or not supported",
     "duplicate": "duplicate",
 }
 """Readable reject reasons (English tool output; the model answers in the user's language)."""
@@ -118,6 +121,15 @@ SOURCE_ROW_LIMIT = 5000
 
 SQL_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,62}")
 """Plain SQL identifier (SQLite table names cannot be bound as parameters)."""
+
+FLOW_LEASE = "payment_flow"
+"""Neon lease that keeps one payment-flow writer at a time across the desktop and the cloud nodes."""
+
+FLOW_LEASE_MARGIN_SECONDS = 300
+"""Lease time added to the longest tool call, so a pass never outlives its lease."""
+
+LOCAL_SOURCE_PREFIXES = ("sqlserver:", "sqlite:")
+"""Database sources that live on the user's PC (Neon sources are reachable from every node)."""
 
 REPORT_LANGUAGES = ("en", "es")
 """Languages the reconciliation result has texts for (the default comes from AUTOPILOT_REPORT_LANGUAGE)."""
@@ -163,6 +175,7 @@ REPORT_TEXT: dict[str, dict[str, Any]] = {
         "bank_line": "🏦 Bank charge: {detail} · {amount} on {date}",
         "no_charge_line": "∅ No amount due: {number} · {issuer} · 0.00 {currency}",
         "waiting": "Reconciliation on hold: missing {missing}.",
+        "deferred": "Reconciliation waits for your PC: it crosses with {sources}, which only the desktop can read.",
         "missing_invoices": "invoices",
         "missing_payments": "payments (receipts, bank statements or a registered source)",
         "file": "Reconciliation",
@@ -204,6 +217,7 @@ REPORT_TEXT: dict[str, dict[str, Any]] = {
         "bank_line": "🏦 Gasto bancario: {detail} · {amount} del {date}",
         "no_charge_line": "∅ Sin importe a pagar: {number} · {issuer} · 0.00 {currency}",
         "waiting": "Conciliación en espera: faltan {missing}.",
+        "deferred": "La conciliación espera a tu PC: cruza con {sources}, que solo el escritorio puede leer.",
         "missing_invoices": "facturas",
         "missing_payments": "pagos (comprobantes, estados de cuenta o una fuente registrada)",
         "file": "Conciliacion",
@@ -227,6 +241,9 @@ _flow_lock = asyncio.Lock()
 
 _last_flow = {"text": ""}
 """Output of the latest payment-flow pass, handed to a request that waited behind it."""
+
+_last_pending = {"text": ""}
+"""Output of the latest `reconcile_pending` run, so an unchanged 'on hold' result is not reported every cycle."""
 
 server = MCPServer("documents", instructions="Documents through Ignite API: invoices, payment reconciliation, contracts and images.")
 
@@ -903,10 +920,13 @@ async def flow_extract(conn: Any, path: Path, document_id: str, ledger: dict[str
 
 
 async def intake_email(conn: Any, ledger: dict[str, Any]) -> tuple[list[str], bool, str | None]:
-    """Read new Gmail messages, filter them and extract the accepted attachments. Returns (lines, new payment docs, batch id)."""
-    state = _load("payment_inbox.json", "mailbox")
-    messages = await asyncio.to_thread(payment_inbox.fetch_new, state["mailbox"])
-    _save("payment_inbox.json", state)
+    """Read new Gmail messages, filter them and extract the accepted attachments. Returns (lines, new payment docs, batch id).
+
+    Where the mailbox stopped lives in Neon, shared by every node; a desktop's older local cursor seeds it once."""
+    key = f"{get_settings().smtp_user}/{payment_inbox.MAILBOX}"
+    state = await asyncio.to_thread(flow_store.load_mailbox_state, conn, key) or _load("payment_inbox.json", "mailbox")["mailbox"]
+    messages = await asyncio.to_thread(payment_inbox.fetch_new, state)
+    await asyncio.to_thread(flow_store.save_mailbox_state, conn, key, state)
     fresh = [m for m in messages if not await asyncio.to_thread(flow_store.message_seen, conn, m.message_id)]
     if not fresh:
         return [], False, None
@@ -1094,6 +1114,10 @@ async def reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, A
     Payments dated after today go to review unless `allow_future`; the report and summary are English unless `language` is 'es'
     (match reasons are always stored in English)."""
     text = REPORT_TEXT[report_language(language)]
+    sources = await asyncio.to_thread(flow_store.list_sources, conn)
+    unreachable = unreachable_sources(sources)
+    if unreachable:
+        return text["deferred"].format(sources=", ".join(unreachable))
     documents = await asyncio.to_thread(flow_store.reconcilable_documents, conn, None)
     labels: dict[str, str] = {}
     invoices, payments = [], []
@@ -1114,7 +1138,6 @@ async def reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, A
                 payments.extend(reconciliation.payments_from_table([r.get("_row", []) for r in rows], label))
             except ValueError as exc:
                 logger.info("Payment table %s skipped: %s", label, exc)
-    sources = await asyncio.to_thread(flow_store.list_sources, conn)
     source_ids: dict[str, str] = {}
     registered: list[reconciliation.Invoice] = []
     source_payments: list[reconciliation.Payment] = []
@@ -1186,6 +1209,39 @@ def open_flow() -> Any:
         raise ToolError(f"El flujo compartido en Neon no está disponible: {exc}") from exc
 
 
+def local_only(source: dict[str, Any]) -> bool:
+    """True for a source on the user's PC: a file, a folder, the local SQL Server or a SQLite file."""
+    return source["kind"] in ("excel", "folder") or str(source["location"]).startswith(LOCAL_SOURCE_PREFIXES)
+
+
+def unreachable_sources(sources: list[dict[str, Any]]) -> list[str]:
+    """Labels of the sources this node cannot read: the PC's own when it runs in the cloud (AUTOPILOT_FLOW_READS_LOCAL_SOURCES=false)."""
+    if get_settings().flow_reads_local_sources:
+        return []
+    return [source["label"] or source["location"] for source in sources if local_only(source)]
+
+
+def lease_holder_id() -> str:
+    """This process as a lease holder (host and pid)."""
+    return f"{socket.gethostname()}:{os.getpid()}"
+
+
+@asynccontextmanager
+async def flow_lease(conn: Any) -> AsyncIterator[bool]:
+    """Hold the payment-flow lease in Neon while the block runs; yields False when another node holds it."""
+    holder = lease_holder_id()
+    seconds = get_settings().max_tool_timeout_seconds + FLOW_LEASE_MARGIN_SECONDS
+    taken = await asyncio.to_thread(flow_store.acquire_lease, conn, FLOW_LEASE, holder, seconds)
+    try:
+        yield taken
+    finally:
+        if taken:
+            try:
+                await asyncio.to_thread(flow_store.release_lease, conn, FLOW_LEASE, holder)
+            except psycopg.Error as exc:
+                logger.warning("Payment-flow lease not released (it expires on its own): %s", exc)
+
+
 @server.tool(annotations=REVERSIBLE_WRITE)
 async def process_payment_inbox() -> str:
     """Run the payment flow once: new Gmail attachments (spam, no attachment, non-payment, corrupt and infected ones rejected),
@@ -1205,32 +1261,42 @@ async def process_payment_inbox() -> str:
 
 
 async def payment_flow_pass() -> str:
-    """One pass of the payment flow (see process_payment_inbox)."""
+    """One pass of the payment flow (see process_payment_inbox), under the cross-node lease."""
     conn = await asyncio.to_thread(open_flow)
     try:
-        ledger = load_ledger()
-        lines: list[str] = []
-        closed = await asyncio.to_thread(flow_store.close_stale_batches, conn, get_settings().flow_stale_batch_minutes)
-        if closed:
-            logger.info("Closed %d batch(es) left open by an interrupted pass", closed)
-        try:
-            email_lines, email_payments, batch_id = await intake_email(conn, ledger)
-        except (RuntimeError, OSError, imaplib.IMAP4.error) as exc:
-            logger.warning("Payment inbox not read: %s", exc)
-            email_lines, email_payments, batch_id = [f"Mailbox not read: {exc}"], False, None
-        lines += email_lines
-        retry_lines, retry_payments = await retry_stalled(conn, ledger)
-        lines += retry_lines
-        linked = await asyncio.to_thread(flow_store.link_pending_extractions, conn)
-        adopted_lines, adopted_payments = await adopt_external(conn)
-        lines += adopted_lines
-        if email_payments or retry_payments or adopted_payments:
-            lines.append("\n" + await reconcile_in_flow(conn, batch_id, ledger))
-        if linked:
-            logger.info("Linked %d flow extraction(s) to Ignite API's RAG", linked)
-        return "Payment flow:\n" + "\n".join(lines) if lines else ""
+        async with flow_lease(conn) as taken:
+            if not taken:
+                holder = await asyncio.to_thread(flow_store.lease_holder, conn, FLOW_LEASE)
+                logger.info("Payment-flow pass skipped: %s holds the lease", holder)
+                return f"Another node ({holder}) is running a payment-flow pass; its results show in flow_status."
+            return await _flow_pass_body(conn)
     finally:
         conn.close()
+
+
+async def _flow_pass_body(conn: Any) -> str:
+    """Intake, retries, adoption and (when something new is a payment document) reconciliation of one pass."""
+    ledger = load_ledger()
+    lines: list[str] = []
+    closed = await asyncio.to_thread(flow_store.close_stale_batches, conn, get_settings().flow_stale_batch_minutes)
+    if closed:
+        logger.info("Closed %d batch(es) left open by an interrupted pass", closed)
+    try:
+        email_lines, email_payments, batch_id = await intake_email(conn, ledger)
+    except (RuntimeError, OSError, imaplib.IMAP4.error) as exc:
+        logger.warning("Payment inbox not read: %s", exc)
+        email_lines, email_payments, batch_id = [f"Mailbox not read: {exc}"], False, None
+    lines += email_lines
+    retry_lines, retry_payments = await retry_stalled(conn, ledger)
+    lines += retry_lines
+    linked = await asyncio.to_thread(flow_store.link_pending_extractions, conn)
+    adopted_lines, adopted_payments = await adopt_external(conn)
+    lines += adopted_lines
+    if email_payments or retry_payments or adopted_payments:
+        lines.append("\n" + await reconcile_in_flow(conn, batch_id, ledger))
+    if linked:
+        logger.info("Linked %d flow extraction(s) to Ignite API's RAG", linked)
+    return "Payment flow:\n" + "\n".join(lines) if lines else ""
 
 
 @server.tool(annotations=REVERSIBLE_WRITE)
@@ -1244,9 +1310,35 @@ async def reconcile_flow(batch_id: str = "", allow_future_payments: bool = False
     async with _flow_lock:
         conn = await asyncio.to_thread(open_flow)
         try:
-            return await reconcile_in_flow(conn, batch_id or None, load_ledger(), allow_future_payments, language)
+            async with flow_lease(conn) as taken:
+                if not taken:
+                    holder = await asyncio.to_thread(flow_store.lease_holder, conn, FLOW_LEASE)
+                    raise ToolError(f"A payment-flow pass is running on {holder}; try again in a few minutes.")
+                return await reconcile_in_flow(conn, batch_id or None, load_ledger(), allow_future_payments, language)
         finally:
             conn.close()
+
+
+@server.tool(annotations=REVERSIBLE_WRITE)
+async def reconcile_pending() -> str:
+    """Reconcile only when payment documents were extracted after the last run (e.g. by the cloud node); '' otherwise.
+
+    The desktop runs it as a watcher, so documents the cloud took in are crossed with the PC's own sources (local SQL Server, files)."""
+    async with _flow_lock:
+        conn = await asyncio.to_thread(open_flow)
+        try:
+            if not await asyncio.to_thread(flow_store.needs_reconciliation, conn):
+                return ""
+            async with flow_lease(conn) as taken:
+                if not taken:
+                    return ""
+                text = await reconcile_in_flow(conn, None, load_ledger())
+        finally:
+            conn.close()
+    if text == _last_pending["text"]:
+        return ""
+    _last_pending["text"] = text
+    return text
 
 
 @server.tool(annotations=READ)

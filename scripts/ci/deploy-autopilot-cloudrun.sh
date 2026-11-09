@@ -40,7 +40,7 @@ for pair in "${OPTIONAL[@]}"; do
 done
 SECRET_ARG="$(IFS=,; echo "${SECRETS[*]}")"
 
-ENV_VARS="AUTOPILOT_HOST=0.0.0.0,AUTOPILOT_DATA_DIR=/data,AUTOPILOT_MCP_REGISTRY=mcp_servers.cloud.json,AUTOPILOT_DISABLE_VAULT=1,AUTOPILOT_IGNITE_WATCH_ENABLED=false,AUTOPILOT_NOTIFY_WATCHERS=false"
+ENV_VARS="AUTOPILOT_HOST=0.0.0.0,AUTOPILOT_DATA_DIR=/data,AUTOPILOT_MCP_REGISTRY=mcp_servers.cloud.json,AUTOPILOT_DISABLE_VAULT=1,AUTOPILOT_IGNITE_WATCH_ENABLED=false,AUTOPILOT_NOTIFY_WATCHERS=false,AUTOPILOT_RUNTIME_MODE=local,AUTOPILOT_EXPOSE_MCP_SERVERS=documents"
 
 echo "Deploying ${IMAGE} to Cloud Run ${CLOUD_RUN_SERVICE} (${GCP_REGION}) ..."
 gcloud run deploy "${CLOUD_RUN_SERVICE}" \
@@ -50,7 +50,7 @@ gcloud run deploy "${CLOUD_RUN_SERVICE}" \
   --platform managed \
   --allow-unauthenticated \
   --port 8765 \
-  --cpu 1 --memory 1Gi \
+  --cpu 1 --memory 2Gi \
   --min-instances 0 --max-instances 1 \
   --set-env-vars "${ENV_VARS}" \
   --set-secrets "${SECRET_ARG}" \

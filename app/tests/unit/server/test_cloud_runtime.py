@@ -1,13 +1,21 @@
 """Cloud runtime (Azure Container Apps / Google Cloud Run): token from env, cloud registry, Linux-safe connectors."""
 
 import ast
+import asyncio
 import json
 import logging
 from pathlib import Path
 
+import httpx2
 import pytest
+from mcp import ClientSession
+from mcp import types as mcp_types
+from mcp.client.streamable_http import streamable_http_client
+from starlette.applications import Starlette
+from starlette.routing import Mount
 
 from backend.core import settings
+from backend.tools.mcp_gateway import MCPGateway
 from server import main as server
 
 logger = logging.getLogger(__name__)
@@ -37,6 +45,95 @@ def test_registry_selected_by_env(monkeypatch):
     monkeypatch.setenv("AUTOPILOT_MCP_REGISTRY", "../../mcp_servers.cloud.json")
     registry = settings.load_mcp_registry()
     assert set(registry["servers"]) == {"email", "memory", "documents"}
+
+
+def test_remote_mode_moves_the_payment_intake_to_the_cloud(monkeypatch):
+    """Remote mode: `payments` reaches the cloud gateway with the engine token, local documents keep every other tool and
+    reconcile what the cloud extracted; the overlay's documents entry is the desktop one except for that split."""
+    monkeypatch.setenv("AUTOPILOT_RUNTIME_MODE", "remote")
+    monkeypatch.setenv("AUTOPILOT_CLOUD_URL", "https://cloud.example/")
+    settings.get_settings.cache_clear()
+    servers = settings.load_mcp_registry()["servers"]
+    payments, documents = servers["payments"], servers["documents"]
+    assert payments["transport"] == "http" and payments["url"] == "{cloud}/mcp/documents" and payments["tools"] == ["process_payment_inbox"]
+    assert payments["headers"]["X-Autopilot-Token"] == "{secret:AUTOPILOT_CLOUD_TOKEN}"
+    assert settings.SECRET_ENV_TO_VAULT["AUTOPILOT_CLOUD_TOKEN"] == "AUTOPILOT-ENGINE-TOKEN"
+    assert payments["tool_timeout_seconds"] < 240, "Container Apps ingress cuts requests at 240 s"
+    assert documents["exclude_tools"] == ["process_payment_inbox"]
+    assert [w["tool"] for w in documents["watch"]] == ["reconcile_pending", "process_inbox", "contracts_due"]
+    desktop = json.loads((APP_DIR / "config" / "mcp_servers.json").read_text(encoding="utf-8"))["servers"]["documents"]
+    strip = lambda entry: {k: v for k, v in entry.items() if k not in ("watch", "exclude_tools")}  # noqa: E731
+    assert strip(documents) == strip(desktop)
+    assert {k: v for k, v in servers.items() if k not in ("payments", "documents")} == {
+        k: v for k, v in json.loads((APP_DIR / "config" / "mcp_servers.json").read_text(encoding="utf-8"))["servers"].items() if k != "documents"}
+
+
+def test_remote_mode_without_a_cloud_url_stays_local(monkeypatch):
+    """A missing AUTOPILOT_CLOUD_URL never leaves the user without the payment intake."""
+    monkeypatch.setenv("AUTOPILOT_RUNTIME_MODE", "remote")
+    monkeypatch.setenv("AUTOPILOT_CLOUD_URL", "")
+    settings.get_settings.cache_clear()
+    servers = settings.load_mcp_registry()["servers"]
+    assert "payments" not in servers and "exclude_tools" not in servers["documents"]
+
+
+def test_the_cloud_image_serves_the_intake_around_the_clock():
+    """The image forces local mode for itself, exposes documents, scans with ClamAV; ACA keeps one 2 GiB replica on."""
+    root = APP_DIR.parent
+    dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
+    assert "AUTOPILOT_RUNTIME_MODE=local" in dockerfile and "AUTOPILOT_EXPOSE_MCP_SERVERS=documents" in dockerfile
+    assert "clamav" in dockerfile and "freshclam" in dockerfile
+    aca = (root / "scripts" / "ci" / "deploy-autopilot-aca.sh").read_text(encoding="utf-8")
+    assert "--min-replicas 1" in aca and "--memory 2.0Gi" in aca and "AUTOPILOT_RUNTIME_MODE=local" in aca
+    assert '"${RESOURCES[@]}" --set-env-vars' in aca, "updates keep the always-on replica too"
+    assert "AUTOPILOT_RUNTIME_MODE=local" in (root / "scripts" / "ci" / "deploy-autopilot-cloudrun.sh").read_text(encoding="utf-8")
+
+
+class FakeHost:
+    """Host stand-in with one connected server and one tool."""
+
+    def __init__(self) -> None:
+        """Expose `documents/process_payment_inbox`."""
+        self.calls = []
+
+    def server_tools(self, server_id):
+        """The tool definition with its annotations."""
+        return [mcp_types.Tool(name="process_payment_inbox", description="Run the flow", inputSchema={"type": "object", "properties": {}},
+                               annotations=mcp_types.ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))]
+
+    async def call_server_tool(self, server_id, name, arguments):
+        """Answer like the documents server."""
+        self.calls.append((server_id, name, arguments))
+        return mcp_types.CallToolResult(content=[mcp_types.TextContent(type="text", text="Payment flow:\n✉ accepted")])
+
+
+def test_gateway_serves_the_cloud_tools_to_a_desktop_with_the_token():
+    """A desktop MCP client lists the cloud tool with its annotations and calls it; no token = 401, unknown server = 404."""
+    host = FakeHost()
+    gateway = MCPGateway(host, ["documents"], lambda: "t" * 43)
+    app = Starlette(routes=[Mount("/mcp", app=gateway)])
+
+    async def scenario():
+        """Start the gateway, talk to it over streamable HTTP, stop it."""
+        await gateway.start()
+        try:
+            transport = httpx2.ASGITransport(app=app)
+            async with httpx2.AsyncClient(transport=transport, base_url="http://cloud") as bare:
+                assert (await bare.post("/mcp/documents", json={})).status_code == 401
+                assert (await bare.post("/mcp/other", json={}, headers={"X-Autopilot-Token": "t" * 43})).status_code == 404
+            client = httpx2.AsyncClient(transport=transport, headers={"X-Autopilot-Token": "t" * 43}, timeout=30)
+            async with client, streamable_http_client("http://cloud/mcp/documents", http_client=client) as (read, write), \
+                    ClientSession(read, write) as session:
+                await session.initialize()
+                tools = (await session.list_tools()).tools
+                result = await session.call_tool("process_payment_inbox", {})
+            return tools, result
+        finally:
+            await gateway.stop()
+
+    tools, result = asyncio.run(scenario())
+    assert [t.name for t in tools] == ["process_payment_inbox"] and tools[0].annotations.destructive_hint is False
+    assert result.content[0].text == "Payment flow:\n✉ accepted" and host.calls == [("documents", "process_payment_inbox", {})]
 
 
 def _module_imports(module: str) -> set[str]:

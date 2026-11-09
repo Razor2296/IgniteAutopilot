@@ -1,5 +1,6 @@
 """Shared fixtures: isolated data dir, clean settings cache, rotating test run log."""
 import logging
+import os
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -38,7 +39,13 @@ def pytest_configure(config) -> None:
 # Fixture to isolate the test environment
 @pytest.fixture(autouse=True)
 def isolated_env(tmp_path, monkeypatch):
-    """Point the data dir to a temp folder, disable secrets/RAG and reset cached settings."""
+    """Point the data dir to a temp folder, disable secrets/RAG and reset cached settings.
+
+    Every AUTOPILOT_* variable inherited from the machine (e.g. the user's .env loaded at import, with the language
+    switched to English) is removed first, so tests only see the versioned config/autopilot.env plus their own values.
+    """
+    for name in [name for name in os.environ if name.startswith("AUTOPILOT_")]:
+        monkeypatch.delenv(name)
     monkeypatch.setenv("AUTOPILOT_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("AUTOPILOT_RAG_ENABLED", "false")
     monkeypatch.setenv("AUTOPILOT_DISABLE_VAULT", "1")

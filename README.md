@@ -124,7 +124,9 @@ OAuth tokens (Spotify, Apple Music, Steam) are stored per user with Windows DPAP
 
 ## Cloud node (Azure and Google)
 
-Merging to `main` builds the Linux image (`Dockerfile`) and deploys the **headless engine** to Azure Container Apps (`ignite-autopilot`, same environment as Ignite API) and Google Cloud Run (`ignite-autopilot`, project `ignite-502301`, europe-west1). In the cloud it runs the agent loop with every model and the Linux connectors (Gmail, memory, documents through Ignite API), protected by the engine token (`AUTOPILOT-ENGINE-TOKEN`); the window and the Windows connectors stay on the PC. Details and the one-time setup (`scripts/Setup-CloudDeploy.ps1`) are in [.github/CI.md](.github/CI.md).
+Merging to `main` builds the Linux image (`Dockerfile`) and deploys the **headless engine** to Azure Container Apps (`ignite-autopilot`, same environment as Ignite API) and Google Cloud Run (`ignite-autopilot`, project `ignite-502301`, europe-west1). In the cloud it runs the agent loop with every model and the Linux connectors (Gmail, memory, documents through Ignite API), protected by the engine token (`AUTOPILOT-ENGINE-TOKEN`); the window and the Windows connectors stay on the PC.
+
+**Remote mode** (default, `AUTOPILOT_RUNTIME_MODE=remote` in `app/config/autopilot.env`): the installer stays light and the heavy payment-flow intake runs 24/7 on the Container App (Gmail, ClamAV, Ignite API extraction into Neon). The desktop reaches it as the MCP server `payments` (`app/config/mcp_servers.remote.json` → `/mcp/documents`) and reconciles what arrives against the PC's own sources (local SQL Server, Excel) with the `reconcile_pending` watch. Set `AUTOPILOT_RUNTIME_MODE=local` in the user `.env` to run everything on the PC. Details and the one-time setup (`scripts/Setup-CloudDeploy.ps1`) are in [.github/CI.md](.github/CI.md).
 
 ## Data on this PC
 
