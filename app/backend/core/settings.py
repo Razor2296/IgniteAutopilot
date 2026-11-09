@@ -168,6 +168,7 @@ class Settings(BaseModel):
         description="'local' = every connector runs on this PC; 'remote' = the heavy payment-flow intake runs on the cloud node "
                     "(mcp_servers.remote.json overlay).")
     cloud_url: str = Field(description="Base URL of the cloud node (Azure Container Apps) used in remote mode; `{cloud}` in the MCP registry.")
+    mcp_watches_enabled: bool = Field(description="Run the registry's MCP tool watches; Cloud Run turns them off (its CPU is throttled between requests).")
     expose_mcp_servers: list[str] = Field(description="Registry servers this engine serves at /mcp/<server> for desktops in remote mode (cloud node only).")
     host: str = Field(description="Interface the local engine binds to.")
     port: int = Field(description="Port of the local engine.")
@@ -223,6 +224,7 @@ def get_settings() -> Settings:
         flow_reads_local_sources=_env_bool("AUTOPILOT_FLOW_READS_LOCAL_SOURCES", True),
         runtime_mode=_env_choice("AUTOPILOT_RUNTIME_MODE", ("local", "remote"), "local"),
         cloud_url=os.getenv("AUTOPILOT_CLOUD_URL", "").strip().rstrip("/"),
+        mcp_watches_enabled=_env_bool("AUTOPILOT_MCP_WATCHES_ENABLED", True),
         expose_mcp_servers=_env_list("AUTOPILOT_EXPOSE_MCP_SERVERS"),
         host=os.getenv("AUTOPILOT_HOST", "127.0.0.1"),
         port=_env_int("AUTOPILOT_PORT", 8765),

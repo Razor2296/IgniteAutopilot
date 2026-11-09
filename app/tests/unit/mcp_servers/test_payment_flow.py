@@ -366,6 +366,7 @@ def test_a_pass_yields_when_another_node_holds_the_lease(monkeypatch):
     monkeypatch.setattr(documents_server, "_flow_pass_body", quick)
     assert asyncio.run(documents_server.payment_flow_pass()) == "" and released == [documents_server.lease_holder_id()]
     assert taken[0] > documents_server.get_settings().max_tool_timeout_seconds, "the lease outlives the longest tool call"
+    assert documents_server.lease_holder_id().endswith(":" + documents_server.PROCESS_TAG), "two containers named localhost with pid 10 differ"
 
 
 def test_the_cloud_node_leaves_local_sources_to_the_pc(monkeypatch):

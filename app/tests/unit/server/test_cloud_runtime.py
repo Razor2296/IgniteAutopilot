@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx2
 import pytest
@@ -15,6 +16,7 @@ from starlette.applications import Starlette
 from starlette.routing import Mount
 
 from backend.core import settings
+from backend.integrations import watchers
 from backend.tools.mcp_gateway import MCPGateway
 from server import main as server
 
@@ -86,7 +88,18 @@ def test_the_cloud_image_serves_the_intake_around_the_clock():
     aca = (root / "scripts" / "ci" / "deploy-autopilot-aca.sh").read_text(encoding="utf-8")
     assert "--min-replicas 1" in aca and "--memory 2.0Gi" in aca and "AUTOPILOT_RUNTIME_MODE=local" in aca
     assert '"${RESOURCES[@]}" --set-env-vars' in aca, "updates keep the always-on replica too"
-    assert "AUTOPILOT_RUNTIME_MODE=local" in (root / "scripts" / "ci" / "deploy-autopilot-cloudrun.sh").read_text(encoding="utf-8")
+    cloudrun = (root / "scripts" / "ci" / "deploy-autopilot-cloudrun.sh").read_text(encoding="utf-8")
+    assert "AUTOPILOT_RUNTIME_MODE=local" in cloudrun
+    assert "AUTOPILOT_MCP_WATCHES_ENABLED=false" in cloudrun, "Cloud Run throttles CPU between requests: a watcher there would sit on the lease"
+
+
+def test_watches_can_be_switched_off_per_node(monkeypatch):
+    """AUTOPILOT_MCP_WATCHES_ENABLED=false builds no MCP tool watches (Cloud Run); the default keeps them."""
+    host = SimpleNamespace(registry={"servers": {"documents": {"watch": [{"tool": "process_payment_inbox", "interval_seconds": 300}]}}})
+    assert len(watchers.mcp_watches(None, host)) == 1
+    monkeypatch.setenv("AUTOPILOT_MCP_WATCHES_ENABLED", "false")
+    settings.get_settings.cache_clear()
+    assert watchers.mcp_watches(None, host) == []
 
 
 class FakeHost:

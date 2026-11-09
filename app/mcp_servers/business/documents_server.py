@@ -19,6 +19,7 @@ import re
 import socket
 import sqlite3
 import time
+import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
@@ -241,6 +242,9 @@ _flow_lock = asyncio.Lock()
 
 _last_flow = {"text": ""}
 """Output of the latest payment-flow pass, handed to a request that waited behind it."""
+
+PROCESS_TAG = uuid.uuid4().hex[:8]
+"""Random tag that makes this process's lease holder id unique across nodes."""
 
 _last_pending = {"text": ""}
 """Output of the latest `reconcile_pending` run, so an unchanged 'on hold' result is not reported every cycle."""
@@ -1222,8 +1226,8 @@ def unreachable_sources(sources: list[dict[str, Any]]) -> list[str]:
 
 
 def lease_holder_id() -> str:
-    """This process as a lease holder (host and pid)."""
-    return f"{socket.gethostname()}:{os.getpid()}"
+    """This process as a lease holder: host, pid and a per-process tag (containers often share 'localhost' and a low pid)."""
+    return f"{socket.gethostname()}:{os.getpid()}:{PROCESS_TAG}"
 
 
 @asynccontextmanager
