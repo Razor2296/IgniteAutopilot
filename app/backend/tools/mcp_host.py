@@ -15,7 +15,7 @@ from typing import Any
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamable_http_client
-from mcp.types import PaginatedRequestParams
+from mcp.types import CallToolResult, PaginatedRequestParams, Tool
 
 from backend.core.logging_setup import data_dir, get_logger
 from backend.core.policy import resolve_risk
@@ -58,10 +58,21 @@ def qualify(server: str, tool: str) -> str:
     return _SAFE_NAME.sub("_", f"{server}{QUALIFIED_SEPARATOR}{tool}")[:64]
 
 
+HTTP_CONNECT_TIMEOUT_SECONDS = 30
+"""Connect timeout of a remote (HTTP) MCP server; reads may last as long as the server's tool timeout."""
+
+
 def expand(value: str) -> str:
-    """Expand `{python}`, `{app}`, `{data}` and `{secret:ENV_NAME}` placeholders."""
+    """Expand `{python}`, `{app}`, `{data}`, `{cloud}` (AUTOPILOT_CLOUD_URL) and `{secret:ENV_NAME}` placeholders."""
     value = value.replace("{python}", sys.executable).replace("{app}", str(APP_DIR)).replace("{data}", str(data_dir()))
+    value = value.replace("{cloud}", get_settings().cloud_url)
     return re.sub(r"\{secret:([A-Z0-9_]+)\}", lambda m: get_secret(m.group(1)), value)
+
+
+def tool_allowed(config: dict, name: str) -> bool:
+    """Registry filter of one server's tools: `tools` keeps only those names, `exclude_tools` drops names."""
+    keep = config.get("tools")
+    return (not keep or name in keep) and name not in (config.get("exclude_tools") or [])
 
 
 def tool_timeout(config: dict) -> int:
@@ -119,6 +130,7 @@ class _Connection:
         self.stack = AsyncExitStack()
         self.session: ClientSession | None = None
         self.tools: list[ToolInfo] = []
+        self.raw_tools: list[Tool] = []
         self.error = ""
 
 
@@ -165,7 +177,8 @@ class MCPHost:
             if httpx2 is None:
                 raise RuntimeError("HTTP MCP servers need httpx2 (bundled with mcp 2.x)")
             headers = {key: expand(str(value)) for key, value in cfg.get("headers", {}).items()}
-            client = await conn.stack.enter_async_context(httpx2.AsyncClient(headers=headers, timeout=60))
+            timeout = httpx2.Timeout(tool_timeout(cfg) + HTTP_CONNECT_TIMEOUT_SECONDS, connect=HTTP_CONNECT_TIMEOUT_SECONDS)
+            client = await conn.stack.enter_async_context(httpx2.AsyncClient(headers=headers, timeout=timeout))
             read, write = await conn.stack.enter_async_context(streamable_http_client(expand(cfg["url"]), http_client=client))
         else:
             raise ValueError(f"unknown transport {transport!r}")
@@ -176,12 +189,16 @@ class MCPHost:
         logger.info("MCP server %s connected (%s, %d tools)", conn.server_id, transport, len(conn.tools))
 
     async def _list_tools(self, conn: _Connection) -> list[ToolInfo]:
-        """Page through `tools/list` and resolve each tool's risk."""
+        """Page through `tools/list`, apply the registry's tool filter and resolve each tool's risk."""
         overrides = conn.config.get("risk_overrides", {})
         tools: list[ToolInfo] = []
+        conn.raw_tools = []
         page = await conn.session.list_tools()
         while True:
             for tool in page.tools:
+                if not tool_allowed(conn.config, tool.name):
+                    continue
+                conn.raw_tools.append(tool)
                 tools.append(ToolInfo(
                     server=conn.server_id,
                     name=tool.name,
@@ -267,6 +284,24 @@ class MCPHost:
         text, is_error = result_to_text(result)
         logger.info("Tool %s finished (error=%s, %d chars)", qualified_name, is_error, len(text))
         return text, is_error
+
+    def server_tools(self, server_id: str) -> list[Tool]:
+        """MCP tool definitions (annotations included) of one connected server, for the cloud gateway."""
+        conn = self.connections.get(server_id)
+        return list(conn.raw_tools) if conn and conn.session else []
+
+    async def call_server_tool(self, server_id: str, name: str, arguments: dict[str, Any]) -> CallToolResult:
+        """Run one tool of a server and return the raw MCP result (the cloud gateway forwards it as is).
+
+        Raises:
+            KeyError: the server is not connected or does not expose the tool.
+            TimeoutError: the call outlived the server's tool timeout.
+        """
+        conn = self.connections.get(server_id)
+        if conn is None or conn.session is None or not any(tool.name == name for tool in conn.raw_tools):
+            raise KeyError(f"{server_id}/{name}")
+        async with asyncio.timeout(tool_timeout(conn.config)):
+            return await conn.session.call_tool(name, arguments)
 
     def risk_of(self, qualified_name: str) -> Risk:
         """Return the risk of a tool (destructive when unknown)."""

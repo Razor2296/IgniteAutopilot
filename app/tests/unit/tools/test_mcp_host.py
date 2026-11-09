@@ -4,9 +4,25 @@ import logging
 from types import SimpleNamespace
 
 from backend.core.settings import get_settings
-from backend.tools.mcp_host import TOOL_CALL_TIMEOUT_SECONDS, build_child_env, qualify, result_to_text, tool_timeout
+from backend.tools.mcp_host import TOOL_CALL_TIMEOUT_SECONDS, build_child_env, expand, qualify, result_to_text, tool_allowed, tool_timeout
 
 logger = logging.getLogger(__name__)
+
+
+def test_registry_tool_filters_split_one_server_between_nodes():
+    """`tools` keeps only the listed names (the cloud half), `exclude_tools` drops names (the local half)."""
+    assert tool_allowed({}, "flow_status")
+    assert tool_allowed({"tools": ["process_payment_inbox"]}, "process_payment_inbox")
+    assert not tool_allowed({"tools": ["process_payment_inbox"]}, "flow_status")
+    assert not tool_allowed({"exclude_tools": ["process_payment_inbox"]}, "process_payment_inbox")
+    assert tool_allowed({"exclude_tools": ["process_payment_inbox"]}, "reconcile_pending")
+
+
+def test_cloud_placeholder_comes_from_settings(monkeypatch):
+    """`{cloud}` expands to AUTOPILOT_CLOUD_URL without a trailing slash."""
+    monkeypatch.setenv("AUTOPILOT_CLOUD_URL", "https://cloud.example/")
+    get_settings.cache_clear()
+    assert expand("{cloud}/mcp/documents") == "https://cloud.example/mcp/documents"
 
 
 def test_qualify_is_claude_safe():

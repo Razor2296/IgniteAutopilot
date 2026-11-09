@@ -170,6 +170,19 @@ alter table ignite_flow.reconciliation_matches add constraint reconciliation_mat
 alter table ignite_flow.reconciliation_matches add column if not exists invoice_source_id uuid
     references ignite_flow.reconciliation_sources (id) on delete set null;
 
+create table if not exists ignite_flow.mailbox_state (
+    mailbox      text primary key,
+    uidvalidity  text not null default '',
+    last_uid     bigint not null default 0,
+    updated_at   timestamptz not null default now()
+);
+
+create table if not exists ignite_flow.flow_leases (
+    name        text primary key,
+    holder      text not null,
+    expires_at  timestamptz not null
+);
+
 create index if not exists documents_batch_idx on ignite_flow.documents (batch_id);
 create index if not exists documents_status_idx on ignite_flow.documents (status, updated_at desc);
 create index if not exists messages_batch_idx on ignite_flow.inbound_messages (batch_id);
@@ -430,6 +443,59 @@ def save_run(conn: psycopg.Connection, run: dict[str, Any], source_ids: list[str
     if matched_docs:
         conn.execute("update ignite_flow.documents set status = 'reconciled', updated_at = now() where id = any(%s)", (matched_docs,))
     return run_id
+
+
+def load_mailbox_state(conn: psycopg.Connection, mailbox: str) -> dict[str, Any]:
+    """Where the payment inbox stopped reading (`uidvalidity`, `last_uid`); {} before the first pass of any node."""
+    row = conn.execute("select uidvalidity, last_uid from ignite_flow.mailbox_state where mailbox = %s", (mailbox,)).fetchone()
+    return {"uidvalidity": row["uidvalidity"], "last_uid": int(row["last_uid"])} if row else {}
+
+
+def save_mailbox_state(conn: psycopg.Connection, mailbox: str, state: dict[str, Any]) -> None:
+    """Store where the payment inbox stopped reading, shared by the desktop and the cloud node."""
+    if "last_uid" not in state:
+        return
+    conn.execute(
+        """insert into ignite_flow.mailbox_state (mailbox, uidvalidity, last_uid) values (%s, %s, %s)
+           on conflict (mailbox) do update set uidvalidity = excluded.uidvalidity, last_uid = excluded.last_uid, updated_at = now()""",
+        (mailbox, str(state.get("uidvalidity") or ""), int(state["last_uid"])),
+    )
+
+
+def acquire_lease(conn: psycopg.Connection, name: str, holder: str, seconds: int) -> bool:
+    """Take the named lease for `seconds` when it is free, expired or already ours (one statement, safe behind Neon's pooler)."""
+    row = conn.execute(
+        """insert into ignite_flow.flow_leases (name, holder, expires_at) values (%(name)s, %(holder)s, now() + make_interval(secs => %(secs)s))
+           on conflict (name) do update set holder = excluded.holder, expires_at = excluded.expires_at
+           where ignite_flow.flow_leases.expires_at < now() or ignite_flow.flow_leases.holder = excluded.holder
+           returning holder""",
+        {"name": name, "holder": holder, "secs": seconds},
+    ).fetchone()
+    return row is not None
+
+
+def lease_holder(conn: psycopg.Connection, name: str) -> str:
+    """Who holds an unexpired lease ('' when it is free)."""
+    row = conn.execute("select holder from ignite_flow.flow_leases where name = %s and expires_at >= now()", (name,)).fetchone()
+    return row["holder"] if row else ""
+
+
+def release_lease(conn: psycopg.Connection, name: str, holder: str) -> None:
+    """Give the lease back (only when we still hold it)."""
+    conn.execute("delete from ignite_flow.flow_leases where name = %s and holder = %s", (name, holder))
+
+
+def needs_reconciliation(conn: psycopg.Connection) -> bool:
+    """True when a payment document was extracted after the newest reconciliation run and is still unreconciled."""
+    row = conn.execute(
+        """select exists (
+               select 1 from ignite_flow.documents d join ignite_flow.extractions x on x.document_id = d.id
+               where d.status = 'extracted' and x.doc_kind = any(%s)
+                 and x.created_at > coalesce((select max(finished_at) from ignite_flow.reconciliation_runs where status = 'done'), '-infinity')
+           ) as pending""",
+        (list(PAYMENT_KINDS),),
+    ).fetchone()
+    return bool(row["pending"])
 
 
 def batch_summaries(conn: psycopg.Connection, limit: int = 5) -> list[dict[str, Any]]:

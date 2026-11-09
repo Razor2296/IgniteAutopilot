@@ -88,8 +88,22 @@ def test_defender_verdicts(tmp_path, monkeypatch):
     args, kwargs = calls[0]
     assert args[1:4] == ["-Scan", "-ScanType", "3"] and "-DisableRemediation" in args and kwargs["creationflags"] == payment_inbox.NO_WINDOW
     monkeypatch.setattr(payment_inbox, "defender_path", lambda: "")
+    monkeypatch.setattr(payment_inbox, "clamscan_path", lambda: "")
     assert payment_inbox.scan_for_virus(target) is None
     assert payment_inbox.scan_for_virus(tmp_path / "gone.pdf") is True
+
+
+def test_clamav_scans_where_defender_is_missing(tmp_path, monkeypatch):
+    """On the Linux cloud node clamscan decides: exit 1 = threat, 0 = clean, anything else = unknown."""
+    target = tmp_path / "factura.pdf"
+    target.write_bytes(b"x")
+    calls = []
+    monkeypatch.setattr(payment_inbox, "defender_path", lambda: "")
+    monkeypatch.setattr(payment_inbox, "clamscan_path", lambda: "/usr/bin/clamscan")
+    for code, verdict in ((1, True), (0, False), (2, None)):
+        monkeypatch.setattr(payment_inbox.subprocess, "run", lambda args, **kw: calls.append(args) or subprocess.CompletedProcess(args, code, "", "db"))
+        assert payment_inbox.scan_for_virus(target) is verdict
+    assert calls[0][0] == "/usr/bin/clamscan" and calls[0][-1] == str(target)
 
 
 def test_store_attachment_rejects_and_deletes_infected_or_corrupt_files(tmp_path, monkeypatch):
@@ -151,10 +165,12 @@ class FakeFlow:
 
     def __init__(self) -> None:
         """Start empty."""
-        self.messages, self.documents, self.extractions, self.batches = {}, {}, {}, {}
+        self.messages, self.documents, self.extractions, self.batches, self.mailboxes = {}, {}, {}, {}, {}
 
     def install(self, monkeypatch) -> None:
         """Patch flow_store with this fake."""
+        monkeypatch.setattr(flow_store, "load_mailbox_state", lambda conn, key: dict(self.mailboxes.get(key, {})))
+        monkeypatch.setattr(flow_store, "save_mailbox_state", lambda conn, key, state: self.mailboxes.__setitem__(key, dict(state)))
         monkeypatch.setattr(flow_store, "message_seen", lambda conn, mid: mid in self.messages)
         monkeypatch.setattr(flow_store, "start_batch", self.start_batch)
         monkeypatch.setattr(flow_store, "close_batch", lambda conn, bid, status: self.batches.__setitem__(bid, status))
@@ -298,6 +314,100 @@ def test_flow_passes_never_overlap_and_a_waiting_call_gets_the_running_result(mo
     assert watcher_text.startswith("Payment flow") and "xAI_API_Invoice_2026-09.pdf" in chat_text and "while this call waited" in chat_text
 
 
+class FakeConn:
+    """Neon connection stand-in (the flow_store functions are faked)."""
+
+    def close(self) -> None:
+        """Nothing to close."""
+
+
+def test_mailbox_cursor_lives_in_neon_and_seeds_from_the_local_file(tmp_path, monkeypatch):
+    """The first pass after the move reads the desktop's old cursor once; from then on every node shares Neon's."""
+    flow = FakeFlow()
+    flow.install(monkeypatch)
+    monkeypatch.setattr(documents_server, "_load", lambda name, key: {key: {"uidvalidity": "7", "last_uid": 40}})
+    seen = []
+
+    def fetch(state):
+        """Record the cursor the pass started from and advance it."""
+        seen.append(dict(state))
+        state["last_uid"] = 41
+        return []
+
+    monkeypatch.setattr(payment_inbox, "fetch_new", fetch)
+    asyncio.run(documents_server.intake_email(FakeConn(), {"documents": {}}))
+    key = next(iter(flow.mailboxes))
+    assert seen[0] == {"uidvalidity": "7", "last_uid": 40} and flow.mailboxes[key] == {"uidvalidity": "7", "last_uid": 41}
+    monkeypatch.setattr(documents_server, "_load", lambda name, key: pytest.fail("the local cursor is only a one-time seed"))
+    asyncio.run(documents_server.intake_email(FakeConn(), {"documents": {}}))
+    assert seen[1]["last_uid"] == 41
+
+
+def test_a_pass_yields_when_another_node_holds_the_lease(monkeypatch):
+    """The desktop, the Container App and Cloud Run never run a pass at the same time (lease row in Neon)."""
+    monkeypatch.setattr(documents_server, "open_flow", FakeConn)
+    monkeypatch.setattr(flow_store, "acquire_lease", lambda conn, name, holder, seconds: False)
+    monkeypatch.setattr(flow_store, "lease_holder", lambda conn, name: "ignite-autopilot:7")
+
+    async def body(conn):
+        """Must not run."""
+        pytest.fail("the pass ran without the lease")
+
+    monkeypatch.setattr(documents_server, "_flow_pass_body", body)
+    assert "ignite-autopilot:7" in asyncio.run(documents_server.payment_flow_pass())
+    taken, released = [], []
+    monkeypatch.setattr(flow_store, "acquire_lease", lambda conn, name, holder, seconds: taken.append(seconds) or True)
+    monkeypatch.setattr(flow_store, "release_lease", lambda conn, name, holder: released.append(holder))
+
+    async def quick(conn):
+        """One empty pass."""
+        return ""
+
+    monkeypatch.setattr(documents_server, "_flow_pass_body", quick)
+    assert asyncio.run(documents_server.payment_flow_pass()) == "" and released == [documents_server.lease_holder_id()]
+    assert taken[0] > documents_server.get_settings().max_tool_timeout_seconds, "the lease outlives the longest tool call"
+
+
+def test_the_cloud_node_leaves_local_sources_to_the_pc(monkeypatch):
+    """With the ERP on the PC's SQL Server, the cloud stores the extractions and says the PC reconciles; Neon sources stay readable."""
+    monkeypatch.setenv("AUTOPILOT_FLOW_READS_LOCAL_SOURCES", "false")
+    documents_server.get_settings.cache_clear()
+    erp = {"id": "s1", "kind": "database", "location": "sqlserver:IgniteConciliacion.rpt.rpt_facturas_para_conciliar", "label": "", "role": "invoices"}
+    neon = {"id": "s2", "kind": "database", "location": "neon:rpt_conciliacion.rpt_flow_documentos", "label": "", "role": "payments"}
+    monkeypatch.setattr(flow_store, "list_sources", lambda conn: [erp, neon])
+    monkeypatch.setattr(flow_store, "reconcilable_documents", lambda conn, batch: pytest.fail("the cloud must not reconcile without the ERP"))
+    text = asyncio.run(documents_server.reconcile_in_flow(FakeConn(), None, {"documents": {}}))
+    assert text.startswith("Reconciliation waits for your PC") and "rpt_facturas_para_conciliar" in text
+    assert documents_server.unreachable_sources([neon]) == []
+    monkeypatch.setenv("AUTOPILOT_FLOW_READS_LOCAL_SOURCES", "true")
+    documents_server.get_settings.cache_clear()
+    assert documents_server.unreachable_sources([erp]) == []
+
+
+def test_reconcile_pending_runs_only_for_new_documents_and_reports_once(monkeypatch):
+    """The desktop watch reconciles what the cloud extracted; nothing new or an unchanged 'on hold' result stays silent."""
+    monkeypatch.setattr(documents_server, "_flow_lock", asyncio.Lock())
+    monkeypatch.setitem(documents_server._last_pending, "text", "")
+    monkeypatch.setattr(documents_server, "open_flow", FakeConn)
+    monkeypatch.setattr(documents_server, "load_ledger", lambda: {"documents": {}})
+    monkeypatch.setattr(flow_store, "acquire_lease", lambda conn, name, holder, seconds: True)
+    monkeypatch.setattr(flow_store, "release_lease", lambda conn, name, holder: None)
+    pending = [False]
+    monkeypatch.setattr(flow_store, "needs_reconciliation", lambda conn: pending[0])
+    runs = []
+
+    async def reconcile(conn, batch_id, ledger, allow_future=False, language=""):
+        """Scripted reconciliation result."""
+        runs.append(batch_id)
+        return "Reconciliation on hold: missing invoices."
+
+    monkeypatch.setattr(documents_server, "reconcile_in_flow", reconcile)
+    assert asyncio.run(documents_server.reconcile_pending()) == "" and runs == []
+    pending[0] = True
+    assert asyncio.run(documents_server.reconcile_pending()) == "Reconciliation on hold: missing invoices."
+    assert asyncio.run(documents_server.reconcile_pending()) == "" and runs == [None, None]
+
+
 def test_zero_total_invoices_are_listed_but_never_pending():
     """Usage invoices that round to 0.00 have nothing to pay; an invoice without any total is still pending as before."""
     zero = reconciliation.invoice_from_rows([{"Numero_Factura": "B54U-LKD2-D786", "Importe_Total": "0.00", "Subtotal": "0.00", "Moneda": "USD"}], "a")
@@ -355,15 +465,17 @@ def test_shared_schema_relations():
                      "references ignite_flow.reconciliation_runs", "references ignite_flow.reconciliation_sources", "references ignite.extractions"):
         assert relation in ddl, relation
     assert "sha256         text not null unique" in ddl and "create or replace view ignite_flow.v_batch_summary" in ddl
+    assert "create table if not exists ignite_flow.mailbox_state" in ddl and "create table if not exists ignite_flow.flow_leases" in ddl
 
 
 def test_flow_runs_as_a_watcher_and_the_agent_knows_it():
-    """The desktop registry runs process_payment_inbox every 5 minutes with Neon access; the cloud node does not watch Gmail."""
+    """Local mode and the cloud node both watch Gmail every 5 minutes with Neon access; the cloud node never reads the PC's sources."""
     registry = json.loads((APP_DIR / "config" / "mcp_servers.json").read_text(encoding="utf-8"))["servers"]["documents"]
     watch = next(w for w in registry["watch"] if w["tool"] == "process_payment_inbox")
     assert watch["interval_seconds"] == 300 and "AUTOPILOT_DATABASE_URL" in registry["env"]
     assert registry["tool_timeout_seconds"] >= 600, "several PDFs through Ignite API take longer than the default 5 minutes"
     cloud = json.loads((APP_DIR / "config" / "mcp_servers.cloud.json").read_text(encoding="utf-8"))["servers"]["documents"]
-    assert "watch" not in cloud and "AUTOPILOT_DATABASE_URL" in cloud["env"]
+    assert [w["tool"] for w in cloud["watch"]] == ["process_payment_inbox"] and "AUTOPILOT_DATABASE_URL" in cloud["env"]
+    assert cloud["env"]["AUTOPILOT_FLOW_READS_LOCAL_SOURCES"] == "false" and cloud["env"]["AUTOPILOT_SMTP_PASSWORD"] == "{secret:AUTOPILOT_SMTP_PASSWORD}"
     prompt = (APP_DIR / "backend" / "processors" / "agent.py").read_text(encoding="utf-8")
     assert all(name in prompt for name in ("process_payment_inbox", "flow_status", "search_ignite_rag", "register_reconciliation_source"))

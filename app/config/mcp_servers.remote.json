@@ -1,0 +1,48 @@
+{
+  "servers": {
+    "documents": {
+      "title": "Documentos (Ignite API)",
+      "transport": "stdio",
+      "command": "{python}",
+      "args": ["-m", "mcp_servers.business.documents_server"],
+      "cwd": "{app}",
+      "tool_timeout_seconds": 900,
+      "exclude_tools": ["process_payment_inbox"],
+      "env": {
+        "IGNITE_API_URL": "https://ignite-api.orangefield-53e31d49.eastus2.azurecontainerapps.io",
+        "IGNITE_API_KEY": "{secret:IGNITE_API_KEY}",
+        "GEMINI_API_KEY": "{secret:GEMINI_API_KEY}",
+        "AUTOPILOT_DATABASE_URL": "{secret:AUTOPILOT_DATABASE_URL}",
+        "AUTOPILOT_VISION_MODEL": "gemini-3.8-flash"
+      },
+      "watch": [
+        {
+          "tool": "reconcile_pending",
+          "interval_seconds": 300,
+          "title": "Conciliación de lo que llegó a la nube",
+          "description": "Cuando la nube extrae pagos o facturas nuevas, los cruza con tus fuentes locales (SQL Server, Excel) y guarda la corrida en Neon."
+        },
+        {
+          "tool": "process_inbox",
+          "interval_seconds": 900,
+          "title": "Bandeja de documentos (Ignite API)",
+          "description": "Procesa solo lo que dejes en Documentos\\Autopilot\\Entrada: facturas, pagos, contratos e imágenes, y concilia."
+        },
+        {
+          "tool": "contracts_due",
+          "interval_seconds": 43200,
+          "title": "Vencimientos de contratos",
+          "description": "Te avisa 30, 7 y 1 día antes del vencimiento o del último día de preaviso."
+        }
+      ]
+    },
+    "payments": {
+      "title": "Flujo de pagos (nube)",
+      "transport": "http",
+      "url": "{cloud}/mcp/documents",
+      "headers": {"X-Autopilot-Token": "{secret:AUTOPILOT_CLOUD_TOKEN}"},
+      "tools": ["process_payment_inbox"],
+      "tool_timeout_seconds": 220
+    }
+  }
+}

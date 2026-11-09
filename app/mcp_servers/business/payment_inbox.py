@@ -3,9 +3,10 @@
 A message is rejected when it is spam (Gmail's spam folder is never read; spam headers or a failed
 DMARC/SPF in Authentication-Results also reject), has no supported attachment, or does not refer to a
 payment document (keywords in subject, body or file names). Each accepted attachment is then rejected
-when it is corrupt (empty, unreadable PDF/image/Office file) or Microsoft Defender finds a threat
-(MpCmdRun custom scan; a file that real-time protection removes right after it is written counts as a
-virus too). What survives is saved under `<data>/payment_inbox/<date>/` for extraction.
+when it is corrupt (empty, unreadable PDF/image/Office file) or the antivirus finds a threat: Microsoft
+Defender on Windows (MpCmdRun custom scan; a file that real-time protection removes right after it is
+written counts as a virus too), ClamAV (`clamscan`) on the Linux cloud node. What survives is saved under
+`<data>/payment_inbox/<date>/` for extraction.
 """
 
 import email
@@ -15,6 +16,7 @@ import imaplib
 import logging
 import os
 import re
+import shutil
 import subprocess
 import unicodedata
 import zipfile
@@ -57,6 +59,12 @@ DEFENDER_PATHS = (
     r"C:\Program Files\Windows Defender\MpCmdRun.exe",
 )
 """Where Microsoft Defender's command-line scanner lives."""
+
+CLAMSCAN_TIMEOUT_SECONDS = 180
+"""Timeout of one ClamAV scan (clamscan loads its signature database on every run)."""
+
+CLAMSCAN_THREAT_EXIT = 1
+"""clamscan exit code when the scanned file contains a threat (0 = clean, 2 = scan error)."""
 
 ATTACHMENT_SUFFIXES = (".pdf", ".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp", ".docx", ".xlsx", ".xlsm", ".csv", ".txt", ".xml")
 """Attachment types that can hold a payment document."""
@@ -200,13 +208,41 @@ def defender_path() -> str:
     return next((path for path in DEFENDER_PATHS if Path(path).is_file()), "")
 
 
+def clamscan_path() -> str:
+    """ClamAV's scanner on PATH ('' when not installed)."""
+    return shutil.which("clamscan") or ""
+
+
+def scan_with_clamav(path: Path, scanner: str) -> bool | None:
+    """Scan a file with ClamAV: True = threat, False = clean, None = the scan failed."""
+    try:
+        proc = subprocess.run(
+            [scanner, "--no-summary", "--infected", str(path)],
+            capture_output=True, text=True, timeout=CLAMSCAN_TIMEOUT_SECONDS, check=False, creationflags=NO_WINDOW,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        logger.warning("ClamAV scan of %s failed: %s", path.name, exc)
+        return None
+    if proc.returncode == CLAMSCAN_THREAT_EXIT:
+        logger.warning("ClamAV found a threat in %s", path.name)
+        return True
+    if proc.returncode != 0:
+        logger.warning("ClamAV could not scan %s (exit %d): %s", path.name, proc.returncode, proc.stderr.strip()[:200])
+        return None
+    return False
+
+
 def scan_for_virus(path: Path) -> bool | None:
-    """Scan a file with Defender: True = threat, False = clean, None = scanner unavailable."""
+    """Scan a file with Defender (Windows) or ClamAV (Linux): True = threat, False = clean, None = no scanner worked."""
     if not path.exists():
         logger.warning("%s disappeared right after it was written (real-time protection)", path.name)
         return True
     scanner = defender_path()
     if not scanner:
+        clamscan = clamscan_path()
+        if clamscan:
+            return scan_with_clamav(path, clamscan)
+        logger.warning("No antivirus scanner on this node; %s was not scanned", path.name)
         return None
     try:
         proc = subprocess.run(

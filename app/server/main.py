@@ -15,6 +15,7 @@ from typing import Any, Callable
 
 import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi.responses import JSONResponse
 
 from backend.core.activity import ActivityLog
 from backend.core.attachments import AttachmentError, grant, save_upload
@@ -29,6 +30,7 @@ from backend.integrations.notifier import EmailNotifier
 from backend.integrations.watchers import WatcherManager
 from backend.processors.agent import AgentRunner
 from backend.processors.brains import model_catalog
+from backend.tools.mcp_gateway import MCPGateway
 from backend.tools.mcp_host import MCPHost
 from backend.tools.memory import MemoryStore
 from backend.voice.voice_processor import TranscriptionError, decode_audio, load_voice_note, save_voice_note, transcribe
@@ -87,6 +89,7 @@ class Engine:
     notifier: EmailNotifier
     runner: AgentRunner
     watchers: WatcherManager
+    gateway: MCPGateway | None = None
     token: str = ""
     tasks: set = set()
     server: Any = None
@@ -111,6 +114,10 @@ async def lifespan(_app: FastAPI):
     engine.activity = ActivityLog(engine.memory, engine.notifier)
     engine.runner = AgentRunner(engine.host, engine.threads, engine.activity, engine.memory)
     engine.watchers = WatcherManager(engine.activity, engine.host)
+    exposed = get_settings().expose_mcp_servers
+    if exposed:
+        engine.gateway = MCPGateway(engine.host, [name for name in exposed if name in engine.host.connections], lambda: engine.token)
+        await engine.gateway.start()
     memory_task = asyncio.create_task(engine.memory.ensure_schema())
     engine.watchers.start()
     logger.info("Autopilot engine %s ready", ENGINE_VERSION)
@@ -119,11 +126,26 @@ async def lifespan(_app: FastAPI):
     finally:
         memory_task.cancel()
         await engine.watchers.stop()
+        if engine.gateway is not None:
+            await engine.gateway.stop()
+            engine.gateway = None
         await engine.host.stop()
         logger.info("Autopilot engine stopped")
 
 
 app = FastAPI(title="Ignite Autopilot engine", version=ENGINE_VERSION, lifespan=lifespan, docs_url=None, redoc_url=None)
+
+
+async def mcp_gateway(scope: dict, receive: Callable, send: Callable) -> None:
+    """`/mcp/<server>`: the cloud MCP gateway (404 on engines that expose no server)."""
+    if engine.gateway is None:
+        if scope["type"] == "http":
+            await JSONResponse({"detail": "not found"}, status_code=404)(scope, receive, send)
+        return
+    await engine.gateway(scope, receive, send)
+
+
+app.mount("/mcp", mcp_gateway)
 
 # Function to require the engine token
 def require_token(x_autopilot_token: str = Header(default="")) -> None:

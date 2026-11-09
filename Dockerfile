@@ -1,6 +1,8 @@
 # Ignite Autopilot headless engine for Azure Container Apps and Google Cloud Run.
 # Linux image WITHOUT the desktop window (pywebview/pythonnet) or Windows-only connectors:
 # the cloud registry (app/config/mcp_servers.cloud.json) runs Gmail, memory (Neon) and documents (Ignite API).
+# It is the heavy half of remote mode: the payment-flow intake runs here 24/7 (ClamAV scans attachments) and
+# desktops call it through the MCP gateway at /mcp/documents (engine token).
 FROM python:3.11-slim AS builder
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -23,9 +25,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     AUTOPILOT_WORKSPACE_ROOTS=/data/workspace \
     AUTOPILOT_WATCH_FOLDERS=/data/workspace/inbox \
     AUTOPILOT_IGNITE_WATCH_ENABLED=false \
-    AUTOPILOT_NOTIFY_WATCHERS=false
+    AUTOPILOT_NOTIFY_WATCHERS=false \
+    AUTOPILOT_RUNTIME_MODE=local \
+    AUTOPILOT_EXPOSE_MCP_SERVERS=documents
 
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+# ClamAV replaces Microsoft Defender for the payment-flow attachments; signatures are refreshed on every image build.
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates clamav \
+    && freshclam --stdout \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --shell /bin/bash autopilot
 

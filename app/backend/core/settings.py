@@ -25,7 +25,14 @@ APP_DIR = Path(__file__).resolve().parents[2]
 CONFIG_DIR = APP_DIR / "config"
 """Folder with the versioned non-secret configuration."""
 
+DESKTOP_REGISTRY_NAME = "mcp_servers.json"
+"""Default (desktop) MCP registry."""
+
+REMOTE_REGISTRY_NAME = "mcp_servers.remote.json"
+"""Overlay of the desktop registry in remote mode: the payment-flow intake on the cloud node, the rest on the PC."""
+
 SECRET_ENV_TO_VAULT = {
+    "AUTOPILOT_CLOUD_TOKEN": "AUTOPILOT-ENGINE-TOKEN",
     "ANTHROPIC_API_KEY": "ANTHROPIC-API-KEY",
     "GEMINI_API_KEY": "GEMINI-API-KEY",
     "AUTOPILOT_DATABASE_URL": "AUTOPILOT-DATABASE-URL",
@@ -154,6 +161,14 @@ class Settings(BaseModel):
     flow_stale_batch_minutes: int = Field(description="An open payment-flow batch older than this is closed (interrupted pass).")
     flow_retry_after_minutes: int = Field(description="An email attachment still 'received' this long is extracted again.")
     flow_retry_batch: int = Field(description="Interrupted attachments retried per payment-flow pass.")
+    flow_reads_local_sources: bool = Field(
+        description="This node can read the PC's reconciliation sources (local SQL Server, files); the cloud node cannot and leaves "
+                    "the reconciliation to the desktop.")
+    runtime_mode: str = Field(
+        description="'local' = every connector runs on this PC; 'remote' = the heavy payment-flow intake runs on the cloud node "
+                    "(mcp_servers.remote.json overlay).")
+    cloud_url: str = Field(description="Base URL of the cloud node (Azure Container Apps) used in remote mode; `{cloud}` in the MCP registry.")
+    expose_mcp_servers: list[str] = Field(description="Registry servers this engine serves at /mcp/<server> for desktops in remote mode (cloud node only).")
     host: str = Field(description="Interface the local engine binds to.")
     port: int = Field(description="Port of the local engine.")
     vault_name: str = Field(description="Azure Key Vault used for secret fallback.")
@@ -205,6 +220,10 @@ def get_settings() -> Settings:
         flow_stale_batch_minutes=_env_int("AUTOPILOT_FLOW_STALE_BATCH_MINUTES", 30),
         flow_retry_after_minutes=_env_int("AUTOPILOT_FLOW_RETRY_AFTER_MINUTES", 10),
         flow_retry_batch=_env_int("AUTOPILOT_FLOW_RETRY_BATCH", 5),
+        flow_reads_local_sources=_env_bool("AUTOPILOT_FLOW_READS_LOCAL_SOURCES", True),
+        runtime_mode=_env_choice("AUTOPILOT_RUNTIME_MODE", ("local", "remote"), "local"),
+        cloud_url=os.getenv("AUTOPILOT_CLOUD_URL", "").strip().rstrip("/"),
+        expose_mcp_servers=_env_list("AUTOPILOT_EXPOSE_MCP_SERVERS"),
         host=os.getenv("AUTOPILOT_HOST", "127.0.0.1"),
         port=_env_int("AUTOPILOT_PORT", 8765),
         vault_name=os.getenv("AUTOPILOT_VAULT_NAME", "kvigniteautopilot"),
@@ -299,13 +318,22 @@ def database_url() -> str:
 
 
 def load_mcp_registry() -> dict:
-    """Read the versioned registry (AUTOPILOT_MCP_REGISTRY, default `mcp_servers.json`) plus the optional user registry in the data dir.
+    """Read the versioned registry (AUTOPILOT_MCP_REGISTRY, default `mcp_servers.json`), the remote overlay in remote mode,
+    and the optional user registry in the data dir; each layer replaces whole server entries.
 
     The cloud image sets AUTOPILOT_MCP_REGISTRY=mcp_servers.cloud.json: only connectors that run on Linux.
     """
     registry: dict = {"servers": {}}
-    name = os.getenv("AUTOPILOT_MCP_REGISTRY", "").strip() or "mcp_servers.json"
-    for path in (CONFIG_DIR / Path(name).name, data_dir() / "mcp_servers.json"):
+    name = os.getenv("AUTOPILOT_MCP_REGISTRY", "").strip() or DESKTOP_REGISTRY_NAME
+    layers = [CONFIG_DIR / Path(name).name]
+    settings = get_settings()
+    if settings.runtime_mode == "remote" and Path(name).name == DESKTOP_REGISTRY_NAME:
+        if settings.cloud_url:
+            layers.append(CONFIG_DIR / REMOTE_REGISTRY_NAME)
+        else:
+            logger.warning("AUTOPILOT_RUNTIME_MODE=remote without AUTOPILOT_CLOUD_URL; every connector runs locally")
+    layers.append(data_dir() / "mcp_servers.json")
+    for path in layers:
         if not path.is_file():
             continue
         try:
