@@ -284,8 +284,8 @@ class MCPToolWatch:
 
 
 def mcp_watches(activity: ActivityLog, host: MCPHost | None) -> list[MCPToolWatch]:
-    """Build the MCP tool watches declared in the registry of enabled servers."""
-    if host is None:
+    """Build the MCP tool watches declared in the registry of enabled servers (none when AUTOPILOT_MCP_WATCHES_ENABLED=false)."""
+    if host is None or not get_settings().mcp_watches_enabled:
         return []
     watches = []
     for server, config in host.registry.get("servers", {}).items():
