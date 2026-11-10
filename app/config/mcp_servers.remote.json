@@ -42,7 +42,15 @@
       "url": "{cloud}/mcp/documents",
       "headers": {"X-Autopilot-Token": "{secret:AUTOPILOT_CLOUD_TOKEN}"},
       "tools": ["process_payment_inbox"],
-      "tool_timeout_seconds": 220
+      "tool_timeout_seconds": 220,
+      "watch": [
+        {
+          "tool": "process_payment_inbox",
+          "interval_seconds": 7200,
+          "title": "Flujo de pagos en la nube (cada 2 horas)",
+          "description": "Despierta el nodo en la nube para leer los correos nuevos con adjuntos, descartar spam, archivos dañados, con virus o que no son de pago, y extraerlos con Ignite API; la nube vuelve a apagarse sola."
+        }
+      ]
     }
   }
 }

@@ -35,7 +35,7 @@
           "tool": "process_payment_inbox",
           "interval_seconds": 300,
           "title": "Payment flow (Gmail → Ignite API → Neon), cloud node",
-          "description": "Reads new emails with attachments around the clock, rejects spam, damaged, infected (ClamAV) and non-payment files, extracts them with Ignite API and stores them in Neon; the desktop reconciles against the PC's own sources."
+          "description": "While the node is awake (it scales to zero; desktops wake it every 2 hours), reads new emails with attachments, rejects spam, damaged, infected (ClamAV) and non-payment files, extracts them with Ignite API and stores them in Neon; the desktop reconciles against the PC's own sources."
         }
       ]
     }

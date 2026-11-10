@@ -72,6 +72,12 @@ def qualify(server: str, tool: str) -> str:
     return _SAFE_NAME.sub("_", f"{server}{QUALIFIED_SEPARATOR}{tool}")[:64]
 
 
+REMOTE_CONNECT_TIMEOUT_SECONDS = 180
+"""Upper bound for connecting to a remote MCP server (a cloud node scaled to zero cold-starts in about a minute)."""
+
+REMOTE_RETRY_SECONDS = 300
+"""Wait before trying again to connect a remote MCP server that did not answer."""
+
 HTTP_CONNECT_TIMEOUT_SECONDS = 30
 """Connect timeout of a remote (HTTP) MCP server; reads may last as long as the server's tool timeout."""
 
@@ -165,15 +171,23 @@ class MCPHost:
         self.registry = registry
         self.connections: dict[str, _Connection] = {}
         self._by_qualified: dict[str, tuple[_Connection, ToolInfo]] = {}
+        self._remote_tasks: list[asyncio.Task] = []
+        self._stopping = asyncio.Event()
 
     async def start(self) -> None:
-        """Connect every enabled server; failures are recorded, never fatal."""
+        """Connect every enabled server; failures are recorded, never fatal.
+
+        Remote (HTTP) servers connect in their own background task: the cloud node scales to zero and may take
+        longer to wake up than a local server takes to start, and the engine must not wait for it."""
         for server_id, config in self.registry.get("servers", {}).items():
             if not config.get("enabled", True):
                 logger.info("MCP server %s disabled in registry", server_id)
                 continue
             conn = _Connection(server_id, config)
             self.connections[server_id] = conn
+            if config.get("transport") == "http":
+                self._remote_tasks.append(asyncio.create_task(self._hold_remote(conn), name=f"mcp-remote-{server_id}"))
+                continue
             try:
                 async with asyncio.timeout(CONNECT_TIMEOUT_SECONDS):
                     await self._open(conn)
@@ -243,10 +257,38 @@ class MCPHost:
             logger.warning("Error closing MCP server %s: %s", conn.server_id, exc)
         conn.session = None
 
-    async def stop(self) -> None:
-        """Close every session in reverse start order."""
-        for conn in reversed(list(self.connections.values())):
+    async def _hold_remote(self, conn: _Connection) -> None:
+        """Own one remote server's session in this task (anyio scopes must close where they opened): connect,
+        retrying while the cloud node wakes up, and keep the session until `stop()`."""
+        while not self._stopping.is_set():
+            conn.stack = AsyncExitStack()
+            try:
+                async with asyncio.timeout(REMOTE_CONNECT_TIMEOUT_SECONDS):
+                    await self._open(conn)
+            except Exception as exc:  # a sleeping or unreachable cloud node must not stop the engine
+                conn.error = f"{type(exc).__name__}: {exc}"[:300]
+                logger.warning("Remote MCP server %s not connected (retry in %ss): %s", conn.server_id, REMOTE_RETRY_SECONDS, conn.error)
+                await self._close(conn)
+                try:
+                    async with asyncio.timeout(REMOTE_RETRY_SECONDS):
+                        await self._stopping.wait()
+                except TimeoutError:
+                    logger.debug("Retrying remote MCP server %s", conn.server_id)
+                continue
+            conn.error = ""
+            self._reindex()
+            await self._stopping.wait()
             await self._close(conn)
+            return
+
+    async def stop(self) -> None:
+        """Close remote sessions in their own tasks, then every local session in reverse start order."""
+        self._stopping.set()
+        if self._remote_tasks:
+            await asyncio.gather(*self._remote_tasks, return_exceptions=True)
+        for conn in reversed(list(self.connections.values())):
+            if conn.config.get("transport") != "http":
+                await self._close(conn)
         self._by_qualified.clear()
         logger.info("MCP host stopped")
 

@@ -77,8 +77,9 @@ ENV_VARS=(
   "${SECRET_ENVS[@]}"
 )
 SUFFIX="g$(echo "${GITHUB_SHA}" | cut -c1-7)"
-# One replica always on: the payment-flow watcher runs 24/7 here; 2 GiB because clamscan loads ClamAV's signatures per scan.
-RESOURCES=(--cpu 1 --memory 2.0Gi --min-replicas 1 --max-replicas 1)
+# Scale to zero like the other Ignite apps (owner decision 2026-11-10: POC, no always-on cost); the payment-flow watcher
+# runs while the app is awake. 2 GiB because clamscan loads ClamAV's signatures per scan.
+RESOURCES=(--cpu 1 --memory 2.0Gi --min-replicas 0 --max-replicas 1)
 
 if ! az containerapp show -g "${RESOURCE_GROUP}" -n "${CONTAINER_APP_NAME}" -o none 2>/dev/null; then
   echo "Creating ${CONTAINER_APP_NAME} in ${CONTAINER_ENV} ..."
