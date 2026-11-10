@@ -26,6 +26,7 @@
     // Language-dependent lists (thinking phrases, approval cards, welcome, suggestions) live in i18n.js.
     const t = window.i18n.t;
     const L = (name) => window.i18n.data(name);
+    // Code arguments only appear under "Technical details": the card leads with the model's plain_summary.
     const CODE_ARGS = new Set(['command', 'sql']);
     const PATH_ARGS = new Set(['cwd', 'path']);
     const HIDDEN_ARGS = new Set(['timeout_seconds']);
@@ -698,11 +699,6 @@
     }
 
     function argumentValueNode(key, value) {
-        if (CODE_ARGS.has(key) && typeof value === 'string') {
-            const pre = el('pre', 'approval-code');
-            pre.textContent = value;
-            return pre;
-        }
         const span = el('span', 'approval-value');
         if (PATH_ARGS.has(key) && typeof value === 'string') {
             const parts = value.split(/[\\/]/).filter(Boolean);
@@ -747,13 +743,14 @@
             </div>`;
         const tool = data.tool || String(data.name || '').split('__')[1] || data.name;
         const serverTitle = data.server_title || data.server || String(data.name || '').split('__')[0];
-        node.querySelector('.approval-title').textContent = L('actionLabels')[data.name] || data.description || t('use_tool', { tool, server: serverTitle });
-        node.querySelector('.approval-sub').textContent = [serverTitle, L('riskNotes')[data.risk]].filter(Boolean).join(' · ');
+        const actionLabel = L('actionLabels')[data.name] || data.description || t('use_tool', { tool, server: serverTitle });
+        node.querySelector('.approval-title').textContent = data.summary || actionLabel;
+        node.querySelector('.approval-sub').textContent = [data.summary ? actionLabel : '', serverTitle, L('riskNotes')[data.risk]].filter(Boolean).join(' · ');
         const args = approvalArguments(data);
         const box = node.querySelector('.approval-args');
         if (args && typeof args === 'object') {
             for (const [key, value] of Object.entries(args)) {
-                if (HIDDEN_ARGS.has(key) || value === '' || value == null) continue;
+                if (HIDDEN_ARGS.has(key) || CODE_ARGS.has(key) || value === '' || value == null) continue;
                 const row = el('div', 'approval-row');
                 const label = el('span', 'approval-label');
                 label.textContent = L('argLabels')[key] || key.replace(/_/g, ' ');

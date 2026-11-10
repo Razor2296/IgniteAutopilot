@@ -25,6 +25,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "approval_denied": "denied by you", "approval_user": "approved by you",
         "approval_for_me": "approved by 'Approve for me'", "approval_auto": "automatic",
         "max_steps": "I stopped after {steps} steps. Tell me if I should continue.",
+        "empty_reply": "The model returned an empty answer after the last step. Tell me if I should continue.",
         "internal_error": "Internal error: {name}",
         "action_detail": (
             "Task: {task}\nConnector: {server} · Tool: {tool}\nRisk: {risk} · Approval: {approval}\n"
@@ -77,6 +78,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "approval_denied": "denegada por ti", "approval_user": "aprobada por ti",
         "approval_for_me": "aprobada por 'Aprobar por mí'", "approval_auto": "automática",
         "max_steps": "Me detuve tras {steps} pasos. Dime si continúo.",
+        "empty_reply": "El modelo devolvió una respuesta vacía después del último paso. Dime si continúo.",
         "internal_error": "Error interno: {name}",
         "action_detail": (
             "Tarea: {task}\nConector: {server} · Herramienta: {tool}\nRiesgo: {risk} · Aprobación: {approval}\n"

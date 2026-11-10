@@ -9,6 +9,7 @@ from backend.core.runs import Run, ThreadStore
 from backend.core.schemas import EventType, Risk, RunRequest
 from backend.processors import agent
 from backend.processors.agent import AgentRunner
+from backend.tools.mcp_host import PLAIN_SUMMARY_ARG, with_plain_summary
 from tests.unit.processors.test_agent_loop import FakeClaude, FakeHost, text, tool_use
 
 logger = logging.getLogger(__name__)
@@ -59,7 +60,9 @@ def test_display_arguments_shortens_but_keeps_structure():
 @pytest.mark.asyncio
 async def test_approval_event_carries_friendly_fields(tmp_path):
     """The approval event has structured arguments, the connector title and the tool description."""
-    claude = FakeClaude([([tool_use("c1", "workspace__run_command", {"command": "dir\ncls", "cwd": "C:/x"})], "tool_use"), ([text("ok")], "end_turn")])
+    claude = FakeClaude([([tool_use("c1", "workspace__run_command", {"command": "dir\ncls", "cwd": "C:/x",
+                                                                      "plain_summary": "Ver  qué archivos hay en la carpeta"})], "tool_use"),
+                         ([text("ok")], "end_turn")])
     host = FakeHost({"workspace__run_command": Risk.DESTRUCTIVE})
     host.registry = {"servers": {"workspace": {"title": "Archivos y código"}}}
     runner = AgentRunner(host, ThreadStore(tmp_path / "threads"), activity=None, memory=None, brain_factory=lambda provider: claude)
@@ -72,8 +75,22 @@ async def test_approval_event_carries_friendly_fields(tmp_path):
     event = next(e for e in run.events if e.type == EventType.APPROVAL_REQUIRED)
     assert event.data["arguments"] == {"command": "dir\ncls", "cwd": "C:/x"}
     assert event.data["server_title"] == "Archivos y código" and event.data["tool"] == "run_command"
-    run.resolve_approval("c1", False)
+    assert event.data["summary"] == "Ver qué archivos hay en la carpeta", "the card leads with the model's plain-language line"
+    run.resolve_approval("c1", True)
     await task
+    assert host.calls == [("workspace__run_command", {"command": "dir\ncls", "cwd": "C:/x"})], "plain_summary never reaches the MCP server"
+
+
+def test_plain_summary_is_asked_only_of_tools_that_may_wait_for_approval():
+    """Destructive and external tools require plain_summary; read/write tools and tools that already use the name stay as they are."""
+    schema = {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}
+    gated = with_plain_summary(schema)
+    assert gated["required"] == ["command", PLAIN_SUMMARY_ARG] and PLAIN_SUMMARY_ARG in gated["properties"] and "plain_summary" not in schema["properties"]
+    own = {"type": "object", "properties": {PLAIN_SUMMARY_ARG: {"type": "string"}}}
+    assert with_plain_summary(own) is own
+    assert agent.split_plain_summary({"a": 1, PLAIN_SUMMARY_ARG: "x"}, Risk.READ, {}) == ({"a": 1, PLAIN_SUMMARY_ARG: "x"}, "")
+    assert agent.split_plain_summary({PLAIN_SUMMARY_ARG: "x"}, Risk.DESTRUCTIVE, own) == ({PLAIN_SUMMARY_ARG: "x"}, "")
+    assert agent.split_plain_summary({"a": 1, PLAIN_SUMMARY_ARG: "Enviar el correo"}, Risk.EXTERNAL, {}) == ({"a": 1}, "Enviar el correo")
 
 
 @pytest.mark.asyncio

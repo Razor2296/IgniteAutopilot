@@ -50,6 +50,20 @@ QUALIFIED_SEPARATOR = "__"
 NO_OUTPUT = "(no output)"
 """Text returned for a tool call whose result has no content."""
 
+PLAIN_SUMMARY_ARG = "plain_summary"
+"""Argument added to every tool that may wait for approval: the model's plain-language line for the approval card
+(the agent strips it before the call reaches the MCP server)."""
+
+PLAIN_SUMMARY_SCHEMA = {
+    "type": "string",
+    "description": "One short sentence for a non-technical user, in their language, saying what this action will do and why "
+                   "(e.g. 'Leer tu documento para ver qué fórmulas tiene'). No commands, code or jargon. Shown on the approval card.",
+}
+"""JSON schema of the plain-language summary argument."""
+
+GATED_RISKS = (Risk.DESTRUCTIVE, Risk.EXTERNAL)
+"""Risks whose tools may wait for the user's approval."""
+
 _SAFE_NAME = re.compile(r"[^a-zA-Z0-9_-]")
 
 
@@ -57,6 +71,12 @@ def qualify(server: str, tool: str) -> str:
     """Return the Claude-safe tool name `<server>__<tool>` (max 64 chars)."""
     return _SAFE_NAME.sub("_", f"{server}{QUALIFIED_SEPARATOR}{tool}")[:64]
 
+
+REMOTE_CONNECT_TIMEOUT_SECONDS = 180
+"""Upper bound for connecting to a remote MCP server (a cloud node scaled to zero cold-starts in about a minute)."""
+
+REMOTE_RETRY_SECONDS = 300
+"""Wait before trying again to connect a remote MCP server that did not answer."""
 
 HTTP_CONNECT_TIMEOUT_SECONDS = 30
 """Connect timeout of a remote (HTTP) MCP server; reads may last as long as the server's tool timeout."""
@@ -67,6 +87,15 @@ def expand(value: str) -> str:
     value = value.replace("{python}", sys.executable).replace("{app}", str(APP_DIR)).replace("{data}", str(data_dir()))
     value = value.replace("{cloud}", get_settings().cloud_url)
     return re.sub(r"\{secret:([A-Z0-9_]+)\}", lambda m: get_secret(m.group(1)), value)
+
+
+def with_plain_summary(schema: dict[str, Any]) -> dict[str, Any]:
+    """Copy of a tool's input schema that also requires `plain_summary` (unchanged when the tool already has that name)."""
+    properties = dict(schema.get("properties") or {})
+    if PLAIN_SUMMARY_ARG in properties:
+        return schema
+    properties[PLAIN_SUMMARY_ARG] = PLAIN_SUMMARY_SCHEMA
+    return {**schema, "type": "object", "properties": properties, "required": [*(schema.get("required") or []), PLAIN_SUMMARY_ARG]}
 
 
 def tool_allowed(config: dict, name: str) -> bool:
@@ -142,15 +171,23 @@ class MCPHost:
         self.registry = registry
         self.connections: dict[str, _Connection] = {}
         self._by_qualified: dict[str, tuple[_Connection, ToolInfo]] = {}
+        self._remote_tasks: list[asyncio.Task] = []
+        self._stopping = asyncio.Event()
 
     async def start(self) -> None:
-        """Connect every enabled server; failures are recorded, never fatal."""
+        """Connect every enabled server; failures are recorded, never fatal.
+
+        Remote (HTTP) servers connect in their own background task: the cloud node scales to zero and may take
+        longer to wake up than a local server takes to start, and the engine must not wait for it."""
         for server_id, config in self.registry.get("servers", {}).items():
             if not config.get("enabled", True):
                 logger.info("MCP server %s disabled in registry", server_id)
                 continue
             conn = _Connection(server_id, config)
             self.connections[server_id] = conn
+            if config.get("transport") == "http":
+                self._remote_tasks.append(asyncio.create_task(self._hold_remote(conn), name=f"mcp-remote-{server_id}"))
+                continue
             try:
                 async with asyncio.timeout(CONNECT_TIMEOUT_SECONDS):
                     await self._open(conn)
@@ -220,10 +257,38 @@ class MCPHost:
             logger.warning("Error closing MCP server %s: %s", conn.server_id, exc)
         conn.session = None
 
-    async def stop(self) -> None:
-        """Close every session in reverse start order."""
-        for conn in reversed(list(self.connections.values())):
+    async def _hold_remote(self, conn: _Connection) -> None:
+        """Own one remote server's session in this task (anyio scopes must close where they opened): connect,
+        retrying while the cloud node wakes up, and keep the session until `stop()`."""
+        while not self._stopping.is_set():
+            conn.stack = AsyncExitStack()
+            try:
+                async with asyncio.timeout(REMOTE_CONNECT_TIMEOUT_SECONDS):
+                    await self._open(conn)
+            except Exception as exc:  # a sleeping or unreachable cloud node must not stop the engine
+                conn.error = f"{type(exc).__name__}: {exc}"[:300]
+                logger.warning("Remote MCP server %s not connected (retry in %ss): %s", conn.server_id, REMOTE_RETRY_SECONDS, conn.error)
+                await self._close(conn)
+                try:
+                    async with asyncio.timeout(REMOTE_RETRY_SECONDS):
+                        await self._stopping.wait()
+                except TimeoutError:
+                    logger.debug("Retrying remote MCP server %s", conn.server_id)
+                continue
+            conn.error = ""
+            self._reindex()
+            await self._stopping.wait()
             await self._close(conn)
+            return
+
+    async def stop(self) -> None:
+        """Close remote sessions in their own tasks, then every local session in reverse start order."""
+        self._stopping.set()
+        if self._remote_tasks:
+            await asyncio.gather(*self._remote_tasks, return_exceptions=True)
+        for conn in reversed(list(self.connections.values())):
+            if conn.config.get("transport") != "http":
+                await self._close(conn)
         self._by_qualified.clear()
         logger.info("MCP host stopped")
 
@@ -255,12 +320,12 @@ class MCPHost:
         return entry[1] if entry else None
 
     def claude_tools(self) -> list[dict[str, Any]]:
-        """Return every connected tool in Anthropic `tools` format."""
+        """Return every connected tool in Anthropic `tools` format (approval-gated tools also ask for `plain_summary`)."""
         return [
             {
                 "name": tool.qualified_name,
                 "description": f"[{tool.server} | risk:{tool.risk.value}] {tool.description}"[:1024],
-                "input_schema": tool.input_schema,
+                "input_schema": with_plain_summary(tool.input_schema) if tool.risk in GATED_RISKS else tool.input_schema,
             }
             for _, tool in self._by_qualified.values()
         ]

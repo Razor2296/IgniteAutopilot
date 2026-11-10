@@ -6,10 +6,11 @@ import logging
 
 import pytest
 
+from backend.core.i18n import tr
 from backend.core.runs import Run, ThreadStore
 from backend.core.schemas import EventType, Risk, RunRequest, RunState, ToolInfo
 from backend.core.settings import get_settings
-from backend.processors.agent import AgentRunner, fallback_for, trim_history
+from backend.processors.agent import EMPTY_REPLY_NUDGE, AgentRunner, fallback_for, trim_history
 from backend.processors.brains import BrainError, BrainReply
 
 logger = logging.getLogger(__name__)
@@ -166,6 +167,25 @@ async def test_crash_ends_with_error_and_done(tmp_path):
     await runner.execute(run, RunRequest(text="hola"))
     assert run.state is RunState.FAILED
     assert types_of(run)[-2:] == [EventType.ERROR, EventType.DONE]
+
+
+@pytest.mark.asyncio
+async def test_empty_reply_after_a_tool_is_nudged_once_then_explained(tmp_path):
+    """A reply with no content (seen live: IndexError after 5 run_command steps) asks the model to continue once;
+    the nudge is never stored, and a second empty reply ends the run with a message instead of a crash."""
+    script = [([tool_use("t9", "system__system_health", {})], "tool_use"), ([], "end_turn"), ([text("Listo, mejoré el texto.")], "end_turn")]
+    runner, claude, _host = make_runner(tmp_path, script, {"system__system_health": Risk.READ})
+    run = Run("thr_agent09")
+    await runner.execute(run, RunRequest(text="mejora el documento"))
+    assert run.state is RunState.DONE and claude.requests[2]["messages"][-1] == {"role": "user", "content": EMPTY_REPLY_NUDGE}
+    saved = runner.threads.load("thr_agent09")
+    assert EMPTY_REPLY_NUDGE not in str(saved["messages"]) and saved["transcript"][-1]["text"] == "Listo, mejoré el texto."
+    script = [([tool_use("t10", "system__system_health", {})], "tool_use"), ([], "end_turn"), ([], "end_turn")]
+    runner, _claude, _host = make_runner(tmp_path, script, {"system__system_health": Risk.READ})
+    run = Run("thr_agent10")
+    await runner.execute(run, RunRequest(text="mejora el documento"))
+    assert run.state is RunState.DONE and EventType.ERROR not in types_of(run)
+    assert any(event.type is EventType.ASSISTANT_TEXT and event.data.get("text") == tr("empty_reply") for event in run.events)
 
 
 @pytest.mark.asyncio

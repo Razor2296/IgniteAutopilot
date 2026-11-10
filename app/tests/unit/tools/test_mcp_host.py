@@ -1,9 +1,12 @@
 """MCP host helpers: tool name qualification, result flattening and child env isolation."""
 
+import asyncio
 import logging
 from types import SimpleNamespace
 
+from backend.core.schemas import Risk, ToolInfo
 from backend.core.settings import get_settings
+from backend.tools import mcp_host
 from backend.tools.mcp_host import TOOL_CALL_TIMEOUT_SECONDS, build_child_env, expand, qualify, result_to_text, tool_allowed, tool_timeout
 
 logger = logging.getLogger(__name__)
@@ -16,6 +19,44 @@ def test_registry_tool_filters_split_one_server_between_nodes():
     assert not tool_allowed({"tools": ["process_payment_inbox"]}, "flow_status")
     assert not tool_allowed({"exclude_tools": ["process_payment_inbox"]}, "process_payment_inbox")
     assert tool_allowed({"exclude_tools": ["process_payment_inbox"]}, "reconcile_pending")
+
+
+def test_remote_servers_connect_in_the_background_and_retry(monkeypatch):
+    """A sleeping cloud node never blocks the engine start: the remote server retries until it answers, local ones start at once."""
+    monkeypatch.setattr(mcp_host, "REMOTE_RETRY_SECONDS", 0.01)
+    attempts, closed = [], []
+
+    async def fake_open(self, conn):
+        """Local server opens at once; the remote one fails twice (cold start) then answers."""
+        attempts.append(conn.server_id)
+        if conn.server_id == "payments" and attempts.count("payments") < 3:
+            raise ConnectionError("cloud node still waking up")
+        conn.session = object()
+        conn.tools = [ToolInfo(server=conn.server_id, name="t", qualified_name=f"{conn.server_id}__t", risk=Risk.WRITE)]
+
+    async def fake_close(self, conn):
+        """Record which sessions were closed."""
+        if conn.session is not None:
+            closed.append(conn.server_id)
+        conn.session = None
+
+    monkeypatch.setattr(mcp_host.MCPHost, "_open", fake_open)
+    monkeypatch.setattr(mcp_host.MCPHost, "_close", fake_close)
+    host = mcp_host.MCPHost({"servers": {"workspace": {"transport": "stdio"}, "payments": {"transport": "http", "url": "{cloud}/mcp/documents"}}})
+
+    async def scenario():
+        """Start, let the remote server retry, then stop."""
+        await host.start()
+        started = host.tool("workspace__t") is not None and host.tool("payments__t") is None
+        for _ in range(200):
+            if host.tool("payments__t"):
+                break
+            await asyncio.sleep(0.01)
+        await host.stop()
+        return started
+
+    assert asyncio.run(scenario()) is True, "the engine starts before the cloud node answers"
+    assert attempts.count("payments") == 3 and sorted(closed) == ["payments", "workspace"]
 
 
 def test_cloud_placeholder_comes_from_settings(monkeypatch):

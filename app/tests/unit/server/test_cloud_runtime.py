@@ -61,6 +61,8 @@ def test_remote_mode_moves_the_payment_intake_to_the_cloud(monkeypatch):
     assert payments["headers"]["X-Autopilot-Token"] == "{secret:AUTOPILOT_CLOUD_TOKEN}"
     assert settings.SECRET_ENV_TO_VAULT["AUTOPILOT_CLOUD_TOKEN"] == "AUTOPILOT-ENGINE-TOKEN"
     assert payments["tool_timeout_seconds"] < 240, "Container Apps ingress cuts requests at 240 s"
+    assert payments["watch"] == [{**payments["watch"][0], "tool": "process_payment_inbox", "interval_seconds": 7200}], \
+        "the PC wakes the scaled-to-zero cloud node every 2 hours (owner choice 2026-11-10)"
     assert documents["exclude_tools"] == ["process_payment_inbox"]
     assert [w["tool"] for w in documents["watch"]] == ["reconcile_pending", "process_inbox", "contracts_due"]
     desktop = json.loads((APP_DIR / "config" / "mcp_servers.json").read_text(encoding="utf-8"))["servers"]["documents"]
@@ -80,14 +82,15 @@ def test_remote_mode_without_a_cloud_url_stays_local(monkeypatch):
 
 
 def test_the_cloud_image_serves_the_intake_around_the_clock():
-    """The image forces local mode for itself, exposes documents, scans with ClamAV; ACA keeps one 2 GiB replica on."""
+    """The image forces local mode for itself, exposes documents, scans with ClamAV; ACA scales to zero (POC cost) with 2 GiB."""
     root = APP_DIR.parent
     dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
     assert "AUTOPILOT_RUNTIME_MODE=local" in dockerfile and "AUTOPILOT_EXPOSE_MCP_SERVERS=documents" in dockerfile
     assert "clamav" in dockerfile and "freshclam" in dockerfile
     aca = (root / "scripts" / "ci" / "deploy-autopilot-aca.sh").read_text(encoding="utf-8")
-    assert "--min-replicas 1" in aca and "--memory 2.0Gi" in aca and "AUTOPILOT_RUNTIME_MODE=local" in aca
-    assert '"${RESOURCES[@]}" --set-env-vars' in aca, "updates keep the always-on replica too"
+    assert "--min-replicas 0" in aca and "--memory 2.0Gi" in aca and "AUTOPILOT_RUNTIME_MODE=local" in aca
+    assert "--min-replicas 1" not in aca, "owner decision 2026-11-10: no always-on replica for the POC"
+    assert '"${RESOURCES[@]}" --set-env-vars' in aca, "updates apply the same scale settings"
     cloudrun = (root / "scripts" / "ci" / "deploy-autopilot-cloudrun.sh").read_text(encoding="utf-8")
     assert "AUTOPILOT_RUNTIME_MODE=local" in cloudrun
     assert "AUTOPILOT_MCP_WATCHES_ENABLED=false" in cloudrun, "Cloud Run throttles CPU between requests: a watcher there would sit on the lease"
