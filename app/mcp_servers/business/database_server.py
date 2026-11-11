@@ -19,6 +19,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
+from backend.core.settings import DATABASE_URL_ENV
 from mcp_servers.shared.common import NO_WINDOW, confine, setup_server_logging
 
 try:
@@ -30,6 +31,9 @@ try:
     import pyodbc
 except ImportError:  # SQL Server needs the ODBC driver and pyodbc
     pyodbc = None
+
+SQLSERVER_ENV = "AUTOPILOT_SQLSERVER"
+"""Env var with the SQL Server to connect to (default: the first local instance found in the registry)."""
 
 logger = setup_server_logging("databases")
 
@@ -135,7 +139,7 @@ def _sqlserver_driver() -> str:
 
 def _sqlserver(database: str = "") -> Any:
     """Open a Windows-authenticated connection to the local SQL Server (autocommit off)."""
-    server_name = os.getenv("AUTOPILOT_SQLSERVER", "").strip() or (sqlserver_instances() or [{"server": "localhost"}])[0]["server"]
+    server_name = os.getenv(SQLSERVER_ENV, "").strip() or (sqlserver_instances() or [{"server": "localhost"}])[0]["server"]
     parts = [f"DRIVER={{{_sqlserver_driver()}}}", f"SERVER={server_name}", "Trusted_Connection=yes", "TrustServerCertificate=yes"]
     if database:
         parts.append(f"DATABASE={_safe_name(database)}")
@@ -159,7 +163,7 @@ def connect_sqlserver(database: str = "") -> Any:
 
 def _neon(read_only: bool) -> Any:
     """Open a Neon connection (read-only session when asked)."""
-    url = os.getenv("AUTOPILOT_DATABASE_URL", "").strip()
+    url = os.getenv(DATABASE_URL_ENV, "").strip()
     if not url:
         raise ToolError("Neon no está configurado (AUTOPILOT-DATABASE-URL).")
     try:
@@ -242,7 +246,7 @@ def list_connections() -> str:
         lines.append(f"sqlserver · instancia {item['instance']} ({item['server']}) · servicio {item['service']}: {item['status']}")
     if not lines:
         lines.append("sqlserver · no hay instancias locales")
-    lines.append(f"neon · {'configurado' if os.getenv('AUTOPILOT_DATABASE_URL') else 'sin configurar'} (base de los agentes)")
+    lines.append(f"neon · {'configurado' if os.getenv(DATABASE_URL_ENV) else 'sin configurar'} (base de los agentes)")
     lines.append("sqlite:<ruta> · cualquier archivo .db/.sqlite dentro de tus carpetas")
     return "\n".join(lines)
 

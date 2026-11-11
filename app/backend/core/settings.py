@@ -17,6 +17,33 @@ from pydantic import BaseModel, Field
 
 from backend.core.logging_setup import data_dir, get_logger
 
+LANGUAGE_ENV = "AUTOPILOT_LANGUAGE"
+"""Env var with the user's language; the installer's choice is written to the user `.env` under this name."""
+
+DISABLE_VAULT_ENV = "AUTOPILOT_DISABLE_VAULT"
+"""Env var that, set to 1, stops the Key Vault fallback (cloud images and tests use env secrets only)."""
+
+MCP_REGISTRY_ENV = "AUTOPILOT_MCP_REGISTRY"
+"""Env var with the versioned MCP registry file name (the cloud image uses mcp_servers.cloud.json)."""
+
+ANTHROPIC_KEY_ENV = "ANTHROPIC_API_KEY"
+"""Secret: Anthropic API key (Key Vault ANTHROPIC-API-KEY)."""
+
+GEMINI_KEY_ENV = "GEMINI_API_KEY"
+"""Secret: Gemini API key for embeddings, voice notes and documents (Key Vault GEMINI-API-KEY)."""
+
+AZURE_OPENAI_ENDPOINT_ENV = "AZURE_OPENAI_ENDPOINT"
+"""Secret: Azure OpenAI (Foundry) endpoint (Key Vault AZURE-OPENAI-ENDPOINT)."""
+
+AZURE_OPENAI_KEY_ENV = "AZURE_OPENAI_API_KEY"
+"""Secret: Azure OpenAI (Foundry) key (Key Vault AZURE-OPENAI-API-KEY)."""
+
+DATABASE_URL_ENV = "AUTOPILOT_DATABASE_URL"
+"""Secret: Neon connection string (Key Vault AUTOPILOT-DATABASE-URL)."""
+
+SMTP_PASSWORD_ENV = "AUTOPILOT_SMTP_PASSWORD"  # noqa: S105 — an env var name, not a password
+"""Secret: Gmail app password for SMTP/IMAP (Key Vault AUTOPILOT-SMTP-PASSWORD)."""
+
 logger = get_logger("settings")
 
 APP_DIR = Path(__file__).resolve().parents[2]
@@ -33,13 +60,13 @@ REMOTE_REGISTRY_NAME = "mcp_servers.remote.json"
 
 SECRET_ENV_TO_VAULT = {
     "AUTOPILOT_CLOUD_TOKEN": "AUTOPILOT-ENGINE-TOKEN",
-    "ANTHROPIC_API_KEY": "ANTHROPIC-API-KEY",
-    "GEMINI_API_KEY": "GEMINI-API-KEY",
-    "AUTOPILOT_DATABASE_URL": "AUTOPILOT-DATABASE-URL",
+    ANTHROPIC_KEY_ENV: "ANTHROPIC-API-KEY",
+    GEMINI_KEY_ENV: "GEMINI-API-KEY",
+    DATABASE_URL_ENV: "AUTOPILOT-DATABASE-URL",
     "IGNITE_API_KEY": "IGNITE-API-KEY",
-    "AZURE_OPENAI_API_KEY": "AZURE-OPENAI-API-KEY",
-    "AZURE_OPENAI_ENDPOINT": "AZURE-OPENAI-ENDPOINT",
-    "AUTOPILOT_SMTP_PASSWORD": "AUTOPILOT-SMTP-PASSWORD",
+    AZURE_OPENAI_KEY_ENV: "AZURE-OPENAI-API-KEY",
+    AZURE_OPENAI_ENDPOINT_ENV: "AZURE-OPENAI-ENDPOINT",
+    SMTP_PASSWORD_ENV: "AUTOPILOT-SMTP-PASSWORD",
     "SPOTIFY_CLIENT_ID": "SPOTIFY-CLIENT-ID",
     "APPLE_MUSIC_TEAM_ID": "APPLE-MUSIC-TEAM-ID",
     "APPLE_MUSIC_KEY_ID": "APPLE-MUSIC-KEY-ID",
@@ -79,8 +106,8 @@ def _apply_installer_language() -> None:
         if language in INSTALL_LANGUAGES:
             env_path = data_dir() / ".env"
             env_path.touch(exist_ok=True)
-            set_key(str(env_path), "AUTOPILOT_LANGUAGE", language, quote_mode="never")
-            os.environ["AUTOPILOT_LANGUAGE"] = language
+            set_key(str(env_path), LANGUAGE_ENV, language, quote_mode="never")
+            os.environ[LANGUAGE_ENV] = language
             logger.info("Installer language applied: %s", language)
         marker.unlink()
     except OSError as exc:
@@ -233,7 +260,7 @@ def get_settings() -> Settings:
         profile=UserProfile(
             name=os.getenv("AUTOPILOT_USER_NAME", ""),
             email=os.getenv("AUTOPILOT_USER_EMAIL", ""),
-            language=os.getenv("AUTOPILOT_LANGUAGE", "es"),
+            language=os.getenv(LANGUAGE_ENV, "es"),
         ),
         notify_activity=_env_bool("AUTOPILOT_NOTIFY_ACTIVITY", True),
         notify_watchers=_env_bool("AUTOPILOT_NOTIFY_WATCHERS", False),
@@ -291,7 +318,7 @@ def get_secret(env_name: str) -> str:
     value = os.getenv(env_name, "").strip()
     if value:
         return value
-    if os.getenv("AUTOPILOT_DISABLE_VAULT") == "1":
+    if os.getenv(DISABLE_VAULT_ENV) == "1":
         return ""
     vault_secret = SECRET_ENV_TO_VAULT.get(env_name)
     az = az_path()
@@ -316,7 +343,7 @@ def get_secret(env_name: str) -> str:
 
 def database_url() -> str:
     """Return the Neon URL used for the `autopilot` schema."""
-    return get_secret("AUTOPILOT_DATABASE_URL")
+    return get_secret(DATABASE_URL_ENV)
 
 
 def load_mcp_registry() -> dict:
@@ -326,7 +353,7 @@ def load_mcp_registry() -> dict:
     The cloud image sets AUTOPILOT_MCP_REGISTRY=mcp_servers.cloud.json: only connectors that run on Linux.
     """
     registry: dict = {"servers": {}}
-    name = os.getenv("AUTOPILOT_MCP_REGISTRY", "").strip() or DESKTOP_REGISTRY_NAME
+    name = os.getenv(MCP_REGISTRY_ENV, "").strip() or DESKTOP_REGISTRY_NAME
     layers = [CONFIG_DIR / Path(name).name]
     settings = get_settings()
     if settings.runtime_mode == "remote" and Path(name).name == DESKTOP_REGISTRY_NAME:

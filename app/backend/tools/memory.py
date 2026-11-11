@@ -16,7 +16,7 @@ import httpx
 import psycopg
 
 from backend.core.logging_setup import get_logger
-from backend.core.settings import database_url, get_secret, get_settings
+from backend.core.settings import GEMINI_KEY_ENV, database_url, get_secret, get_settings
 from backend.tools.guardrails import redact_for_memory
 
 logger = get_logger("memory")
@@ -79,7 +79,7 @@ def to_pgvector(vector: list[float]) -> str:
 async def embed(texts: list[str], task_type: str = "RETRIEVAL_DOCUMENT") -> list[list[float]]:
     """Embed texts with Gemini; raises RuntimeError when the key or the call fails."""
     settings = get_settings()
-    key = get_secret("GEMINI_API_KEY")
+    key = get_secret(GEMINI_KEY_ENV)
     if not key:
         raise RuntimeError("GEMINI_API_KEY is not configured")
     url = GEMINI_EMBED_URL.format(model=settings.embedding_model)

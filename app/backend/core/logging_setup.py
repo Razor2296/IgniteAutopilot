@@ -6,6 +6,15 @@ import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
+DATA_DIR_ENV = "AUTOPILOT_DATA_DIR"
+"""Env var with Autopilot's data folder (default %LOCALAPPDATA%\\IgniteAutopilot; the host passes it to every MCP server)."""
+
+LOG_LEVEL_ENV = "AUTOPILOT_LOG_LEVEL"
+"""Env var with the log level of the engine and the MCP servers (default INFO)."""
+
+LOCAL_APPDATA_ENV = "LOCALAPPDATA"
+"""Windows per-user application data folder (home folder elsewhere)."""
+
 logger = logging.getLogger(__name__)
 
 LOG_FORMAT = "%(asctime)s %(levelname)s [%(name)s] %(message)s"
@@ -31,8 +40,8 @@ def quiet_third_party_loggers() -> None:
 
 def data_dir() -> Path:
     """Return the per-user Autopilot data folder, creating it when missing."""
-    base = os.getenv("AUTOPILOT_DATA_DIR") or os.path.join(
-        os.getenv("LOCALAPPDATA") or str(Path.home()), "IgniteAutopilot"
+    base = os.getenv(DATA_DIR_ENV) or os.path.join(
+        os.getenv(LOCAL_APPDATA_ENV) or str(Path.home()), "IgniteAutopilot"
     )
     path = Path(base)
     try:
@@ -49,7 +58,7 @@ def configure_logging(level: str | None = None) -> None:
     if _configured:
         return
     root = logging.getLogger()
-    root.setLevel((level or os.getenv("AUTOPILOT_LOG_LEVEL", "INFO")).upper())
+    root.setLevel((level or os.getenv(LOG_LEVEL_ENV, "INFO")).upper())
     quiet_third_party_loggers()
     formatter = logging.Formatter(LOG_FORMAT)
     stderr_handler = logging.StreamHandler(sys.stderr)

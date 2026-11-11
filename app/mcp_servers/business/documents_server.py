@@ -37,7 +37,13 @@ from psycopg import sql
 from backend.core.settings import get_settings
 from backend.tools import memory
 from mcp_servers.business import database_server, flow_store, ignite_client, payment_inbox, reconciliation, vision
-from mcp_servers.shared.common import confine, setup_server_logging
+from mcp_servers.shared.common import confine, server_data_dir, setup_server_logging
+
+REPORTS_DIR_ENV = "AUTOPILOT_DOCUMENTS_REPORTS"
+"""Env var with the folder for reconciliation reports (default ~/Documents/Autopilot/Reportes)."""
+
+INBOX_DIR_ENV = "AUTOPILOT_DOCUMENTS_INBOX"
+"""Env var with the documents inbox folder (default ~/Documents/Autopilot/Entrada)."""
 
 logger = setup_server_logging("documents")
 
@@ -254,7 +260,7 @@ server = MCPServer("documents", instructions="Documents through Ignite API: invo
 
 def data_folder() -> Path:
     """Return `<data>/documents`, creating it."""
-    folder = Path(os.getenv("AUTOPILOT_DATA_DIR", ".")) / "documents"
+    folder = server_data_dir() / "documents"
     folder.mkdir(parents=True, exist_ok=True)
     return folder
 
@@ -602,14 +608,14 @@ async def run_reconciliation(entries: list[dict[str, Any]], output: Path, tolera
 def default_report(language: str = "") -> Path:
     """Path of a new timestamped reconciliation report in the reports folder."""
     name = REPORT_TEXT[report_language(language)]["file"]
-    return autopilot_folder("AUTOPILOT_DOCUMENTS_REPORTS", "Reportes") / f"{name}_{datetime.now():%Y%m%d_%H%M}.xlsx"
+    return autopilot_folder(REPORTS_DIR_ENV, "Reportes") / f"{name}_{datetime.now():%Y%m%d_%H%M}.xlsx"
 
 
 @server.tool(annotations=READ)
 def document_types() -> str:
     """List the document types Autopilot recognizes and the Ignite API template used for each."""
     lines = [f"{key}: {description}" + (f" → Ignite API {template}" if template else "") for key, (template, description) in DOCUMENT_TYPES.items()]
-    return "\n".join(lines) + f"\nBandeja automática: {autopilot_folder('AUTOPILOT_DOCUMENTS_INBOX', 'Entrada')}"
+    return "\n".join(lines) + f"\nBandeja automática: {autopilot_folder(INBOX_DIR_ENV, 'Entrada')}"
 
 
 @server.tool(annotations=READ)
@@ -764,7 +770,7 @@ async def process_inbox(max_files: int = INBOX_BATCH) -> str:
 
     Returns what was done ('' when the inbox has nothing new); the engine runs it as a watcher.
     """
-    inbox = autopilot_folder("AUTOPILOT_DOCUMENTS_INBOX", "Entrada")
+    inbox = autopilot_folder(INBOX_DIR_ENV, "Entrada")
     ledger = load_ledger()
     known = set(ledger["documents"])
     candidates = sorted((p for p in inbox.rglob("*") if p.is_file() and p.suffix.lower() in SUPPORTED_SUFFIXES and not p.name.startswith("~$")),

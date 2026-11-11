@@ -18,7 +18,14 @@ import httpx
 
 from backend.core.i18n import tr
 from backend.core.logging_setup import get_logger
-from backend.core.settings import get_secret, get_settings
+from backend.core.settings import (
+    ANTHROPIC_KEY_ENV,
+    AZURE_OPENAI_ENDPOINT_ENV,
+    AZURE_OPENAI_KEY_ENV,
+    GEMINI_KEY_ENV,
+    get_secret,
+    get_settings,
+)
 
 logger = get_logger("brains")
 
@@ -126,7 +133,7 @@ class AnthropicBrain:
 
     def __init__(self) -> None:
         """Create the async client with the Key Vault key."""
-        self.client = anthropic.AsyncAnthropic(api_key=get_secret("ANTHROPIC_API_KEY"))
+        self.client = anthropic.AsyncAnthropic(api_key=get_secret(ANTHROPIC_KEY_ENV))
 
     async def step(self, model: str, system: str, tools: list[dict], messages: list[dict], max_tokens: int) -> BrainReply:
         """Run one Claude turn."""
@@ -276,8 +283,8 @@ class OpenAIBrain:
 
     async def step(self, model: str, system: str, tools: list[dict], messages: list[dict], max_tokens: int) -> BrainReply:
         """Run one Azure OpenAI turn."""
-        endpoint = get_secret("AZURE_OPENAI_ENDPOINT").rstrip("/")
-        key = get_secret("AZURE_OPENAI_API_KEY")
+        endpoint = get_secret(AZURE_OPENAI_ENDPOINT_ENV).rstrip("/")
+        key = get_secret(AZURE_OPENAI_KEY_ENV)
         if not (endpoint and key):
             raise BrainError(tr("brain_azure_not_configured"))
         if model in get_settings().openai_responses_models:
@@ -447,7 +454,7 @@ class GeminiBrain:
 
     async def step(self, model: str, system: str, tools: list[dict], messages: list[dict], max_tokens: int) -> BrainReply:
         """Run one Gemini turn (full JSON schema first, OpenAPI-subset schema as fallback)."""
-        key = get_secret("GEMINI_API_KEY")
+        key = get_secret(GEMINI_KEY_ENV)
         if not key:
             raise BrainError(tr("brain_not_configured", name="Gemini", key_name="GEMINI-API-KEY"))
         base = {

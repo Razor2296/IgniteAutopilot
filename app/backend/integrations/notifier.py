@@ -8,7 +8,7 @@ from email.message import EmailMessage
 
 from backend.core.logging_setup import get_logger
 from backend.core.schemas import ActivityRecord
-from backend.core.settings import get_secret, get_settings
+from backend.core.settings import SMTP_PASSWORD_ENV, get_secret, get_settings
 
 logger = get_logger("notifier")
 
@@ -51,7 +51,7 @@ class EmailNotifier:
 
     def configured(self) -> bool:
         """True when user, recipient and password are all available."""
-        return bool(self.settings.smtp_user and self.recipient and get_secret("AUTOPILOT_SMTP_PASSWORD"))
+        return bool(self.settings.smtp_user and self.recipient and get_secret(SMTP_PASSWORD_ENV))
 
     def _send_sync(self, to: str, subject: str, plain: str, html_body: str | None) -> None:
         """Send one message over STARTTLS (blocking; run in a thread)."""
@@ -68,7 +68,7 @@ class EmailNotifier:
             smtp.ehlo()
             if "PLAIN" in smtp.esmtp_features.get("auth", "").upper().split():
                 smtp.esmtp_features["auth"] = "PLAIN"
-            smtp.login(self.settings.smtp_user, get_secret("AUTOPILOT_SMTP_PASSWORD"))
+            smtp.login(self.settings.smtp_user, get_secret(SMTP_PASSWORD_ENV))
             smtp.send_message(message)
 
     async def send(self, to: str, subject: str, plain: str, html_body: str | None = None) -> bool:

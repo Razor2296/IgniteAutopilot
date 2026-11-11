@@ -35,6 +35,9 @@ from backend.tools.mcp_host import MCPHost
 from backend.tools.memory import MemoryStore
 from backend.voice.voice_processor import TranscriptionError, decode_audio, load_voice_note, save_voice_note, transcribe
 
+ENGINE_TOKEN_ENV = "AUTOPILOT_ENGINE_TOKEN"  # noqa: S105 — an env var name, not a token
+"""Env var with the engine token on the cloud node (Key Vault AUTOPILOT-ENGINE-TOKEN); desktops use a token file."""
+
 # Initialize logger
 logger = get_logger("server")
 
@@ -58,7 +61,7 @@ def token_path() -> Path:
 # Function to return the engine token, creating a random 256-bit one on first start
 def load_or_create_token() -> str:
     """Return the engine token: AUTOPILOT_ENGINE_TOKEN (cloud, from Key Vault) or a random 256-bit file token."""
-    from_env = os.getenv("AUTOPILOT_ENGINE_TOKEN", "").strip()
+    from_env = os.getenv(ENGINE_TOKEN_ENV, "").strip()
     if from_env:
         if len(from_env) < MIN_TOKEN_CHARS:
             raise RuntimeError(f"AUTOPILOT_ENGINE_TOKEN must have at least {MIN_TOKEN_CHARS} characters")

@@ -11,7 +11,10 @@ from pathlib import Path
 from mcp.server.mcpserver.exceptions import ToolError
 
 from backend.core.attachments import granted_roots
-from backend.core.logging_setup import quiet_third_party_loggers
+from backend.core.logging_setup import DATA_DIR_ENV, LOG_LEVEL_ENV, quiet_third_party_loggers
+
+WORKSPACE_ROOTS_ENV = "AUTOPILOT_WORKSPACE_ROOTS"
+"""Env var with the ';'-separated folders the servers may read and edit (set by the host)."""
 
 logger = logging.getLogger(__name__)
 
@@ -26,9 +29,14 @@ class AccessDenied(ToolError, PermissionError):
 
 def setup_server_logging(name: str) -> logging.Logger:
     """Log to stderr only (stdout carries the MCP protocol) and return the server logger."""
-    logging.basicConfig(stream=sys.stderr, level=os.getenv("AUTOPILOT_LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
+    logging.basicConfig(stream=sys.stderr, level=os.getenv(LOG_LEVEL_ENV, "INFO"), format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
     quiet_third_party_loggers()
     return logging.getLogger(f"autopilot.mcp.{name}")
+
+
+def server_data_dir() -> Path:
+    """Autopilot's data folder for this MCP server (read on each call: tests and the host set it per process)."""
+    return Path(os.getenv(DATA_DIR_ENV, "."))
 
 
 def backup_file(path: Path) -> str:
@@ -39,7 +47,7 @@ def backup_file(path: Path) -> str:
     """
     if not path.is_file():
         return ""
-    folder = Path(os.getenv("AUTOPILOT_DATA_DIR", ".")) / "backups" / datetime.now().strftime("%Y%m%d")
+    folder = server_data_dir() / "backups" / datetime.now().strftime("%Y%m%d")
     target = folder / f"{datetime.now().strftime('%H%M%S_%f')}_{path.name}"
     try:
         folder.mkdir(parents=True, exist_ok=True)
@@ -53,7 +61,7 @@ def backup_file(path: Path) -> str:
 def configured_roots() -> list[Path]:
     """Return the resolved workspace roots from `AUTOPILOT_WORKSPACE_ROOTS`."""
     roots = []
-    for raw in os.getenv("AUTOPILOT_WORKSPACE_ROOTS", "").split(";"):
+    for raw in os.getenv(WORKSPACE_ROOTS_ENV, "").split(";"):
         if raw.strip():
             try:
                 roots.append(Path(raw.strip()).expanduser().resolve())

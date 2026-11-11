@@ -25,8 +25,14 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from mcp_servers.shared.common import setup_server_logging
+from mcp_servers.shared.common import server_data_dir, setup_server_logging
 from mcp_servers.shared.secure_store import load_json, save_json
+
+CLIENT_ID_ENV = "SPOTIFY_CLIENT_ID"
+"""Env var with the Spotify app's Client ID (from Key Vault; PKCE needs no client secret)."""
+
+REDIRECT_URI_ENV = "SPOTIFY_REDIRECT_URI"
+"""Env var with the OAuth loopback callback registered in the Spotify dashboard (set in the MCP registry)."""
 
 logger = setup_server_logging("spotify")
 
@@ -72,7 +78,7 @@ server = MCPServer("spotify", instructions="The user's Spotify: taste, search, p
 
 def token_path() -> Path:
     """Return the encrypted token file in the Autopilot data dir."""
-    return Path(os.getenv("AUTOPILOT_DATA_DIR", ".")) / "spotify_token.bin"
+    return server_data_dir() / "spotify_token.bin"
 
 
 def pkce_pair() -> tuple[str, str]:
@@ -134,8 +140,8 @@ class SpotifyAuth:
 
     def __init__(self) -> None:
         """Read configuration from the environment."""
-        self.client_id = os.getenv("SPOTIFY_CLIENT_ID", "").strip()
-        self.redirect_uri = os.getenv("SPOTIFY_REDIRECT_URI", DEFAULT_REDIRECT_URI)
+        self.client_id = os.getenv(CLIENT_ID_ENV, "").strip()
+        self.redirect_uri = os.getenv(REDIRECT_URI_ENV, DEFAULT_REDIRECT_URI)
         self._lock = asyncio.Lock()
 
     def _require_client(self) -> None:

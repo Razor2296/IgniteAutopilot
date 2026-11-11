@@ -10,7 +10,7 @@ import httpx
 
 from backend.core.i18n import tr
 from backend.core.logging_setup import data_dir, get_logger
-from backend.core.settings import get_secret, get_settings
+from backend.core.settings import GEMINI_KEY_ENV, get_secret, get_settings
 
 logger = get_logger("voice")
 
@@ -98,7 +98,7 @@ def decode_audio(audio_base64: str, mime_type: str) -> bytes:
 async def transcribe(audio_base64: str, mime_type: str) -> str:
     """Return the transcript of a voice note; raises TranscriptionError with a user-safe message."""
     audio = decode_audio(audio_base64, mime_type)
-    key = get_secret("GEMINI_API_KEY")
+    key = get_secret(GEMINI_KEY_ENV)
     if not key:
         raise TranscriptionError(tr("voice_not_configured"))
     settings = get_settings()

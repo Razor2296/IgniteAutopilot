@@ -26,8 +26,20 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from mcp_servers.shared.common import setup_server_logging
+from mcp_servers.shared.common import server_data_dir, setup_server_logging
 from mcp_servers.shared.secure_store import load_json, save_json
+
+TEAM_ID_ENV = "APPLE_MUSIC_TEAM_ID"
+"""Env var with the Apple Developer Team ID (secret, from Key Vault)."""
+
+KEY_ID_ENV = "APPLE_MUSIC_KEY_ID"
+"""Env var with the MusicKit key id (secret, from Key Vault)."""
+
+PRIVATE_KEY_ENV = "APPLE_MUSIC_PRIVATE_KEY"
+"""Env var with the MusicKit .p8 private key (secret, from Key Vault)."""
+
+REDIRECT_URI_ENV = "APPLE_MUSIC_REDIRECT_URI"
+"""Env var with the loopback URL that captures the Music User Token (set in the MCP registry)."""
 
 logger = setup_server_logging("apple_music")
 
@@ -66,7 +78,7 @@ server = MCPServer("apple_music", instructions="The user's Apple Music: search, 
 
 def token_path() -> Path:
     """Return the encrypted token file in the Autopilot data dir."""
-    return Path(os.getenv("AUTOPILOT_DATA_DIR", ".")) / "apple_music_token.bin"
+    return server_data_dir() / "apple_music_token.bin"
 
 
 def normalize_private_key(raw: str) -> str:
@@ -186,10 +198,10 @@ class AppleMusicAuth:
 
     def __init__(self) -> None:
         """Read MusicKit credentials from the environment."""
-        self.team_id = os.getenv("APPLE_MUSIC_TEAM_ID", "").strip()
-        self.key_id = os.getenv("APPLE_MUSIC_KEY_ID", "").strip()
-        self.private_key = os.getenv("APPLE_MUSIC_PRIVATE_KEY", "").strip()
-        self.redirect_uri = os.getenv("APPLE_MUSIC_REDIRECT_URI", DEFAULT_REDIRECT_URI)
+        self.team_id = os.getenv(TEAM_ID_ENV, "").strip()
+        self.key_id = os.getenv(KEY_ID_ENV, "").strip()
+        self.private_key = os.getenv(PRIVATE_KEY_ENV, "").strip()
+        self.redirect_uri = os.getenv(REDIRECT_URI_ENV, DEFAULT_REDIRECT_URI)
         self._lock = asyncio.Lock()
         self._dev_token = ""
         self._dev_expires_at = 0.0
