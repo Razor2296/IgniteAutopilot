@@ -175,6 +175,36 @@ def test_imports_only_at_module_top(path):
     assert not nested, f"{path.name} imports inside functions/classes: {nested}"
 
 
+ENV_READERS = ("os.getenv", "os.environ.get", "get_secret")
+"""Calls whose first argument names an environment variable."""
+
+ENV_TABLE_FUNCTIONS = {("backend/core/settings.py", "get_settings")}
+"""The central env → Settings table, where each env name sits next to its Field (the only literal names allowed in a body)."""
+
+
+def env_literals_in_functions(path: Path) -> list[str]:
+    """Env var names written as string literals inside function bodies (they belong in documented constants below the imports)."""
+    relative = path.relative_to(APP_DIR).as_posix()
+    found = []
+    for func in ast.walk(parse(path)):
+        if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)) or (relative, func.name) in ENV_TABLE_FUNCTIONS:
+            continue
+        for node in ast.walk(func):
+            if isinstance(node, ast.Call) and dotted(node.func) in ENV_READERS and node.args and isinstance(node.args[0], ast.Constant):
+                found.append(f"{func.name}:{node.lineno}:{node.args[0].value}")
+            elif isinstance(node, ast.Subscript) and dotted(node.value) == "os.environ" and isinstance(node.slice, ast.Constant):
+                found.append(f"{func.name}:{node.lineno}:{node.slice.value}")
+    return found
+
+
+@pytest.mark.parametrize("path", production_files(), ids=lambda p: str(p.relative_to(APP_DIR)))
+def test_env_names_are_constants_below_the_imports(path):
+    """Owner rule (2026-11-10): every env var a module reads is a documented constant right below its imports;
+    the value is still read when used (config layers, Key Vault and tests set the environment after import)."""
+    offenders = env_literals_in_functions(path)
+    assert not offenders, f"{path.name}: move these env names to constants below the imports: {offenders}"
+
+
 @pytest.mark.parametrize("path", python_files(), ids=lambda p: str(p.relative_to(APP_DIR)))
 def test_no_wildcard_imports(path):
     """`from module import *` is forbidden."""

@@ -29,7 +29,16 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 from mcp_servers.apps import steam_session
-from mcp_servers.shared.common import NO_WINDOW, setup_server_logging
+from mcp_servers.shared.common import NO_WINDOW, server_data_dir, setup_server_logging
+
+STEAM_KEY_ENV = "STEAM_API_KEY"
+"""Env var with the Steam Web API key (secret, from Key Vault)."""
+
+STEAM_ID_ENV = "STEAM_ID"
+"""Env var with an explicit SteamID64 (default: the account signed in to the Steam client on this PC)."""
+
+STEAM_CC_ENV = "STEAM_CC"
+"""Env var with the store country for prices (set in the MCP registry, e.g. PE)."""
 
 logger = setup_server_logging("steam")
 
@@ -71,7 +80,7 @@ server = MCPServer("steam", instructions="The user's Steam: library, store searc
 
 def _api_key() -> str:
     """Return the configured Steam Web API key or raise a user-safe ToolError."""
-    key = os.getenv("STEAM_API_KEY", "").strip()
+    key = os.getenv(STEAM_KEY_ENV, "").strip()
     if not key:
         raise ToolError(
             "Steam no está configurado: falta STEAM-API-KEY en el Key Vault de Autopilot "
@@ -98,7 +107,7 @@ def active_steam_id() -> str:
 
 def _steam_id() -> str:
     """Return the SteamID64 from STEAM_ID, else from the account signed in to the Steam client."""
-    steam_id = os.getenv("STEAM_ID", "").strip()
+    steam_id = os.getenv(STEAM_ID_ENV, "").strip()
     if steam_id.isdigit():
         return steam_id
     if steam_id:
@@ -113,7 +122,7 @@ def _steam_id() -> str:
 
 def _country() -> str:
     """Return the two-letter store country code."""
-    return (os.getenv("STEAM_CC") or DEFAULT_CC).strip().upper()[:2] or DEFAULT_CC
+    return (os.getenv(STEAM_CC_ENV) or DEFAULT_CC).strip().upper()[:2] or DEFAULT_CC
 
 
 def steam_exe() -> Path | None:
@@ -167,8 +176,8 @@ def _open_uri(uri: str) -> str:
 @server.tool(annotations=READ)
 async def connection_status() -> str:
     """Check that the API key, SteamID and local Steam client are configured."""
-    key_ok = bool(os.getenv("STEAM_API_KEY", "").strip())
-    configured = os.getenv("STEAM_ID", "").strip()
+    key_ok = bool(os.getenv(STEAM_KEY_ENV, "").strip())
+    configured = os.getenv(STEAM_ID_ENV, "").strip()
     active = active_steam_id()
     if configured:
         id_line = f"{configured} (STEAM-ID)"
@@ -467,7 +476,7 @@ async def open_store_page(appid: int) -> str:
 
 def wishlist_path() -> Path:
     """Return Autopilot's Steam wishlist file in the data dir."""
-    return Path(os.getenv("AUTOPILOT_DATA_DIR", ".")) / "steam_wishlist.json"
+    return server_data_dir() / "steam_wishlist.json"
 
 
 def load_wishlist() -> dict[str, dict[str, Any]]:

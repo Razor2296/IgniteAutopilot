@@ -12,7 +12,6 @@ import base64
 import html
 import json
 import logging
-import os
 import time
 import webbrowser
 from pathlib import Path
@@ -23,6 +22,7 @@ import httpx
 import segno
 from mcp.server.mcpserver.exceptions import ToolError
 
+from mcp_servers.shared.common import server_data_dir
 from mcp_servers.shared.secure_store import load_json, save_json
 
 logger = logging.getLogger("autopilot.mcp.steam.session")
@@ -54,12 +54,12 @@ ERESULT_OK = 1
 
 def session_path() -> Path:
     """Return the encrypted Steam session file in the Autopilot data dir."""
-    return Path(os.getenv("AUTOPILOT_DATA_DIR", ".")) / "steam_session.bin"
+    return server_data_dir() / "steam_session.bin"
 
 
 def qr_page_path() -> Path:
     """Return the local HTML page that shows the sign-in QR."""
-    return Path(os.getenv("AUTOPILOT_DATA_DIR", ".")) / "steam_login.html"
+    return server_data_dir() / "steam_login.html"
 
 
 def jwt_claims(token: str) -> dict[str, Any]:

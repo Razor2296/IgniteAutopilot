@@ -18,7 +18,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 from backend.core.logging_setup import data_dir
-from backend.core.settings import get_secret, get_settings
+from backend.core.settings import SMTP_PASSWORD_ENV, get_secret, get_settings
 from backend.integrations.notifier import EmailNotifier
 from mcp_servers.shared.common import setup_server_logging
 
@@ -63,7 +63,7 @@ def _decode(value: str | None) -> str:
 def _imap() -> imaplib.IMAP4_SSL:
     """Open an authenticated IMAP session (raises when not configured)."""
     settings = get_settings()
-    password = get_secret("AUTOPILOT_SMTP_PASSWORD")
+    password = get_secret(SMTP_PASSWORD_ENV)
     if not (settings.smtp_user and password):
         raise RuntimeError("Gmail is not configured: set AUTOPILOT_SMTP_USER and the app password secret AUTOPILOT-SMTP-PASSWORD")
     client = imaplib.IMAP4_SSL(settings.imap_host, timeout=IMAP_TIMEOUT_SECONDS)

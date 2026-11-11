@@ -14,7 +14,6 @@ import email.policy
 import hashlib
 import imaplib
 import logging
-import os
 import re
 import shutil
 import subprocess
@@ -31,8 +30,8 @@ from PIL import Image, UnidentifiedImageError
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
-from backend.core.settings import get_secret, get_settings
-from mcp_servers.shared.common import NO_WINDOW
+from backend.core.settings import SMTP_PASSWORD_ENV, get_secret, get_settings
+from mcp_servers.shared.common import NO_WINDOW, server_data_dir
 
 logger = logging.getLogger(__name__)
 
@@ -291,7 +290,7 @@ def _discard(path: Path) -> None:
 
 def intake_folder() -> Path:
     """`<data>/payment_inbox/<date>/` for today's accepted attachments."""
-    return Path(os.getenv("AUTOPILOT_DATA_DIR", ".")) / "payment_inbox" / datetime.now(timezone.utc).strftime("%Y%m%d")
+    return server_data_dir() / "payment_inbox" / datetime.now(timezone.utc).strftime("%Y%m%d")
 
 
 def _imap() -> imaplib.IMAP4_SSL:
@@ -302,7 +301,7 @@ def _imap() -> imaplib.IMAP4_SSL:
         imaplib.IMAP4.error, OSError: the session failed.
     """
     settings = get_settings()
-    password = get_secret("AUTOPILOT_SMTP_PASSWORD")
+    password = get_secret(SMTP_PASSWORD_ENV)
     if not (settings.smtp_user and password):
         raise RuntimeError("Gmail is not configured (AUTOPILOT_SMTP_USER and AUTOPILOT-SMTP-PASSWORD)")
     client = imaplib.IMAP4_SSL(settings.imap_host, timeout=IMAP_TIMEOUT_SECONDS)

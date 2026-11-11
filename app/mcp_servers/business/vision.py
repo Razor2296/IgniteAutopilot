@@ -15,6 +15,14 @@ from typing import Any
 import httpx
 from mcp.server.mcpserver.exceptions import ToolError
 
+from backend.core.settings import GEMINI_KEY_ENV
+
+VISION_MODEL_ENV = "AUTOPILOT_VISION_MODEL"
+"""Env var with the Gemini model for documents and images (set in the MCP registry)."""
+
+DEFAULT_VISION_MODEL = "gemini-3.8-flash"
+"""Model used when the registry does not set AUTOPILOT_VISION_MODEL."""
+
 logger = logging.getLogger("autopilot.mcp.documents.vision")
 
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -40,12 +48,12 @@ Si un dato no aparece usa "" o null. Responde solo el JSON."""
 
 def _model() -> str:
     """Return the Gemini model used for documents."""
-    return os.getenv("AUTOPILOT_VISION_MODEL", "").strip() or "gemini-3.8-flash"
+    return os.getenv(VISION_MODEL_ENV, "").strip() or DEFAULT_VISION_MODEL
 
 
 def available() -> bool:
     """True when a Gemini key is configured."""
-    return bool(os.getenv("GEMINI_API_KEY", "").strip())
+    return bool(os.getenv(GEMINI_KEY_ENV, "").strip())
 
 
 def _inline_part(path: Path) -> dict[str, Any]:
@@ -65,7 +73,7 @@ def _inline_part(path: Path) -> dict[str, Any]:
 
 async def generate(path: Path, prompt: str, as_json: bool = False) -> str:
     """Send one file plus a prompt to Gemini and return the text answer."""
-    key = os.getenv("GEMINI_API_KEY", "").strip()
+    key = os.getenv(GEMINI_KEY_ENV, "").strip()
     if not key:
         raise ToolError("Falta GEMINI-API-KEY para analizar documentos e imágenes.")
     body: dict[str, Any] = {"contents": [{"role": "user", "parts": [_inline_part(path), {"text": prompt}]}]}

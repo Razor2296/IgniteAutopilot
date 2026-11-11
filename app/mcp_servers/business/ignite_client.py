@@ -17,6 +17,12 @@ from typing import Any
 import httpx
 from mcp.server.mcpserver.exceptions import ToolError
 
+IGNITE_URL_ENV = "IGNITE_API_URL"
+"""Env var with Ignite API's base URL (set in the MCP registry)."""
+
+IGNITE_KEY_ENV = "IGNITE_API_KEY"
+"""Env var with Ignite API's key (secret, set by the host from Key Vault)."""
+
 logger = logging.getLogger("autopilot.mcp.documents.ignite")
 
 POLL_INTERVAL_SECONDS = 3
@@ -34,8 +40,8 @@ MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 
 def _config() -> tuple[str, str]:
     """Return (base URL, API key) or raise a user-safe ToolError."""
-    url = os.getenv("IGNITE_API_URL", "").strip().rstrip("/")
-    key = os.getenv("IGNITE_API_KEY", "").strip()
+    url = os.getenv(IGNITE_URL_ENV, "").strip().rstrip("/")
+    key = os.getenv(IGNITE_KEY_ENV, "").strip()
     if not url or not key:
         raise ToolError("Ignite API no está configurado: falta IGNITE_API_URL o IGNITE-API-KEY en el Key Vault.")
     return url, key

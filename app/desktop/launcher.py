@@ -33,6 +33,9 @@ from backend.core.logging_setup import configure_logging, data_dir, get_logger  
 from backend.core.runtime import engine_command  # noqa: E402
 from backend.core.settings import get_settings  # noqa: E402
 
+DEBUG_ENV = "AUTOPILOT_DEBUG"
+"""Env var that opens the window with the web inspector when set to 1."""
+
 logger = get_logger("launcher")
 
 ENGINE_START_TIMEOUT_SECONDS = 60
@@ -321,7 +324,7 @@ def main() -> None:
         background_color="#161717", **geometry,
     )
     window.events.loaded += bind_native_drop
-    webview.start(debug=os.getenv("AUTOPILOT_DEBUG") == "1")
+    webview.start(debug=os.getenv(DEBUG_ENV) == "1")
 
 
 if __name__ == "__main__":
