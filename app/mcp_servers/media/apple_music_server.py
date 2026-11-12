@@ -26,7 +26,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from backend.core.tuning import tuning
+from backend.core.module_config import module_value
 from mcp_servers.shared.common import server_data_dir, setup_server_logging
 from mcp_servers.shared.secure_store import load_json, save_json
 
@@ -53,22 +53,22 @@ OWN_ACCOUNT_WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=False
 DESTRUCTIVE = ToolAnnotations(read_only_hint=False, destructive_hint=True)
 """Removing music or playlists (policy: approval)."""
 
-API = "https://api.music.apple.com/v1"
+API = module_value("apple_music_server", "api")
 """Apple Music API base URL."""
 
-DEFAULT_REDIRECT_URI = "http://127.0.0.1:8767/callback"
+DEFAULT_REDIRECT_URI = module_value("apple_music_server", "default_redirect_uri")
 """Loopback listener that serves MusicKit JS and captures the Music User Token."""
 
-DEFAULT_STOREFRONT = "us"
+DEFAULT_STOREFRONT = module_value("apple_music_server", "default_storefront")
 """Catalog storefront when the account has not been resolved yet."""
 
-TOKEN_TTL_SECONDS = tuning("apple_music_server", "token_ttl_seconds")
+TOKEN_TTL_SECONDS = module_value("apple_music_server", "token_ttl_seconds")
 """Developer JWT lifetime (Apple allows up to six months; we rotate often)."""
 
-LOGIN_TIMEOUT_SECONDS = tuning("apple_music_server", "login_timeout_seconds")
+LOGIN_TIMEOUT_SECONDS = module_value("apple_music_server", "login_timeout_seconds")
 """How long the server waits for the user to authorize in the browser."""
 
-HTTP_TIMEOUT_SECONDS = tuning("apple_music_server", "http_timeout_seconds")
+HTTP_TIMEOUT_SECONDS = module_value("apple_music_server", "http_timeout_seconds")
 """Timeout of one Apple Music API call."""
 
 MAX_TRACKS_PER_ADD = 100

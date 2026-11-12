@@ -15,7 +15,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from backend.core.tuning import tuning
+from backend.core.module_config import module_value
 from mcp_servers.shared.common import NO_WINDOW, backup_file, configured_roots, confine, setup_server_logging, workspace_roots
 
 logger = setup_server_logging("workspace")
@@ -29,22 +29,22 @@ REVERSIBLE_WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=False,
 DESTRUCTIVE = ToolAnnotations(read_only_hint=False, destructive_hint=True)
 """Annotation of tools whose effects cannot be undone automatically."""
 
-MAX_READ_LINES = tuning("workspace_server", "max_read_lines")
+MAX_READ_LINES = module_value("workspace_server", "max_read_lines")
 """Upper bound of lines returned by one read_file call."""
 
-MAX_FILE_BYTES = tuning("workspace_server", "max_file_bytes")
+MAX_FILE_BYTES = module_value("workspace_server", "max_file_bytes")
 """Files larger than this are not read or searched."""
 
-MAX_SEARCH_RESULTS = tuning("workspace_server", "max_search_results")
+MAX_SEARCH_RESULTS = module_value("workspace_server", "max_search_results")
 """Upper bound of matches returned by search_text."""
 
-COMMAND_TIMEOUT_SECONDS = tuning("workspace_server", "command_timeout_seconds")
+COMMAND_TIMEOUT_SECONDS = module_value("workspace_server", "command_timeout_seconds")
 """Upper bound of one run_command call."""
 
-COMMAND_OUTPUT_CHARS = tuning("workspace_server", "command_output_chars")
+COMMAND_OUTPUT_CHARS = module_value("workspace_server", "command_output_chars")
 """Command output is truncated to this many characters."""
 
-SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", ".mypy_cache", ".pytest_cache"}
+SKIP_DIRS = frozenset(module_value("workspace_server", "skip_dirs"))
 """Folders skipped by listing depth > 1 and by search."""
 
 server = MCPServer("workspace", instructions="Files and commands in the user's workspace folders (Codex-style).")

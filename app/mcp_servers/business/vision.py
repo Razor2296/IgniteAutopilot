@@ -15,35 +15,30 @@ from typing import Any
 import httpx
 from mcp.server.mcpserver.exceptions import ToolError
 
+from backend.core.module_config import config_text, module_value
 from backend.core.settings import GEMINI_KEY_ENV
-from backend.core.tuning import tuning
 
 VISION_MODEL_ENV = "AUTOPILOT_VISION_MODEL"
 """Env var with the Gemini model for documents and images (set in the MCP registry)."""
 
-DEFAULT_VISION_MODEL = "gemini-3.8-flash"
+DEFAULT_VISION_MODEL = module_value("vision", "default_vision_model")
 """Model used when the registry does not set AUTOPILOT_VISION_MODEL."""
 
 logger = logging.getLogger("autopilot.mcp.documents.vision")
 
-GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+GEMINI_URL = module_value("vision", "gemini_url")
 """Gemini generateContent endpoint."""
 
-MAX_INLINE_BYTES = tuning("vision", "max_inline_bytes")
+MAX_INLINE_BYTES = module_value("vision", "max_inline_bytes")
 """Largest file sent inline to Gemini."""
 
-HTTP_TIMEOUT_SECONDS = tuning("vision", "http_timeout_seconds")
+HTTP_TIMEOUT_SECONDS = module_value("vision", "http_timeout_seconds")
 """Timeout of one Gemini call."""
 
-INLINE_MIME_PREFIXES = ("image/", "application/pdf", "text/")
+INLINE_MIME_PREFIXES = tuple(module_value("vision", "inline_mime_prefixes"))
 """File types Gemini reads inline."""
 
-CONTRACT_PROMPT = """Eres un analista legal. Extrae del contrato adjunto un JSON con estas claves exactas:
-tipo (p. ej. arrendamiento, servicios, compraventa, laboral, confidencialidad, otro), partes (lista de nombres),
-objeto (una frase), fecha_inicio y fecha_fin (DD/MM/YYYY o ""), renovacion_automatica (true/false),
-preaviso_dias (número o null), monto (texto con moneda o ""), periodicidad_pago (texto o ""),
-obligaciones_clave (lista corta), penalidades (texto corto o ""), riesgos (lista corta de cláusulas a vigilar).
-Si un dato no aparece usa "" o null. Responde solo el JSON."""
+CONTRACT_PROMPT = config_text("prompts/vision_contract.md")
 """Instruction for general contract extraction."""
 
 

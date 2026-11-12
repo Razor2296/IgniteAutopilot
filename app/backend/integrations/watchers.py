@@ -20,44 +20,44 @@ import psycopg
 from backend.core.activity import ActivityLog
 from backend.core.i18n import tr
 from backend.core.logging_setup import get_logger
+from backend.core.module_config import module_value
 from backend.core.paths import data_dir
 from backend.core.policy import needs_approval
 from backend.core.schemas import ActivityRecord
 from backend.core.settings import database_url, get_settings
-from backend.core.tuning import tuning
 from backend.tools.mcp_host import NO_OUTPUT, MCPHost, qualify
 from backend.tools.memory import connect
 
 logger = get_logger("watchers")
 
-IGNITE_BATCH_LIMIT = tuning("watchers", "ignite_batch_limit")
+IGNITE_BATCH_LIMIT = module_value("watchers", "ignite_batch_limit")
 """Max new extractions processed per poll."""
 
-FOLDER_SCAN_MAX_FILES = tuning("watchers", "folder_scan_max_files")
+FOLDER_SCAN_MAX_FILES = module_value("watchers", "folder_scan_max_files")
 """Safety cap on files scanned per folder per cycle."""
 
-FOLDER_REPORT_MAX = tuning("watchers", "folder_report_max")
+FOLDER_REPORT_MAX = module_value("watchers", "folder_report_max")
 """Max files listed in one folder-change notification."""
 
-HEALTH_ALERT_COOLDOWN_SECONDS = tuning("watchers", "health_alert_cooldown_seconds")
+HEALTH_ALERT_COOLDOWN_SECONDS = module_value("watchers", "health_alert_cooldown_seconds")
 """Minimum time between two alerts of the same kind."""
 
-IGNORED_SUFFIXES = (".tmp", ".crdownload", ".part", ".partial", "~")
+IGNORED_SUFFIXES = tuple(module_value("watchers", "ignored_suffixes"))
 """In-progress download/temp files the folder watcher ignores."""
 
-MCP_WATCH_MIN_INTERVAL_SECONDS = tuning("watchers", "mcp_watch_min_interval_seconds")
+MCP_WATCH_MIN_INTERVAL_SECONDS = module_value("watchers", "mcp_watch_min_interval_seconds")
 """Floor for registry-declared MCP watch intervals (protects third-party APIs)."""
 
-MCP_WATCH_DEFAULT_INTERVAL_SECONDS = tuning("watchers", "mcp_watch_default_interval_seconds")
+MCP_WATCH_DEFAULT_INTERVAL_SECONDS = module_value("watchers", "mcp_watch_default_interval_seconds")
 """Interval of an MCP watch that does not declare one."""
 
-SCHEDULE_CHECK_SECONDS = tuning("watchers", "schedule_check_seconds")
+SCHEDULE_CHECK_SECONDS = module_value("watchers", "schedule_check_seconds")
 """How often a scheduled routine checks whether one of its times has come."""
 
-SCHEDULE_STEP_ATTEMPTS = tuning("watchers", "schedule_step_attempts")
+SCHEDULE_STEP_ATTEMPTS = module_value("watchers", "schedule_step_attempts")
 """Tries per step of a scheduled routine (a cloud node waking up or a running flow pass get another chance)."""
 
-SCHEDULE_RETRY_SECONDS = tuning("watchers", "schedule_retry_seconds")
+SCHEDULE_RETRY_SECONDS = module_value("watchers", "schedule_retry_seconds")
 """Wait between two tries of a failed scheduled step."""
 
 

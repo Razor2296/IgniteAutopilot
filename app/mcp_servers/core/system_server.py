@@ -10,6 +10,7 @@ import psutil
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 
+from backend.core.module_config import module_value
 from mcp_servers.shared.common import NO_WINDOW, setup_server_logging
 
 logger = setup_server_logging("system")
@@ -34,13 +35,7 @@ PROTECTED_PROCESSES = {"system", "csrss.exe", "wininit.exe", "winlogon.exe", "ls
 """Processes kill_process refuses to touch."""
 
 # Package families we surface first for autonomous tasks (Store / sideload).
-PRIORITY_APPX = (
-    "AppleInc.AppleMusicWin",
-    "5319275A.WhatsAppDesktop",
-    "MP2E.ZoomWorkplace",
-    "MSTeams",
-    "SpotifyAB.SpotifyMusic",
-)
+PRIORITY_APPX = tuple(module_value("system_server", "priority_appx"))
 """UWP / Store packages preferred when listing store apps."""
 
 server = MCPServer("system", instructions="Windows machine health, processes, installed programs and launching apps.")

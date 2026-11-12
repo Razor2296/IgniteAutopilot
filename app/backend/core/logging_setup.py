@@ -5,24 +5,24 @@ import os
 import sys
 from logging.handlers import RotatingFileHandler
 
+from backend.core.module_config import module_value
 from backend.core.paths import data_dir
-from backend.core.tuning import tuning
 
 LOG_LEVEL_ENV = "AUTOPILOT_LOG_LEVEL"
 """Env var with the log level of the engine and the MCP servers (default INFO)."""
 
 logger = logging.getLogger(__name__)
 
-LOG_FORMAT = "%(asctime)s %(levelname)s [%(name)s] %(message)s"
+LOG_FORMAT = module_value("logging_setup", "log_format")
 """Format used by every Autopilot log handler."""
 
-LOG_MAX_BYTES = tuning("logging_setup", "log_max_bytes")
+LOG_MAX_BYTES = module_value("logging_setup", "log_max_bytes")
 """Size at which the rotating log file rolls over."""
 
-LOG_BACKUP_COUNT = tuning("logging_setup", "log_backup_count")
+LOG_BACKUP_COUNT = module_value("logging_setup", "log_backup_count")
 """Number of rotated log files kept on disk."""
 
-QUIET_LOGGERS = ("httpx", "httpcore")
+QUIET_LOGGERS = tuple(module_value("logging_setup", "quiet_loggers"))
 """Third-party loggers capped at WARNING: their INFO lines carry full URLs, and some APIs (Steam) put keys in the query."""
 
 _configured = False

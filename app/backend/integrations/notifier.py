@@ -7,17 +7,23 @@ import ssl
 from email.message import EmailMessage
 
 from backend.core.logging_setup import get_logger
+from backend.core.module_config import config_text, module_value
 from backend.core.schemas import ActivityRecord
 from backend.core.settings import SMTP_PASSWORD_ENV, get_secret, get_settings
-from backend.core.tuning import tuning
 
 logger = get_logger("notifier")
 
-SMTP_TIMEOUT_SECONDS = tuning("notifier", "smtp_timeout_seconds")
+SMTP_TIMEOUT_SECONDS = module_value("notifier", "smtp_timeout_seconds")
 """Timeout of one SMTP session."""
 
-SUBJECT_MAX_CHARS = tuning("notifier", "subject_max_chars")
+SUBJECT_MAX_CHARS = module_value("notifier", "subject_max_chars")
 """Longest subject line Autopilot sends."""
+
+BRAND_NAME = module_value("notifier", "brand_name")
+"""Product name shown in the header of notification emails."""
+
+ACTIVITY_EMAIL_TEMPLATE = config_text("templates/activity_email.html")
+"""HTML of a notification email ({brand}, {kind}, {title}, {when}, {detail}; values are HTML-escaped)."""
 
 
 def subject_line(text: str) -> str:
@@ -30,16 +36,8 @@ def render_activity(record: ActivityRecord) -> tuple[str, str, str]:
     subject = subject_line(record.title)
     when = record.at.astimezone().strftime("%Y-%m-%d %H:%M")
     plain = f"{record.title}\n{when} · {record.kind}\n\n{record.detail}".strip()
-    body = (
-        f"<div style='font-family:Segoe UI,Arial,sans-serif;max-width:640px'>"
-        f"<div style='background:#00a884;color:#fff;padding:12px 16px;border-radius:12px 12px 0 0'>"
-        f"<b>Ignite Autopilot</b> · {html.escape(record.kind)}</div>"
-        f"<div style='border:1px solid #e9edef;border-top:0;padding:16px;border-radius:0 0 12px 12px'>"
-        f"<h3 style='margin:0 0 4px'>{html.escape(record.title)}</h3>"
-        f"<div style='color:#667781;font-size:12px;margin-bottom:12px'>{when}</div>"
-        f"<pre style='white-space:pre-wrap;font-family:inherit;margin:0'>{html.escape(record.detail)}</pre>"
-        f"</div></div>"
-    )
+    body = ACTIVITY_EMAIL_TEMPLATE.format(brand=html.escape(BRAND_NAME), kind=html.escape(record.kind),
+                                          title=html.escape(record.title), when=when, detail=html.escape(record.detail))
     return subject, plain, body
 
 

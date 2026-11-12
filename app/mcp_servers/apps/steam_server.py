@@ -28,7 +28,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from backend.core.tuning import tuning
+from backend.core.module_config import module_value
 from mcp_servers.apps import steam_session
 from mcp_servers.shared.common import NO_WINDOW, server_data_dir, setup_server_logging
 
@@ -52,16 +52,16 @@ OWN_ACCOUNT_WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=False
 EXTERNAL = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True)
 """Opening the store / checkout (money may be spent — policy: approval)."""
 
-API = "https://api.steampowered.com"
+API = module_value("steam_server", "api")
 """Public Steam Web API host."""
 
-STORE_API = "https://store.steampowered.com/api"
+STORE_API = module_value("steam_server", "store_api")
 """Unauthenticated Steam Store JSON endpoints."""
 
-HTTP_TIMEOUT_SECONDS = tuning("steam_server", "http_timeout_seconds")
+HTTP_TIMEOUT_SECONDS = module_value("steam_server", "http_timeout_seconds")
 """Timeout of one Steam HTTP call."""
 
-DEFAULT_CC = "US"
+DEFAULT_CC = module_value("steam_server", "default_cc")
 """Store country code when AUTOPILOT / STEAM_CC is unset."""
 
 STEAM_ID64_BASE = 76561197960265728
@@ -70,10 +70,10 @@ STEAM_ID64_BASE = 76561197960265728
 DESTRUCTIVE = ToolAnnotations(read_only_hint=False, destructive_hint=True)
 """Removing games from Autopilot's wishlist (policy: approval)."""
 
-MAX_DETAIL_LOOKUPS = tuning("steam_server", "max_detail_lookups")
+MAX_DETAIL_LOOKUPS = module_value("steam_server", "max_detail_lookups")
 """Max store-detail calls per tool run (Steam allows ~200 appdetails calls per 5 minutes)."""
 
-MAX_OPEN_PAGES = tuning("steam_server", "max_open_pages")
+MAX_OPEN_PAGES = module_value("steam_server", "max_open_pages")
 """Max store pages opened in one call, so the client is not flooded."""
 
 server = MCPServer("steam", instructions="The user's Steam: library, store search, recommendations, launch and buy.")

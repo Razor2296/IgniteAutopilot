@@ -9,32 +9,29 @@ import re
 from typing import Any
 
 from backend.core.logging_setup import get_logger
+from backend.core.module_config import module_value
 
 logger = get_logger("guardrails")
 
-EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+EMAIL = re.compile(module_value("guardrails", "email_pattern"))
 """Email addresses."""
 
-SECRET = re.compile(
-    r"\b(?:sk-(?:ant-)?[A-Za-z0-9_\-]{16,}|xai-[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_\-]{20,}|npg_[A-Za-z0-9]{8,}|gh[pousr]_[A-Za-z0-9]{20,})"
-    r"|(?:postgres(?:ql)?|mysql|mssql)://[^\s:@/]+:[^\s@/]+@\S+"
-    r"|\bBearer\s+[A-Za-z0-9._\-]{20,}"
-)
+SECRET = re.compile(module_value("guardrails", "secret_pattern"))
 """Well-known API key prefixes, database URLs with credentials and bearer tokens."""
 
-LONG_TOKEN = re.compile(r"\b(?=[A-Za-z0-9_\-]*\d)(?=[A-Za-z0-9_\-]*[A-Za-z])[A-Za-z0-9_\-]{32,}\b")
+LONG_TOKEN = re.compile(module_value("guardrails", "long_token_pattern"))
 """Long mixed letter/digit tokens (generic keys); 32+ chars to spare hashes of normal words."""
 
-CARD = re.compile(r"\b(?:\d[ \-]?){12,18}\d\b")
+CARD = re.compile(module_value("guardrails", "card_pattern"))
 """Candidate card numbers (13–19 digits); confirmed with the Luhn check."""
 
-PHONE = re.compile(r"(?<![\w/])(?:\+\d{1,3}[\s\-]?)?(?:\(\d{1,4}\)[\s\-]?)?9\d{2}[\s\-]?\d{3}[\s\-]?\d{3}(?!\w)|\+\d{1,3}[\s\-]?\d{2,4}(?:[\s\-]?\d{2,4}){2,3}(?!\w)")
-"""Peruvian mobiles (9xx xxx xxx, with or without +51) and international numbers with a + prefix."""
+PHONE = re.compile(module_value("guardrails", "phone_pattern"))
+"""Mobile numbers of the configured country (default Peru: 9xx xxx xxx, with or without +51) and international numbers with +."""
 
-NATIONAL_ID = re.compile(r"(?<![\w.,/\-])\d{8}(?![\w.,/\-])")
-"""Peruvian DNI: a standalone 8-digit number."""
+NATIONAL_ID = re.compile(module_value("guardrails", "national_id_pattern"))
+"""National ID of the configured country (default Peru's DNI: a standalone 8-digit number)."""
 
-LABELS = {"secret": "[REDACTED_KEY]", "email": "[REDACTED_EMAIL]", "card": "[REDACTED_CARD]", "phone": "[REDACTED_PHONE]", "id": "[REDACTED_ID]"}
+LABELS = module_value("guardrails", "labels")
 """Replacement text per kind of personal data."""
 
 

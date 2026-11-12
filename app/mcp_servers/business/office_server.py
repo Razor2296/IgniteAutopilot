@@ -21,7 +21,7 @@ from mcp.types import ToolAnnotations
 from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter
 
-from backend.core.tuning import tuning
+from backend.core.module_config import module_value
 from mcp_servers.shared.common import backup_file, confine, setup_server_logging
 
 try:
@@ -39,19 +39,19 @@ READ = ToolAnnotations(read_only_hint=True)
 REVERSIBLE_WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False)
 """Creating or overwriting a file with a backup, or opening it (policy: auto)."""
 
-MAX_ROWS = tuning("office_server", "max_rows")
+MAX_ROWS = module_value("office_server", "max_rows")
 """Upper bound of spreadsheet rows returned by one read."""
 
-MAX_TEXT_CHARS = tuning("office_server", "max_text_chars")
+MAX_TEXT_CHARS = module_value("office_server", "max_text_chars")
 """Upper bound of text returned when reading a Word or PowerPoint file."""
 
-EXCEL_SUFFIXES = (".xlsx", ".xlsm")
+EXCEL_SUFFIXES = tuple(module_value("office_server", "excel_suffixes"))
 """Spreadsheet formats openpyxl can read and write."""
 
-MAX_PDF_PAGES = tuning("office_server", "max_pdf_pages")
+MAX_PDF_PAGES = module_value("office_server", "max_pdf_pages")
 """Upper bound of PDF pages read in one call."""
 
-PDF_EXPORT_SUFFIXES = (".docx", ".doc", ".xlsx", ".xlsm", ".xls", ".pptx", ".ppt")
+PDF_EXPORT_SUFFIXES = tuple(module_value("office_server", "pdf_export_suffixes"))
 """Office formats `export_pdf` converts."""
 
 WORD_PDF_FORMAT = 17

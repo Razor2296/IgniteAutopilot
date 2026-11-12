@@ -30,8 +30,8 @@ from PIL import Image, UnidentifiedImageError
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
+from backend.core.module_config import module_value
 from backend.core.settings import SMTP_PASSWORD_ENV, get_secret, get_settings
-from backend.core.tuning import tuning
 from mcp_servers.shared.common import NO_WINDOW, server_data_dir
 
 logger = logging.getLogger(__name__)
@@ -41,54 +41,46 @@ def mailbox() -> str:
     return get_settings().imap_mailbox
 
 
-IMAP_TIMEOUT_SECONDS = tuning("payment_inbox", "imap_timeout_seconds")
+IMAP_TIMEOUT_SECONDS = module_value("payment_inbox", "imap_timeout_seconds")
 """Timeout of one IMAP session."""
 
-MAX_MESSAGES_PER_RUN = tuning("payment_inbox", "max_messages_per_run")
+MAX_MESSAGES_PER_RUN = module_value("payment_inbox", "max_messages_per_run")
 """Messages handled per run (keeps one run under the tool timeout)."""
 
-MAX_ATTACHMENT_BYTES = tuning("payment_inbox", "max_attachment_bytes")
+MAX_ATTACHMENT_BYTES = module_value("payment_inbox", "max_attachment_bytes")
 """Largest attachment taken (Ignite API's own limit is lower for some types)."""
 
-DEFENDER_TIMEOUT_SECONDS = tuning("payment_inbox", "defender_timeout_seconds")
+DEFENDER_TIMEOUT_SECONDS = module_value("payment_inbox", "defender_timeout_seconds")
 """Timeout of one Defender scan."""
 
 DEFENDER_THREAT_EXIT = 2
 """MpCmdRun exit code when the scanned file contains a threat."""
 
-DEFENDER_PATHS = (
-    r"C:\ProgramData\Microsoft\Windows Defender\Platform\CurrentVersion\MpCmdRun.exe",
-    r"C:\Program Files\Windows Defender\MpCmdRun.exe",
-)
+DEFENDER_PATHS = tuple(module_value("payment_inbox", "defender_paths"))
 """Where Microsoft Defender's command-line scanner lives."""
 
-CLAMSCAN_TIMEOUT_SECONDS = tuning("payment_inbox", "clamscan_timeout_seconds")
+CLAMSCAN_TIMEOUT_SECONDS = module_value("payment_inbox", "clamscan_timeout_seconds")
 """Timeout of one ClamAV scan (clamscan loads its signature database on every run)."""
 
 CLAMSCAN_THREAT_EXIT = 1
 """clamscan exit code when the scanned file contains a threat (0 = clean, 2 = scan error)."""
 
-ATTACHMENT_SUFFIXES = (".pdf", ".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp", ".docx", ".xlsx", ".xlsm", ".csv", ".txt", ".xml")
+ATTACHMENT_SUFFIXES = tuple(module_value("payment_inbox", "attachment_suffixes"))
 """Attachment types that can hold a payment document."""
 
-IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp")
+IMAGE_SUFFIXES = tuple(module_value("payment_inbox", "image_suffixes"))
 """Attachments validated as images."""
 
-OFFICE_SUFFIXES = (".docx", ".xlsx", ".xlsm")
+OFFICE_SUFFIXES = tuple(module_value("payment_inbox", "office_suffixes"))
 """Attachments validated as Office (zip) packages."""
 
-PAYMENT_KEYWORDS = (
-    "factura", "invoice", "boleta", "recibo", "receipt", "pago", "payment", "voucher", "comprobante", "constancia",
-    "transferencia", "transfer", "deposito", "abono", "cobro", "estado de cuenta", "statement", "extracto", "yape", "plin",
-    "nota de credito", "credit note", "orden de compra", "purchase order", "liquidacion", "detraccion", "cuenta por pagar",
-    "cuenta por cobrar", "remittance", "billing", "bill", "cancelacion", "f001", "e001", "b001",
-)
+PAYMENT_KEYWORDS = tuple(module_value("payment_inbox", "payment_keywords"))
 """Words (accent-insensitive) that make a message or attachment refer to a payment document."""
 
-SPAM_HEADERS = (("x-spam-flag", "yes"), ("x-spam-status", "yes"))
+SPAM_HEADERS = tuple(module_value("payment_inbox", "spam_headers"))
 """Headers that mark a message as spam."""
 
-AUTH_FAILURES = re.compile(r"\b(dmarc|spf)=fail\b", re.IGNORECASE)
+AUTH_FAILURES = re.compile(module_value("payment_inbox", "auth_failure_pattern"), re.IGNORECASE)
 """Authentication-Results verdicts that mark a message as spoofed."""
 
 

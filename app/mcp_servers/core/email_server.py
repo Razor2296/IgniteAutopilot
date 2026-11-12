@@ -18,9 +18,9 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 from backend.core.i18n import tr
+from backend.core.module_config import module_value
 from backend.core.paths import data_dir
 from backend.core.settings import SMTP_PASSWORD_ENV, get_secret, get_settings
-from backend.core.tuning import tuning
 from backend.integrations.notifier import SUBJECT_MAX_CHARS, EmailNotifier, subject_line
 from mcp_servers.shared.common import setup_server_logging
 
@@ -38,31 +38,31 @@ TO_SELF = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_wor
 TO_OTHERS = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True)
 """Sending to third parties (policy: external → approval)."""
 
-IMAP_TIMEOUT_SECONDS = tuning("email_server", "imap_timeout_seconds")
+IMAP_TIMEOUT_SECONDS = module_value("email_server", "imap_timeout_seconds")
 """Timeout of one IMAP session."""
 
-BODY_PREVIEW_CHARS = tuning("email_server", "body_preview_chars")
+BODY_PREVIEW_CHARS = module_value("email_server", "body_preview_chars")
 """Characters of a message body returned by read_email."""
 
-REPORT_MAX_RECORDS = tuning("email_server", "report_max_records")
+REPORT_MAX_RECORDS = module_value("email_server", "report_max_records")
 """Most activity records included in one report."""
 
-REPORT_DETAIL_CHARS = tuning("email_server", "report_detail_chars")
+REPORT_DETAIL_CHARS = module_value("email_server", "report_detail_chars")
 """Characters of each record's detail shown in a report."""
 
-LIST_MAX_MESSAGES = tuning("email_server", "list_max_messages")
+LIST_MAX_MESSAGES = module_value("email_server", "list_max_messages")
 """Most messages list_inbox returns."""
 
-REPORT_MAX_HOURS = tuning("email_server", "report_max_hours")
+REPORT_MAX_HOURS = module_value("email_server", "report_max_hours")
 """Longest period an activity report covers."""
 
-ACTIVITY_KINDS = ("watcher", "run", "action")
+ACTIVITY_KINDS = tuple(module_value("email_server", "activity_kinds"))
 """Record kinds a report can include; their section titles are the i18n keys `report_kind_<kind>`."""
 
-REPORT_HTML_STYLE = "font-family:Segoe UI,Arial,sans-serif;max-width:680px"
+REPORT_HTML_STYLE = module_value("email_server", "report_html_style")
 """Inline style of the report email (inline CSS: mail clients drop <style> blocks)."""
 
-REPORT_DETAIL_STYLE = "color:#667781;white-space:pre-wrap"
+REPORT_DETAIL_STYLE = module_value("email_server", "report_detail_style")
 """Inline style of each record's detail in the report email."""
 
 server = MCPServer("email", instructions="The user's Gmail: read the inbox, notify the user, send emails.")

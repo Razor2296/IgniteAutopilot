@@ -18,6 +18,7 @@ import httpx
 
 from backend.core.i18n import tr
 from backend.core.logging_setup import get_logger
+from backend.core.module_config import module_value
 from backend.core.settings import (
     ANTHROPIC_KEY_ENV,
     AZURE_OPENAI_ENDPOINT_ENV,
@@ -26,32 +27,22 @@ from backend.core.settings import (
     get_secret,
     get_settings,
 )
-from backend.core.tuning import tuning
 
 logger = get_logger("brains")
 
 PROVIDERS = ("anthropic", "openai", "gemini", "grok", "deepseek")
 """Supported provider prefixes in model ids (`provider:model`)."""
 
-COMPATIBLE_PROVIDERS = {
-    "grok": ("AUTOPILOT_GROK_BASE_URL", "https://api.x.ai/v1", "GROK_API_KEY", "Grok"),
-    "deepseek": ("AUTOPILOT_DEEPSEEK_BASE_URL", "https://api.deepseek.com", "DEEPSEEK_API_KEY", "DeepSeek"),
-}
+COMPATIBLE_PROVIDERS = module_value("brains", "compatible_providers")
 """OpenAI-compatible providers (same as Ignite Chat): base-URL env var, default URL, secret env name, display name."""
 
-GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+GEMINI_URL = module_value("brains", "gemini_url")
 """Gemini generateContent endpoint (key in header)."""
 
-HTTP_TIMEOUT_SECONDS = tuning("brains", "http_timeout_seconds")
+HTTP_TIMEOUT_SECONDS = module_value("brains", "http_timeout_seconds")
 """Timeout of one model call over HTTP."""
 
-MODEL_LABELS = {
-    "claude-fable-5-1": "Claude Fable 5.1", "claude-opus-5-5": "Claude Opus 5.5",
-    "claude-sonnet-5-5": "Claude Sonnet 5.5", "claude-haiku-5-5": "Claude Haiku 5.5",
-    "gpt-4.1-mini": "GPT-4.1 Mini", "gpt-5-mini": "GPT-5 Mini", "gpt-5.4-mini": "GPT-5.4 Mini", "gpt-6.1-sol": "GPT-6.1 Sol", "gpt-6.1-terra": "GPT-6.1 Terra",
-    "gemini-4-argon": "Gemini 4 Argon", "gemini-3.8-flash": "Gemini 3.8 Flash",
-    "grok-4.7": "Grok 4.7", "grok-4.6": "Grok 4.6", "deepseek-flash": "DeepSeek V4.1 Flash", "deepseek-v4-pro": "DeepSeek V4 Pro",
-}
+MODEL_LABELS = module_value("brains", "model_labels")
 """Friendly names shown in the model picker."""
 
 
@@ -374,7 +365,7 @@ class CompatibleBrain:
 
 # ---------------------------------------------------------------- Gemini
 
-GEMINI_UNSUPPORTED_SCHEMA_KEYS = {"$schema", "additionalProperties", "title", "default", "examples", "$defs", "definitions"}
+GEMINI_UNSUPPORTED_SCHEMA_KEYS = frozenset(module_value("brains", "gemini_unsupported_schema_keys"))
 """JSON-schema keys removed for Gemini's `parameters` (OpenAPI subset) fallback."""
 
 

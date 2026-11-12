@@ -1,0 +1,1 @@
+Transcribe this voice note exactly as spoken. The speaker most likely uses {language}. Return only the transcript text, without quotes, labels or commentary. If there is no intelligible speech, return an empty string.

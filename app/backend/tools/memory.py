@@ -16,34 +16,34 @@ import httpx
 import psycopg
 
 from backend.core.logging_setup import get_logger
+from backend.core.module_config import module_value
 from backend.core.settings import GEMINI_KEY_ENV, database_url, get_secret, get_settings
-from backend.core.tuning import tuning
 from backend.tools.guardrails import redact_for_memory
 
 logger = get_logger("memory")
 
-GEMINI_EMBED_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:batchEmbedContents"
+GEMINI_EMBED_URL = module_value("memory", "gemini_embed_url")
 """Gemini batch embedding endpoint (key travels in the x-goog-api-key header, never the URL)."""
 
-EMBED_BATCH_SIZE = tuning("memory", "embed_batch_size")
+EMBED_BATCH_SIZE = module_value("memory", "embed_batch_size")
 """Max texts per Gemini batch request."""
 
-EMBED_TIMEOUT_SECONDS = tuning("memory", "embed_timeout_seconds")
+EMBED_TIMEOUT_SECONDS = module_value("memory", "embed_timeout_seconds")
 """HTTP timeout of one embedding request."""
 
-CHUNK_CHARS = tuning("memory", "chunk_chars")
+CHUNK_CHARS = module_value("memory", "chunk_chars")
 """Target chunk size when storing long content."""
 
-CHUNK_OVERLAP = 200
+CHUNK_OVERLAP = module_value("memory", "chunk_overlap")
 """Characters shared by consecutive chunks."""
 
-DB_CONNECT_TIMEOUT_SECONDS = tuning("memory", "db_connect_timeout_seconds")
+DB_CONNECT_TIMEOUT_SECONDS = module_value("memory", "db_connect_timeout_seconds")
 """Neon connection timeout (cold start included)."""
 
 SEARCH_PATH = "autopilot,public,extensions"
 """Search path so pgvector's type and operators resolve wherever the extension lives."""
 
-MEMORY_KINDS = ("conversation", "document", "activity", "note")
+MEMORY_KINDS = tuple(module_value("memory", "memory_kinds"))
 """Allowed values of `memories.kind`."""
 
 
