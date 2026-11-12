@@ -195,6 +195,7 @@ class Settings(BaseModel):
         description="'local' = every connector runs on this PC; 'remote' = the heavy payment-flow intake runs on the cloud node "
                     "(mcp_servers.remote.json overlay).")
     cloud_url: str = Field(description="Base URL of the cloud node (Azure Container Apps) used in remote mode; `{cloud}` in the MCP registry.")
+    reconcile_times: list[str] = Field(description="Local 'HH:MM' times of the scheduled payment intake + reconciliation (registry schedule `payment_reconciliation`).")
     mcp_watches_enabled: bool = Field(description="Run the registry's MCP tool watches; Cloud Run turns them off (its CPU is throttled between requests).")
     expose_mcp_servers: list[str] = Field(description="Registry servers this engine serves at /mcp/<server> for desktops in remote mode (cloud node only).")
     host: str = Field(description="Interface the local engine binds to.")
@@ -251,6 +252,7 @@ def get_settings() -> Settings:
         flow_reads_local_sources=_env_bool("AUTOPILOT_FLOW_READS_LOCAL_SOURCES", True),
         runtime_mode=_env_choice("AUTOPILOT_RUNTIME_MODE", ("local", "remote"), "local"),
         cloud_url=os.getenv("AUTOPILOT_CLOUD_URL", "").strip().rstrip("/"),
+        reconcile_times=_env_list("AUTOPILOT_RECONCILE_TIMES"),
         mcp_watches_enabled=_env_bool("AUTOPILOT_MCP_WATCHES_ENABLED", True),
         expose_mcp_servers=_env_list("AUTOPILOT_EXPOSE_MCP_SERVERS"),
         host=os.getenv("AUTOPILOT_HOST", "127.0.0.1"),
@@ -348,11 +350,12 @@ def database_url() -> str:
 
 def load_mcp_registry() -> dict:
     """Read the versioned registry (AUTOPILOT_MCP_REGISTRY, default `mcp_servers.json`), the remote overlay in remote mode,
-    and the optional user registry in the data dir; each layer replaces whole server entries.
+    and the optional user registry in the data dir; each layer replaces whole server entries and whole `schedules`
+    (named routines of MCP tool steps run at fixed local times).
 
     The cloud image sets AUTOPILOT_MCP_REGISTRY=mcp_servers.cloud.json: only connectors that run on Linux.
     """
-    registry: dict = {"servers": {}}
+    registry: dict = {"servers": {}, "schedules": {}}
     name = os.getenv(MCP_REGISTRY_ENV, "").strip() or DESKTOP_REGISTRY_NAME
     layers = [CONFIG_DIR / Path(name).name]
     settings = get_settings()
@@ -371,5 +374,6 @@ def load_mcp_registry() -> dict:
             logger.error("Invalid MCP registry %s: %s", path, exc)
             continue
         registry["servers"].update(data.get("servers", {}))
-        logger.info("MCP registry %s: %d servers", path.name, len(data.get("servers", {})))
+        registry["schedules"].update(data.get("schedules", {}))
+        logger.info("MCP registry %s: %d servers, %d schedules", path.name, len(data.get("servers", {})), len(data.get("schedules", {})))
     return registry

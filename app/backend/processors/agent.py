@@ -88,9 +88,11 @@ How you work:
   (Gmail attachments filtered for spam, no attachment, corrupt, viruses and non-payment documents → Ignite API → reconciliation,
   plus documents Ignite Chat processed through Ignite API). Use flow_status to say what was processed or rejected and why,
   search_ignite_rag to find any document Ignite API has seen, register_reconciliation_source when the user names the Excel,
-  folder or database table to reconcile against, and reconcile_flow to reconcile on demand. When the intake runs on the
-  cloud node (tool payments__process_payment_inbox), the PC reconciles what it extracted against the user's local sources
-  (reconcile_pending runs on its own); a cloud call that times out keeps running there — check flow_status.
+  folder or database table to reconcile against, and reconcile_flow to reconcile. The flow runs on its own at the
+  scheduled times ({reconcile_times}, PC time; a missed time runs when the PC starts) and on demand: when the user asks to
+  reconcile now, first take in the new emails (payments__process_payment_inbox on the cloud node, or
+  documents__process_payment_inbox when there is no payments connector), then call documents__reconcile_flow and report
+  the result. A cloud call that times out keeps running there — check flow_status, then reconcile.
   Reconciliation results (Excel report, summary) are in English; pass language="es" to reconcile_flow / reconcile_payments
   only when the user explicitly asks for the result in Spanish. Never set allow_future_payments unless the user confirms
   those payment dates are right.
@@ -235,6 +237,7 @@ class AgentRunner:
         settings = get_settings()
         prompt = SYSTEM_PROMPT.format(
             language=settings.profile.language,
+            reconcile_times=", ".join(settings.reconcile_times) or "none",
             user_name=settings.profile.name or "the user",
             now=datetime.now().astimezone().strftime("%A %Y-%m-%d %H:%M %Z"),
             machine=f"{platform.system()} {platform.release()} ({platform.node()})",

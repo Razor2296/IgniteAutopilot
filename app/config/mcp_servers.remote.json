@@ -17,12 +17,6 @@
       },
       "watch": [
         {
-          "tool": "reconcile_pending",
-          "interval_seconds": 300,
-          "title": "Conciliación de lo que llegó a la nube",
-          "description": "Cuando la nube extrae pagos o facturas nuevas, los cruza con tus fuentes locales (SQL Server, Excel) y guarda la corrida en Neon."
-        },
-        {
           "tool": "process_inbox",
           "interval_seconds": 900,
           "title": "Bandeja de documentos (Ignite API)",
@@ -42,15 +36,16 @@
       "url": "{cloud}/mcp/documents",
       "headers": {"X-Autopilot-Token": "{secret:AUTOPILOT_CLOUD_TOKEN}"},
       "tools": ["process_payment_inbox"],
-      "tool_timeout_seconds": 220,
-      "watch": [
-        {
-          "tool": "process_payment_inbox",
-          "interval_seconds": 7200,
-          "title": "Flujo de pagos en la nube (cada 2 horas)",
-          "description": "Despierta el nodo en la nube para leer los correos nuevos con adjuntos, descartar spam, archivos dañados, con virus o que no son de pago, y extraerlos con Ignite API; la nube vuelve a apagarse sola."
-        }
-      ]
+      "tool_timeout_seconds": 220
+    }
+  },
+  "schedules": {
+    "payment_reconciliation": {
+      "title": "Conciliación programada (nube: Gmail → Ignite API; PC: conciliación)",
+      "description": "A las horas de AUTOPILOT_RECONCILE_TIMES despierta la nube para leer los correos nuevos con adjuntos (descarta spam, dañados, con virus o que no son de pago) y extraerlos con Ignite API, y luego concilia en tu PC contra tus fuentes locales; si la PC estaba apagada, lo hace al prenderla.",
+      "at": "reconcile_times",
+      "catch_up": true,
+      "steps": ["payments__process_payment_inbox", "documents__reconcile_flow"]
     }
   }
 }
