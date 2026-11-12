@@ -17,7 +17,9 @@ from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.types import CallToolResult, PaginatedRequestParams, Tool
 
-from backend.core.logging_setup import data_dir, get_logger
+from backend.core.logging_setup import get_logger
+from backend.core.module_config import module_value
+from backend.core.paths import data_dir
 from backend.core.policy import resolve_risk
 from backend.core.runtime import frozen_args
 from backend.core.schemas import Risk, ServerStatus, ToolInfo
@@ -37,11 +39,11 @@ CHILD_ENV_ALLOWLIST = (
 )
 """Parent env vars a stdio MCP server inherits; secrets are only passed explicitly."""
 
-TOOL_CALL_TIMEOUT_SECONDS = 300
+TOOL_CALL_TIMEOUT_SECONDS = module_value("mcp_host", "tool_call_timeout_seconds")
 """Upper bound for one MCP tool call (a registry entry may raise it with `tool_timeout_seconds`, up to
 `AUTOPILOT_MAX_TOOL_TIMEOUT_SECONDS`)."""
 
-CONNECT_TIMEOUT_SECONDS = 45
+CONNECT_TIMEOUT_SECONDS = module_value("mcp_host", "connect_timeout_seconds")
 """Upper bound for starting and initializing one MCP server."""
 
 QUALIFIED_SEPARATOR = "__"
@@ -54,11 +56,7 @@ PLAIN_SUMMARY_ARG = "plain_summary"
 """Argument added to every tool that may wait for approval: the model's plain-language line for the approval card
 (the agent strips it before the call reaches the MCP server)."""
 
-PLAIN_SUMMARY_SCHEMA = {
-    "type": "string",
-    "description": "One short sentence for a non-technical user, in their language, saying what this action will do and why "
-                   "(e.g. 'Leer tu documento para ver qué fórmulas tiene'). No commands, code or jargon. Shown on the approval card.",
-}
+PLAIN_SUMMARY_SCHEMA = module_value("mcp_host", "plain_summary_schema")
 """JSON schema of the plain-language summary argument."""
 
 GATED_RISKS = (Risk.DESTRUCTIVE, Risk.EXTERNAL)
@@ -72,13 +70,13 @@ def qualify(server: str, tool: str) -> str:
     return _SAFE_NAME.sub("_", f"{server}{QUALIFIED_SEPARATOR}{tool}")[:64]
 
 
-REMOTE_CONNECT_TIMEOUT_SECONDS = 180
+REMOTE_CONNECT_TIMEOUT_SECONDS = module_value("mcp_host", "remote_connect_timeout_seconds")
 """Upper bound for connecting to a remote MCP server (a cloud node scaled to zero cold-starts in about a minute)."""
 
-REMOTE_RETRY_SECONDS = 300
+REMOTE_RETRY_SECONDS = module_value("mcp_host", "remote_retry_seconds")
 """Wait before trying again to connect a remote MCP server that did not answer."""
 
-HTTP_CONNECT_TIMEOUT_SECONDS = 30
+HTTP_CONNECT_TIMEOUT_SECONDS = module_value("mcp_host", "http_connect_timeout_seconds")
 """Connect timeout of a remote (HTTP) MCP server; reads may last as long as the server's tool timeout."""
 
 

@@ -30,62 +30,57 @@ from PIL import Image, UnidentifiedImageError
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
+from backend.core.module_config import module_value
 from backend.core.settings import SMTP_PASSWORD_ENV, get_secret, get_settings
 from mcp_servers.shared.common import NO_WINDOW, server_data_dir
 
 logger = logging.getLogger(__name__)
 
-MAILBOX = "INBOX"
-"""Folder read for payment documents (Gmail keeps spam in [Gmail]/Spam, which is never read)."""
+def mailbox() -> str:
+    """Folder read for payment documents (AUTOPILOT_IMAP_MAILBOX; Gmail keeps spam in [Gmail]/Spam, which is never read)."""
+    return get_settings().imap_mailbox
 
-IMAP_TIMEOUT_SECONDS = 30
+
+IMAP_TIMEOUT_SECONDS = module_value("payment_inbox", "imap_timeout_seconds")
 """Timeout of one IMAP session."""
 
-MAX_MESSAGES_PER_RUN = 25
+MAX_MESSAGES_PER_RUN = module_value("payment_inbox", "max_messages_per_run")
 """Messages handled per run (keeps one run under the tool timeout)."""
 
-MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
+MAX_ATTACHMENT_BYTES = module_value("payment_inbox", "max_attachment_bytes")
 """Largest attachment taken (Ignite API's own limit is lower for some types)."""
 
-DEFENDER_TIMEOUT_SECONDS = 120
+DEFENDER_TIMEOUT_SECONDS = module_value("payment_inbox", "defender_timeout_seconds")
 """Timeout of one Defender scan."""
 
 DEFENDER_THREAT_EXIT = 2
 """MpCmdRun exit code when the scanned file contains a threat."""
 
-DEFENDER_PATHS = (
-    r"C:\ProgramData\Microsoft\Windows Defender\Platform\CurrentVersion\MpCmdRun.exe",
-    r"C:\Program Files\Windows Defender\MpCmdRun.exe",
-)
+DEFENDER_PATHS = tuple(module_value("payment_inbox", "defender_paths"))
 """Where Microsoft Defender's command-line scanner lives."""
 
-CLAMSCAN_TIMEOUT_SECONDS = 180
+CLAMSCAN_TIMEOUT_SECONDS = module_value("payment_inbox", "clamscan_timeout_seconds")
 """Timeout of one ClamAV scan (clamscan loads its signature database on every run)."""
 
 CLAMSCAN_THREAT_EXIT = 1
 """clamscan exit code when the scanned file contains a threat (0 = clean, 2 = scan error)."""
 
-ATTACHMENT_SUFFIXES = (".pdf", ".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp", ".docx", ".xlsx", ".xlsm", ".csv", ".txt", ".xml")
+ATTACHMENT_SUFFIXES = tuple(module_value("payment_inbox", "attachment_suffixes"))
 """Attachment types that can hold a payment document."""
 
-IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp")
+IMAGE_SUFFIXES = tuple(module_value("payment_inbox", "image_suffixes"))
 """Attachments validated as images."""
 
-OFFICE_SUFFIXES = (".docx", ".xlsx", ".xlsm")
+OFFICE_SUFFIXES = tuple(module_value("payment_inbox", "office_suffixes"))
 """Attachments validated as Office (zip) packages."""
 
-PAYMENT_KEYWORDS = (
-    "factura", "invoice", "boleta", "recibo", "receipt", "pago", "payment", "voucher", "comprobante", "constancia",
-    "transferencia", "transfer", "deposito", "abono", "cobro", "estado de cuenta", "statement", "extracto", "yape", "plin",
-    "nota de credito", "credit note", "orden de compra", "purchase order", "liquidacion", "detraccion", "cuenta por pagar",
-    "cuenta por cobrar", "remittance", "billing", "bill", "cancelacion", "f001", "e001", "b001",
-)
+PAYMENT_KEYWORDS = tuple(module_value("payment_inbox", "payment_keywords"))
 """Words (accent-insensitive) that make a message or attachment refer to a payment document."""
 
-SPAM_HEADERS = (("x-spam-flag", "yes"), ("x-spam-status", "yes"))
+SPAM_HEADERS = tuple(module_value("payment_inbox", "spam_headers"))
 """Headers that mark a message as spam."""
 
-AUTH_FAILURES = re.compile(r"\b(dmarc|spf)=fail\b", re.IGNORECASE)
+AUTH_FAILURES = re.compile(module_value("payment_inbox", "auth_failure_pattern"), re.IGNORECASE)
 """Authentication-Results verdicts that mark a message as spoofed."""
 
 
@@ -166,7 +161,7 @@ def parse_message(uid: str, raw: bytes) -> InboundMessage:
     except (TypeError, ValueError) as exc:
         logger.debug("Message %s has an unreadable Date: %s", uid, exc)
         received = None
-    message_id = str(message.get("Message-ID") or "").strip() or f"<uid-{uid}@{MAILBOX}>"
+    message_id = str(message.get("Message-ID") or "").strip() or f"<uid-{uid}@{mailbox()}>"
     inbound = InboundMessage(
         uid=uid, message_id=message_id, sender=str(message.get("From", "")), subject=str(message.get("Subject", "")),
         received_at=received, body=plain_body(message), attachments=message_attachments(message),
@@ -320,7 +315,7 @@ def fetch_new(state: dict[str, Any]) -> list[InboundMessage]:
     """
     client = _imap()
     try:
-        client.select(MAILBOX, readonly=True)
+        client.select(mailbox(), readonly=True)
         validity = (client.response("UIDVALIDITY")[1] or [b""])[0]
         validity = validity.decode() if isinstance(validity, bytes) else str(validity or "")
         _, data = client.uid("search", None, "ALL")

@@ -13,6 +13,7 @@ from typing import Any
 
 from backend.core.i18n import tr
 from backend.core.logging_setup import get_logger
+from backend.core.module_config import module_value
 from backend.core.settings import NO_WINDOW, az_path, get_secret, get_settings
 
 logger = get_logger("setup")
@@ -23,22 +24,22 @@ PROVIDER_SECRETS = {
 }
 """Secret that enables each model provider."""
 
-PROVIDER_NAMES = {"anthropic": "Claude", "openai": "Azure OpenAI", "gemini": "Gemini", "grok": "Grok", "deepseek": "DeepSeek"}
+PROVIDER_NAMES = module_value("setup_check", "provider_names")
 """Provider names shown in the setup card."""
 
-AZ_CHECK_TIMEOUT_SECONDS = 40
+AZ_CHECK_TIMEOUT_SECONDS = module_value("setup_check", "az_check_timeout_seconds")
 """Timeout of one diagnostic `az` call."""
 
-AZ_LOGIN_TIMEOUT_SECONDS = 600
+AZ_LOGIN_TIMEOUT_SECONDS = module_value("setup_check", "az_login_timeout_seconds")
 """How long the browser sign-in may take."""
 
-CLI_INSTALL_TIMEOUT_SECONDS = 1200
+CLI_INSTALL_TIMEOUT_SECONDS = module_value("setup_check", "cli_install_timeout_seconds")
 """How long the winget install of the Azure CLI may take."""
 
-WINGET_AZURE_CLI = ("install", "-e", "--id", "Microsoft.AzureCLI", "--silent", "--accept-package-agreements", "--accept-source-agreements")
+WINGET_AZURE_CLI = tuple(module_value("setup_check", "winget_azure_cli"))
 """winget arguments that install the Azure CLI (Windows asks for elevation)."""
 
-AZURE_CLI_DOWNLOAD_URL = "https://aka.ms/installazurecliwindowsx64"
+AZURE_CLI_DOWNLOAD_URL = module_value("setup_check", "azure_cli_download_url")
 """Manual download of the Azure CLI installer, offered when winget is missing or fails."""
 
 LOGIN_ENV = {"AZURE_CORE_LOGIN_EXPERIENCE_V2": "false", "AZURE_CORE_ONLY_SHOW_ERRORS": "true"}

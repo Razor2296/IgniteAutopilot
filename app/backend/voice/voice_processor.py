@@ -9,35 +9,33 @@ from pathlib import Path
 import httpx
 
 from backend.core.i18n import tr
-from backend.core.logging_setup import data_dir, get_logger
+from backend.core.logging_setup import get_logger
+from backend.core.module_config import config_text, module_value
+from backend.core.paths import data_dir
 from backend.core.settings import GEMINI_KEY_ENV, get_secret, get_settings
 
 logger = get_logger("voice")
 
-GEMINI_GENERATE_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+GEMINI_GENERATE_URL = module_value("voice_processor", "gemini_generate_url")
 """Gemini generateContent endpoint (key in the x-goog-api-key header, never in the URL)."""
 
-MAX_AUDIO_BYTES = 15 * 1024 * 1024
+MAX_AUDIO_BYTES = module_value("voice_processor", "max_audio_bytes")
 """Largest voice note accepted inline by Gemini."""
 
-STT_TIMEOUT_SECONDS = 90
+STT_TIMEOUT_SECONDS = module_value("voice_processor", "stt_timeout_seconds")
 """HTTP timeout of one transcription."""
 
-ALLOWED_AUDIO_MIME = ("audio/webm", "audio/ogg", "audio/wav", "audio/mpeg", "audio/mp4", "audio/aac", "audio/flac")
+ALLOWED_AUDIO_MIME = tuple(module_value("voice_processor", "allowed_audio_mime"))
 """Audio types accepted from the composer."""
 
-TRANSCRIBE_PROMPT = (
-    "Transcribe this voice note exactly as spoken. The speaker most likely uses {language}. "
-    "Return only the transcript text, without quotes, labels or commentary. "
-    "If there is no intelligible speech, return an empty string."
-)
+TRANSCRIBE_PROMPT = config_text("prompts/voice_transcribe.md")
 """Instruction sent with the audio."""
 
 
 VOICE_ID = re.compile(r"^vn_[0-9a-f]{20}$")
 """Shape of a stored voice-note id (it becomes a file name)."""
 
-MIME_EXTENSIONS = {"audio/webm": ".webm", "audio/ogg": ".ogg", "audio/wav": ".wav", "audio/mpeg": ".mp3", "audio/mp4": ".m4a", "audio/aac": ".aac", "audio/flac": ".flac"}
+MIME_EXTENSIONS = module_value("voice_processor", "mime_extensions")
 """File extension used for each accepted audio type."""
 
 

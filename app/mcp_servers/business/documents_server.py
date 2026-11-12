@@ -34,9 +34,10 @@ from mcp.types import ToolAnnotations
 from openpyxl.styles import Font
 from psycopg import sql
 
+from backend.core.module_config import config_json, module_value
 from backend.core.settings import get_settings
 from backend.tools import memory
-from mcp_servers.business import database_server, flow_store, ignite_client, payment_inbox, reconciliation, vision
+from mcp_servers.business import database_server, flow_store, ignite_client, payment_inbox, reconciliation, usage, vision
 from mcp_servers.shared.common import confine, server_data_dir, setup_server_logging
 
 REPORTS_DIR_ENV = "AUTOPILOT_DOCUMENTS_REPORTS"
@@ -53,191 +54,76 @@ READ = ToolAnnotations(read_only_hint=True)
 REVERSIBLE_WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False)
 """Writes Autopilot's registries and new report files (policy: auto)."""
 
-DOCUMENT_TYPES = {
-    "factura": ("Invoice_Standard", "Factura, boleta o recibo por honorarios (venta o compra)"),
-    "estado_cuenta": ("Bank_Statement", "Estado de cuenta o extracto bancario con movimientos"),
-    "comprobante_pago": ("Payment_Receipt", "Voucher, constancia de transferencia o comprobante de pago"),
-    "orden_compra": ("Purchase_Order", "Orden de compra"),
-    "contrato_laboral": ("Employment_Contract", "Contrato de trabajo"),
-    "contrato": ("", "Cualquier otro contrato o acuerdo (arrendamiento, servicios, confidencialidad…)"),
-    "documento_identidad": ("Identity_Document", "DNI, pasaporte, carnet u otro documento de identidad"),
-    "guia_remision": ("Bill_of_Lading", "Guía de remisión o conocimiento de embarque"),
-    "receta_medica": ("Medical_Prescription", "Receta médica"),
-    "declaracion_impuestos": ("Tax_Return", "Declaración de impuestos"),
-    "cv": ("Resume_CV", "Currículum vitae"),
-    "pagos_excel": ("", "Hoja de cálculo o CSV con pagos/movimientos"),
-    "imagen": ("", "Foto o imagen que no es un documento"),
-    "otro": ("", "Cualquier otro archivo"),
-}
+DOCUMENT_TYPES = module_value("documents_server", "document_types")
 """Document types Autopilot recognizes: Ignite API template ('' = handled without a template) and description."""
 
-TEMPLATE_FIELDS = {
-    "Invoice_Standard": (
-        "Numero_Factura, Fecha_Factura (DD/MM/YYYY), Emisor, Receptor, RFC_Emisor, Moneda, Subtotal, IVA, "
-        "Descripcion, Cantidad, Precio_Unitario, Importe_Total (una fila por ítem)"
-    ),
-    "Bank_Statement": (
-        "Fecha_Movimiento (DD/MM/YYYY), Descripcion_Transaccion, Deposito, Retiro, Referencia_Movimiento, "
-        "Saldo_Parcial, Tipo_Movimiento, Moneda (una fila por movimiento)"
-    ),
-    "Payment_Receipt": "Referencia_Pago, fecha_pago (DD/MM/YYYY), Monto_Total, Estado_Transaccion, Pagador, Beneficiario, Metodo_Pago, Concepto, Moneda",
-}
+TEMPLATE_FIELDS = module_value("documents_server", "template_fields")
 """Field lists used when Gemini extracts a document Ignite API cannot take (e.g. a photo of an invoice)."""
 
-NAME_HINTS = (
-    (("factura", "invoice", "boleta", "fact-", "f001", "e001", "rhe"), "factura"),
-    (("estado de cuenta", "estado_cuenta", "extracto", "statement", "movimientos"), "estado_cuenta"),
-    (("voucher", "comprobante", "constancia", "transferencia", "receipt", "yape", "plin"), "comprobante_pago"),
-    (("orden de compra", "orden_compra", "purchase order"), "orden_compra"),
-    (("contrato de trabajo", "contrato laboral", "employment"), "contrato_laboral"),
-    (("contrato", "contract", "acuerdo", "convenio", "adenda"), "contrato"),
-    (("dni", "pasaporte", "passport", "carnet"), "documento_identidad"),
-)
+NAME_HINTS = tuple(module_value("documents_server", "name_hints"))
 """File-name keywords used to classify when Gemini is not available."""
 
-SUPPORTED_SUFFIXES = (".pdf", ".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp", ".docx", ".xlsx", ".xlsm", ".csv", ".txt")
+SUPPORTED_SUFFIXES = tuple(module_value("documents_server", "supported_suffixes"))
 """Files the inbox and the reconciliation accept."""
 
-IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp")
+IMAGE_SUFFIXES = tuple(module_value("documents_server", "image_suffixes"))
 """Image files."""
 
-TABLE_SUFFIXES = (".xlsx", ".xlsm", ".csv")
+TABLE_SUFFIXES = tuple(module_value("documents_server", "table_suffixes"))
 """Spreadsheets read locally as payment tables."""
 
-INBOX_BATCH = 5
+INBOX_BATCH = module_value("documents_server", "inbox_batch")
 """Files processed per inbox run (keeps each run under the tool timeout)."""
 
-CONTRACT_MILESTONES = (30, 7, 1)
+CONTRACT_MILESTONES = tuple(module_value("documents_server", "contract_milestones"))
 """Days before an end or notice date at which a contract alert is sent (once each)."""
 
-TEMPLATE_KINDS = {"Invoice_Standard": "factura", "Bank_Statement": "estado_cuenta", "Payment_Receipt": "comprobante_pago"}
+TEMPLATE_KINDS = module_value("documents_server", "template_kinds")
 """Document kind of an Ignite API extraction made by another client (by its template)."""
 
-REJECT_LABELS = {
-    "spam": "spam", "no_attachment": "no attachments", "not_payment": "not a payment document",
-    "corrupt": "damaged file", "virus": "the antivirus found a threat", "unsupported": "file too large or not supported",
-    "duplicate": "duplicate",
-}
+REJECT_LABELS = module_value("documents_server", "reject_labels")
 """Readable reject reasons (English tool output; the model answers in the user's language)."""
 
-EXTERNAL_BATCH = 20
+EXTERNAL_BATCH = module_value("documents_server", "external_batch")
 """Ignite API extractions from other clients adopted per run."""
 
-SOURCE_ROW_LIMIT = 5000
+SOURCE_ROW_LIMIT = module_value("documents_server", "source_row_limit")
 """Rows read from a database reconciliation source."""
 
 SQL_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,62}")
 """Plain SQL identifier (SQLite table names cannot be bound as parameters)."""
 
-FLOW_LEASE = "payment_flow"
+FLOW_LEASE = module_value("documents_server", "flow_lease")
 """Neon lease that keeps one payment-flow writer at a time across the desktop and the cloud nodes."""
 
-FLOW_LEASE_MARGIN_SECONDS = 300
+FLOW_LEASE_MARGIN_SECONDS = module_value("documents_server", "flow_lease_margin_seconds")
 """Lease time added to the longest tool call, so a pass never outlives its lease."""
 
 LOCAL_SOURCE_PREFIXES = ("sqlserver:", "sqlite:")
 """Database sources that live on the user's PC (Neon sources are reachable from every node)."""
 
-REPORT_LANGUAGES = ("en", "es")
+REPORT_LANGUAGES = tuple(module_value("documents_server", "report_languages"))
 """Languages the reconciliation result has texts for (the default comes from AUTOPILOT_REPORT_LANGUAGE)."""
 
-_R = reconciliation
-"""Short alias for the scoring constants quoted in the report texts."""
 
-REPORT_TEXT: dict[str, dict[str, Any]] = {
-    "en": {
-        "sheets": {"matched": "Matched", "review": "Review", "pending": "Pending invoices", "unidentified": "Unidentified payments",
-                   "bank_charges": "Bank charges", "no_charge": "No amount due", "rules": "Criteria", "validation": "Validation"},
-        "matched": ["Invoice", "Issuer", "Invoice date", "Invoice total", "Payment date", "Payment amount", "Reference",
-                    "Payment detail", "Score", "Confidence", "Reasons", "Invoice file", "Payment file"],
-        "review": ["Invoice", "Invoice total", "Payment amount", "Payment date", "Payment detail", "Score", "Reasons"],
-        "pending": ["Invoice", "Issuer", "Receiver", "Date", "Total", "Currency", "File"],
-        "payments": ["Date", "Amount", "Direction", "Reference", "Detail", "File"],
-        "no_charge_header": ["Invoice", "Issuer", "Date", "Total", "Currency", "File"],
-        "rules_header": ["Rule", "Points or threshold"],
-        "validation": ["Result", "Extracted invoice", "Extracted total", "File", "Registered invoice", "Registered total", "Supplier", "Reasons"],
-        "confirmed": "Confirmed", "not_registered": "NOT REGISTERED", "not_in_system": "not in your system",
-        "rules": [
-            ["Amount equals an invoice total (tolerance 0.01 or 0.1%)", f"+{_R.SCORE_AMOUNT}"],
-            ["Invoice number in the payment description or reference", f"+{_R.SCORE_REFERENCE}"],
-            ["Supplier name in the payment detail", f"+{_R.SCORE_PARTY}"],
-            ["Payment date inside the window (5 days before to 60 after the invoice)", f"+{_R.SCORE_DATE}"],
-            ["Payment date outside the window", f"-{_R.PENALTY_DATE}"],
-            ["Matched: minimum score and equal amount", f">= {_R.MATCH_THRESHOLD}"],
-            ["High confidence (otherwise medium)", f">= {_R.HIGH_CONFIDENCE}"],
-            ["Review: middle score, no equal amount, or a future-dated payment", f"{_R.REVIEW_THRESHOLD} to {_R.MATCH_THRESHOLD - 1}, or the rule"],
-            ["Assignment", "one to one, highest score first"],
-            ["Bank charge", "unmatched movement with commission, account maintenance, ITF, fees or interest"],
-        ],
-        "summary": "Reconciliation: {matched} matched, {review} to review, {pending} invoices pending payment, "
-                   "{unidentified} unidentified payments, {bank} bank charges.",
-        "report": "Report: {path}",
-        "criterion": "Criterion: matched with >= {threshold} points and an equal amount (high >= {high}); future-dated payments go to review.",
-        "cross": "Cross with your system: {validated} extracted invoice(s) confirmed, {missing} not registered.",
-        "confirmed_line": "☑ {number} confirmed in your system ({reasons})",
-        "missing_line": "⚠ {number} ({total}) arrived but is NOT registered in your system",
-        "matched_line": "✔ {number} ({total}) ↔ payment {amount} on {date} [{confidence}, {score} pts: {reasons}]",
-        "review_line": "🔎 Review: {number} ({total}) ↔ payment {amount} on {date} [{score} pts: {reasons}]",
-        "pending_line": "⏳ Pending: {number} · {issuer} · {total} {currency}",
-        "bank_line": "🏦 Bank charge: {detail} · {amount} on {date}",
-        "no_charge_line": "∅ No amount due: {number} · {issuer} · 0.00 {currency}",
-        "waiting": "Reconciliation on hold: missing {missing}.",
-        "deferred": "Reconciliation waits for your PC: it crosses with {sources}, which only the desktop can read.",
-        "missing_invoices": "invoices",
-        "missing_payments": "payments (receipts, bank statements or a registered source)",
-        "file": "Reconciliation",
-    },
-    "es": {
-        "sheets": {"matched": "Conciliados", "review": "Revisar", "pending": "Facturas pendientes", "unidentified": "Pagos sin identificar",
-                   "bank_charges": "Gastos bancarios", "no_charge": "Sin importe", "rules": "Criterios", "validation": "Validación"},
-        "matched": ["Factura", "Emisor", "Fecha factura", "Total factura", "Fecha pago", "Monto pago", "Referencia",
-                    "Detalle pago", "Puntaje", "Confianza", "Motivos", "Archivo factura", "Archivo pago"],
-        "review": ["Factura", "Total factura", "Monto pago", "Fecha pago", "Detalle pago", "Puntaje", "Motivos"],
-        "pending": ["Factura", "Emisor", "Receptor", "Fecha", "Total", "Moneda", "Archivo"],
-        "payments": ["Fecha", "Monto", "Tipo", "Referencia", "Detalle", "Archivo"],
-        "no_charge_header": ["Factura", "Emisor", "Fecha", "Total", "Moneda", "Archivo"],
-        "rules_header": ["Regla", "Puntos o umbral"],
-        "validation": ["Resultado", "Factura extraída", "Total extraído", "Archivo", "Factura registrada", "Total registrado", "Proveedor", "Motivos"],
-        "confirmed": "Confirmada", "not_registered": "NO REGISTRADA", "not_in_system": "no existe en tu sistema",
-        "rules": [
-            ["Monto igual a un total de la factura (tolerancia 0.01 o 0.1 %)", f"+{_R.SCORE_AMOUNT}"],
-            ["N° de factura en la descripción o referencia del pago", f"+{_R.SCORE_REFERENCE}"],
-            ["Nombre del proveedor en el detalle del pago", f"+{_R.SCORE_PARTY}"],
-            ["Fecha de pago dentro de la ventana (5 días antes a 60 después de la factura)", f"+{_R.SCORE_DATE}"],
-            ["Fecha de pago fuera de la ventana", f"-{_R.PENALTY_DATE}"],
-            ["Conciliada: puntaje mínimo y monto igual", f">= {_R.MATCH_THRESHOLD}"],
-            ["Confianza alta (si no, media)", f">= {_R.HIGH_CONFIDENCE}"],
-            ["Para revisar: puntaje intermedio, sin monto igual o pago con fecha futura", f"{_R.REVIEW_THRESHOLD} a {_R.MATCH_THRESHOLD - 1}, o la regla"],
-            ["Asignación", "uno a uno, de mayor a menor puntaje"],
-            ["Gasto bancario", "movimiento sin factura con comisión, mantenimiento de cuenta, ITF, portes o intereses"],
-        ],
-        "summary": "Conciliación: {matched} conciliadas, {review} para revisar, {pending} facturas pendientes de pago, "
-                   "{unidentified} pagos sin identificar, {bank} gastos bancarios.",
-        "report": "Reporte: {path}",
-        "criterion": "Criterio: conciliada con >= {threshold} puntos y el monto igual (alta >= {high}); los pagos con fecha futura van a revisión.",
-        "cross": "Cruce con tu sistema: {validated} factura(s) extraída(s) confirmada(s), {missing} no registrada(s).",
-        "confirmed_line": "☑ {number} confirmada en tu sistema ({reasons})",
-        "missing_line": "⚠ {number} ({total}) llegó pero NO está registrada en tu sistema",
-        "matched_line": "✔ {number} ({total}) ↔ pago {amount} del {date} [{confidence}, {score} pts: {reasons}]",
-        "review_line": "🔎 Revisar: {number} ({total}) ↔ pago {amount} del {date} [{score} pts: {reasons}]",
-        "pending_line": "⏳ Pendiente: {number} · {issuer} · {total} {currency}",
-        "bank_line": "🏦 Gasto bancario: {detail} · {amount} del {date}",
-        "no_charge_line": "∅ Sin importe a pagar: {number} · {issuer} · 0.00 {currency}",
-        "waiting": "Conciliación en espera: faltan {missing}.",
-        "deferred": "La conciliación espera a tu PC: cruza con {sources}, que solo el escritorio puede leer.",
-        "missing_invoices": "facturas",
-        "missing_payments": "pagos (comprobantes, estados de cuenta o una fuente registrada)",
-        "file": "Conciliacion",
-        "words": {
-            _R.REASON_AMOUNT: "monto", _R.REASON_NUMBER: "n° de factura", _R.REASON_TAX_ID: "RUC", _R.REASON_PARTY: "contraparte",
-            _R.REASON_DATE: "fecha", _R.REASON_LATE: "fecha fuera de plazo", _R.FUTURE_PAYMENT_REASON: "fecha de pago futura",
-            "high": "alta", "medium": "media", "incoming": "ingreso", "outgoing": "egreso",
-        },
-    },
-}
+
+def report_texts(texts: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Report texts (config/reports/reconciliation.json) with the configured scores written into the Criteria rows."""
+    scores = {
+        "score_amount": reconciliation.SCORE_AMOUNT, "score_reference": reconciliation.SCORE_REFERENCE,
+        "score_party": reconciliation.SCORE_PARTY, "score_date": reconciliation.SCORE_DATE, "penalty_date": reconciliation.PENALTY_DATE,
+        "match_threshold": reconciliation.MATCH_THRESHOLD, "match_threshold_below": reconciliation.MATCH_THRESHOLD - 1,
+        "review_threshold": reconciliation.REVIEW_THRESHOLD, "high_confidence": reconciliation.HIGH_CONFIDENCE,
+    }
+    for text in texts.values():
+        text["rules"] = [[label, value.format(**scores)] for label, value in text["rules"]]
+    return texts
+
+
+REPORT_TEXT: dict[str, dict[str, Any]] = report_texts(config_json("reports/reconciliation.json"))
 """Every text of the reconciliation result (Excel workbook, summary, Neon run summary) in English and Spanish."""
 
-DIRECTION_WORDS = {"ingreso": "incoming", "egreso": "outgoing"}
+DIRECTION_WORDS = module_value("documents_server", "direction_words")
 """Payment directions (stored in Spanish by the parsers) as English words."""
 
 _flow_schema_ready = False
@@ -379,7 +265,7 @@ async def extract_rows(path: Path, template: str) -> tuple[list[dict[str, Any]],
         logger.warning("Ignite API failed for %s (%s); using Gemini", path.name, exc)
     if vision.available() and template in TEMPLATE_FIELDS:
         prompt = f"Extrae del documento un JSON {{\"rows\": [...]}} con estos campos por fila: {TEMPLATE_FIELDS[template]}. Usa \"\" si falta."
-        answer = await vision.generate_json(path, prompt)
+        answer = await vision.generate_json(path, prompt, step="extract")
         rows = [row for row in answer.get("rows") or [] if isinstance(row, dict)]
         return rows, "gemini"
     return [], "ignite"
@@ -412,7 +298,7 @@ async def process_file(path: Path, doc_type: str = "auto", ledger: dict[str, Any
         entry["summary"] = "contrato analizado"
     elif kind == "imagen" and vision.available():
         prompt = "Describe en español qué hay en la imagen, lista objetos y personas visibles y transcribe cualquier texto. Máximo 8 líneas."
-        entry["summary"] = (await vision.generate(path, prompt))[:1500]
+        entry["summary"] = (await vision.generate(path, prompt, step="describe"))[:1500]
         entry["via"] = "gemini"
     ledger["documents"][sha] = entry
     if own_ledger:
@@ -761,7 +647,7 @@ async def analyze_image(path: str, question: str = "", doc_type: str = "") -> st
         entry = await process_file(target, doc_type)
         return f"{target.name} → {doc_type}:\n" + rows_text(entry.get("rows") or [])
     prompt = question or "Describe en español qué hay en la imagen, detecta objetos, personas, logotipos y transcribe cualquier texto visible."
-    return await vision.generate(target, prompt)
+    return await vision.generate(target, prompt, step="analyze")
 
 
 @server.tool(annotations=REVERSIBLE_WRITE)
@@ -872,7 +758,7 @@ async def complete_receipt(path: Path, rows: list[dict[str, Any]]) -> list[dict[
         return rows
     prompt = f"Extrae del comprobante un JSON {{\"rows\": [...]}} con estos campos: {TEMPLATE_FIELDS['Payment_Receipt']}. Usa \"\" si falta."
     try:
-        answer = await vision.generate_json(path, prompt)
+        answer = await vision.generate_json(path, prompt, step="complete")
     except ToolError as exc:
         logger.warning("Gemini could not complete receipt %s: %s", path.name, exc)
         return rows
@@ -892,7 +778,7 @@ async def complete_invoice(path: Path, rows: list[dict[str, Any]]) -> list[dict[
     prompt = (f"Extrae de la factura un JSON {{\"rows\": [...]}} con una fila por línea de detalle y estos campos: "
               f"{TEMPLATE_FIELDS['Invoice_Standard']}. Usa \"\" si falta.")
     try:
-        answer = await vision.generate_json(path, prompt)
+        answer = await vision.generate_json(path, prompt, step="complete")
     except ToolError as exc:
         logger.warning("Gemini could not complete invoice %s: %s", path.name, exc)
         return rows
@@ -905,7 +791,21 @@ async def complete_invoice(path: Path, rows: list[dict[str, Any]]) -> list[dict[
 
 
 async def flow_extract(conn: Any, path: Path, document_id: str, ledger: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    """Classify and extract one accepted attachment, store its extraction and return (kind, key fields)."""
+    """Classify and extract one accepted attachment, store its extraction and its processing statistics (every Ignite API
+    and Gemini call: tokens, durations, errors) and return (kind, key fields)."""
+    with usage.collecting() as calls:
+        try:
+            return await _flow_extract(conn, path, document_id, ledger)
+        finally:
+            if calls:
+                try:
+                    await asyncio.to_thread(flow_store.save_processing_stats, conn, document_id, calls)
+                except psycopg.Error as exc:
+                    logger.warning("Processing statistics of %s not saved: %s", path.name, exc)
+
+
+async def _flow_extract(conn: Any, path: Path, document_id: str, ledger: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """The work of `flow_extract` (its calls are collected by the caller)."""
     entry = await process_file(path, "auto", ledger)
     kind = entry["type"]
     if kind not in flow_store.PAYMENT_KINDS:
@@ -933,7 +833,7 @@ async def intake_email(conn: Any, ledger: dict[str, Any]) -> tuple[list[str], bo
     """Read new Gmail messages, filter them and extract the accepted attachments. Returns (lines, new payment docs, batch id).
 
     Where the mailbox stopped lives in Neon, shared by every node; a desktop's older local cursor seeds it once."""
-    key = f"{get_settings().smtp_user}/{payment_inbox.MAILBOX}"
+    key = f"{get_settings().smtp_user}/{payment_inbox.mailbox()}"
     state = await asyncio.to_thread(flow_store.load_mailbox_state, conn, key) or _load("payment_inbox.json", "mailbox")["mailbox"]
     messages = await asyncio.to_thread(payment_inbox.fetch_new, state)
     await asyncio.to_thread(flow_store.save_mailbox_state, conn, key, state)
@@ -954,7 +854,7 @@ async def intake_messages(conn: Any, ledger: dict[str, Any], fresh: list[Any], b
     lines, payment_docs = [], False
     folder = payment_inbox.intake_folder()
     for message in fresh:
-        record = {"message_id": message.message_id, "mailbox": payment_inbox.MAILBOX, "uid": message.uid, "sender": message.sender,
+        record = {"message_id": message.message_id, "mailbox": payment_inbox.mailbox(), "uid": message.uid, "sender": message.sender,
                   "subject": message.subject, "received_at": message.received_at, "batch_id": batch_id}
         if message.reject_reason:
             await asyncio.to_thread(flow_store.record_message, conn, {**record, "status": "rejected", "reject_reason": message.reject_reason})
@@ -1020,6 +920,18 @@ async def retry_stalled(conn: Any, ledger: dict[str, Any]) -> tuple[list[str], b
     return lines, payment_docs
 
 
+def adopted_call(row: dict[str, Any]) -> dict[str, Any]:
+    """Processing statistics of an extraction Ignite API made for another client (tokens and duration it recorded)."""
+    seconds = row.get("duration_seconds")
+    service_ms = int(float(seconds) * 1000) if seconds is not None else None
+    return {
+        "step": "extract", "service": ignite_client.IGNITE_SERVICE, "provider": row.get("llm_provider") or "",
+        "model": row.get("model_used") or "", "status": "ok", "input_tokens": row.get("prompt_tokens"),
+        "output_tokens": row.get("completion_tokens"), "total_tokens": row.get("total_tokens"),
+        "duration_ms": service_ms or 0, "service_duration_ms": service_ms,
+    }
+
+
 async def adopt_external(conn: Any) -> tuple[list[str], bool]:
     """Bring into the flow what Ignite API processed for other clients (e.g. Ignite Chat), via its RAG tables."""
     rows = await asyncio.to_thread(flow_store.external_extractions, conn, EXTERNAL_BATCH)
@@ -1040,6 +952,7 @@ async def adopt_external(conn: Any) -> tuple[list[str], bool]:
             "rows": extracted, "insights": insights(kind, extracted, fields), **fields,
         })
         await asyncio.to_thread(flow_store.set_document_status, conn, document_id, "extracted")
+        await asyncio.to_thread(flow_store.save_processing_stats, conn, document_id, [adopted_call(row)], "api")
         if kind in flow_store.PAYMENT_KINDS:
             payment_docs = True
             lines.append(flow_line(row.get("file_name") or "document", kind, fields) + " (processed in Ignite API / Ignite Chat)")

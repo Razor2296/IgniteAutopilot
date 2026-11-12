@@ -15,34 +15,34 @@ from typing import Any
 import httpx
 from mcp.server.mcpserver.exceptions import ToolError
 
+from backend.core.module_config import config_text, module_value
 from backend.core.settings import GEMINI_KEY_ENV
+from mcp_servers.business import usage
 
 VISION_MODEL_ENV = "AUTOPILOT_VISION_MODEL"
 """Env var with the Gemini model for documents and images (set in the MCP registry)."""
 
-DEFAULT_VISION_MODEL = "gemini-3.8-flash"
+DEFAULT_VISION_MODEL = module_value("vision", "default_vision_model")
 """Model used when the registry does not set AUTOPILOT_VISION_MODEL."""
 
 logger = logging.getLogger("autopilot.mcp.documents.vision")
 
-GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+GEMINI_URL = module_value("vision", "gemini_url")
 """Gemini generateContent endpoint."""
 
-MAX_INLINE_BYTES = 18 * 1024 * 1024
+MAX_INLINE_BYTES = module_value("vision", "max_inline_bytes")
 """Largest file sent inline to Gemini."""
 
-HTTP_TIMEOUT_SECONDS = 120
+HTTP_TIMEOUT_SECONDS = module_value("vision", "http_timeout_seconds")
 """Timeout of one Gemini call."""
 
-INLINE_MIME_PREFIXES = ("image/", "application/pdf", "text/")
+INLINE_MIME_PREFIXES = tuple(module_value("vision", "inline_mime_prefixes"))
 """File types Gemini reads inline."""
 
-CONTRACT_PROMPT = """Eres un analista legal. Extrae del contrato adjunto un JSON con estas claves exactas:
-tipo (p. ej. arrendamiento, servicios, compraventa, laboral, confidencialidad, otro), partes (lista de nombres),
-objeto (una frase), fecha_inicio y fecha_fin (DD/MM/YYYY o ""), renovacion_automatica (true/false),
-preaviso_dias (número o null), monto (texto con moneda o ""), periodicidad_pago (texto o ""),
-obligaciones_clave (lista corta), penalidades (texto corto o ""), riesgos (lista corta de cláusulas a vigilar).
-Si un dato no aparece usa "" o null. Responde solo el JSON."""
+GEMINI_SERVICE = module_value("vision", "service_name")
+"""Service (and provider) name stored in the processing statistics for Gemini calls."""
+
+CONTRACT_PROMPT = config_text("prompts/vision_contract.md")
 """Instruction for general contract extraction."""
 
 
@@ -71,30 +71,40 @@ def _inline_part(path: Path) -> dict[str, Any]:
     return {"inline_data": {"mime_type": mime, "data": base64.b64encode(data).decode("ascii")}}
 
 
-async def generate(path: Path, prompt: str, as_json: bool = False) -> str:
-    """Send one file plus a prompt to Gemini and return the text answer."""
+async def generate(path: Path, prompt: str, as_json: bool = False, step: str = "generate") -> str:
+    """Send one file plus a prompt to Gemini and return the text answer.
+
+    Records the call as `step` (tokens from `usageMetadata`, duration, or the error) in the current usage collector."""
     key = os.getenv(GEMINI_KEY_ENV, "").strip()
     if not key:
         raise ToolError("Falta GEMINI-API-KEY para analizar documentos e imágenes.")
     body: dict[str, Any] = {"contents": [{"role": "user", "parts": [_inline_part(path), {"text": prompt}]}]}
     if as_json:
         body["generationConfig"] = {"responseMimeType": "application/json"}
+    model, start = _model(), usage.started()
     try:
         async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SECONDS) as client:
-            response = await client.post(GEMINI_URL.format(model=_model()), json=body, headers={"x-goog-api-key": key})
+            response = await client.post(GEMINI_URL.format(model=model), json=body, headers={"x-goog-api-key": key})
     except httpx.HTTPError as exc:
+        usage.record(step, GEMINI_SERVICE, start, provider=GEMINI_SERVICE, model=model, error=str(exc))
         raise ToolError(f"No pude contactar Gemini: {exc}") from exc
     if response.status_code >= 400:
         logger.error("Gemini HTTP %s: %s", response.status_code, response.text[:300])
+        usage.record(step, GEMINI_SERVICE, start, provider=GEMINI_SERVICE, model=model, error=f"HTTP {response.status_code}")
         raise ToolError(f"Gemini respondió {response.status_code}.")
-    candidates = response.json().get("candidates") or []
+    data = response.json()
+    meta = data.get("usageMetadata") or {}
+    outputs = (meta.get("candidatesTokenCount") or 0) + (meta.get("thoughtsTokenCount") or 0) if meta else None
+    usage.record(step, GEMINI_SERVICE, start, provider=GEMINI_SERVICE, model=model, input_tokens=meta.get("promptTokenCount"),
+                 output_tokens=outputs, total_tokens=meta.get("totalTokenCount"))
+    candidates = data.get("candidates") or []
     parts = ((candidates[0].get("content") or {}).get("parts") or []) if candidates else []
     return "".join(part.get("text", "") for part in parts).strip()
 
 
-async def generate_json(path: Path, prompt: str) -> dict[str, Any]:
+async def generate_json(path: Path, prompt: str, step: str = "generate") -> dict[str, Any]:
     """Like `generate`, parsing a JSON object answer (empty dict when unparseable)."""
-    text = await generate(path, prompt, as_json=True)
+    text = await generate(path, prompt, as_json=True, step=step)
     try:
         value = json.loads(text.strip().removeprefix("```json").removesuffix("```"))
     except ValueError:
@@ -106,11 +116,12 @@ async def generate_json(path: Path, prompt: str) -> dict[str, Any]:
 async def classify(path: Path, labels: dict[str, str]) -> str:
     """Return the label (key of `labels`) that best describes the file."""
     options = "\n".join(f"- {key}: {description}" for key, description in labels.items())
-    answer = await generate_json(path, f"Clasifica el archivo adjunto en UNA de estas categorías:\n{options}\nResponde JSON {{\"tipo\": \"<clave>\"}}.")
+    answer = await generate_json(path, f"Clasifica el archivo adjunto en UNA de estas categorías:\n{options}\nResponde JSON {{\"tipo\": \"<clave>\"}}.",
+                                 step="classify")
     label = str(answer.get("tipo", "")).strip()
     return label if label in labels else "otro"
 
 
 async def extract_contract(path: Path) -> dict[str, Any]:
     """Extract the key terms of any contract with Gemini."""
-    return await generate_json(path, CONTRACT_PROMPT)
+    return await generate_json(path, CONTRACT_PROMPT, step="contract")

@@ -15,7 +15,9 @@ from pathlib import Path
 from dotenv import dotenv_values, set_key
 from pydantic import BaseModel, Field
 
-from backend.core.logging_setup import data_dir, get_logger
+from backend.core.logging_setup import get_logger
+from backend.core.module_config import module_value
+from backend.core.paths import APP_DIR, CONFIG_DIR, data_dir
 
 LANGUAGE_ENV = "AUTOPILOT_LANGUAGE"
 """Env var with the user's language; the installer's choice is written to the user `.env` under this name."""
@@ -46,44 +48,19 @@ SMTP_PASSWORD_ENV = "AUTOPILOT_SMTP_PASSWORD"  # noqa: S105 — an env var name,
 
 logger = get_logger("settings")
 
-APP_DIR = Path(__file__).resolve().parents[2]
-"""The `app/` folder (backend, server, mcp_servers, frontend, config)."""
-
-CONFIG_DIR = APP_DIR / "config"
-"""Folder with the versioned non-secret configuration."""
-
-DESKTOP_REGISTRY_NAME = "mcp_servers.json"
+DESKTOP_REGISTRY_NAME = module_value("settings", "desktop_registry_name")
 """Default (desktop) MCP registry."""
 
-REMOTE_REGISTRY_NAME = "mcp_servers.remote.json"
+REMOTE_REGISTRY_NAME = module_value("settings", "remote_registry_name")
 """Overlay of the desktop registry in remote mode: the payment-flow intake on the cloud node, the rest on the PC."""
 
-SECRET_ENV_TO_VAULT = {
-    "AUTOPILOT_CLOUD_TOKEN": "AUTOPILOT-ENGINE-TOKEN",
-    ANTHROPIC_KEY_ENV: "ANTHROPIC-API-KEY",
-    GEMINI_KEY_ENV: "GEMINI-API-KEY",
-    DATABASE_URL_ENV: "AUTOPILOT-DATABASE-URL",
-    "IGNITE_API_KEY": "IGNITE-API-KEY",
-    AZURE_OPENAI_KEY_ENV: "AZURE-OPENAI-API-KEY",
-    AZURE_OPENAI_ENDPOINT_ENV: "AZURE-OPENAI-ENDPOINT",
-    SMTP_PASSWORD_ENV: "AUTOPILOT-SMTP-PASSWORD",
-    "SPOTIFY_CLIENT_ID": "SPOTIFY-CLIENT-ID",
-    "APPLE_MUSIC_TEAM_ID": "APPLE-MUSIC-TEAM-ID",
-    "APPLE_MUSIC_KEY_ID": "APPLE-MUSIC-KEY-ID",
-    "APPLE_MUSIC_PRIVATE_KEY": "APPLE-MUSIC-PRIVATE-KEY",
-    "STEAM_API_KEY": "STEAM-API-KEY",
-    "GROK_API_KEY": "GROK-API-KEY",
-    "DEEPSEEK_API_KEY": "DEEPSEEK-API-KEY",
-}
+SECRET_ENV_TO_VAULT = module_value("settings", "secret_vault_names")
 """Secret env names and the Key Vault secret each one falls back to."""
 
-AZ_TIMEOUT_SECONDS = 30
+AZ_TIMEOUT_SECONDS = module_value("settings", "az_timeout_seconds")
 """Timeout for one `az keyvault secret show` call."""
 
-AZ_INSTALL_PATHS = (
-    r"C:\Program Files\Microsoft SDKs\Azure\CLI2\wbin\az.cmd",
-    r"C:\Program Files (x86)\Microsoft SDKs\Azure\CLI2\wbin\az.cmd",
-)
+AZ_INSTALL_PATHS = tuple(module_value("settings", "az_install_paths"))
 """Where the Azure CLI MSI installs `az.cmd`; used when it was installed after the engine started (stale PATH)."""
 
 INSTALL_LANGUAGE_FILE = "install_language"
@@ -210,6 +187,8 @@ class Settings(BaseModel):
     smtp_port: int = Field(description="SMTP port (STARTTLS).")
     smtp_user: str = Field(description="SMTP login (Gmail address).")
     imap_host: str = Field(description="IMAP server used by the email MCP server.")
+    imap_mailbox: str = Field(description="Mailbox folder read by the email tools and the payment intake (Gmail's spam folder is never read).")
+    email_subject_prefix: str = Field(description="Prefix of every email Autopilot sends (notifications, reports, notes to the user).")
     stt_model: str = Field(description="Gemini model that transcribes voice notes.")
     embedding_model: str = Field(description="Gemini embedding model for the Neon RAG.")
     embedding_dim: int = Field(description="Embedding dimension stored in pgvector.")
@@ -271,6 +250,8 @@ def get_settings() -> Settings:
         smtp_port=_env_int("AUTOPILOT_SMTP_PORT", 587),
         smtp_user=os.getenv("AUTOPILOT_SMTP_USER", os.getenv("AUTOPILOT_USER_EMAIL", "")),
         imap_host=os.getenv("AUTOPILOT_IMAP_HOST", "imap.gmail.com"),
+        imap_mailbox=os.getenv("AUTOPILOT_IMAP_MAILBOX", "INBOX"),
+        email_subject_prefix=os.getenv("AUTOPILOT_EMAIL_SUBJECT_PREFIX", "[Ignite Autopilot]"),
         stt_model=os.getenv("AUTOPILOT_STT_MODEL", "gemini-3.8-flash"),
         embedding_model=os.getenv("AUTOPILOT_EMBEDDING_MODEL", "gemini-embedding-001"),
         embedding_dim=_env_int("AUTOPILOT_EMBEDDING_DIM", 768),

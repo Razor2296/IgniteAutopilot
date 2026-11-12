@@ -1,6 +1,7 @@
 """Code-quality ratchet: logger in every module, docstrings everywhere, constants documented, no print()."""
 
 import ast
+import json
 import logging
 from pathlib import Path
 
@@ -203,6 +204,165 @@ def test_env_names_are_constants_below_the_imports(path):
     the value is still read when used (config layers, Key Vault and tests set the environment after import)."""
     offenders = env_literals_in_functions(path)
     assert not offenders, f"{path.name}: move these env names to constants below the imports: {offenders}"
+
+
+CODE_INVARIANTS = {
+    ("server/main.py", "MIN_TOKEN_CHARS"): "security floor of the engine token; configuration must not lower it",
+    ("server/main.py", "TOKEN_FILE_NAME"): "contract with the desktop launcher, which reads the same token file",
+    ("server/main.py", "TOKEN_HEADER"): "HTTP contract shared by the window bridge, the desktops and the cloud gateway",
+    ("server/main.py", "ENGINE_VERSION"): "version of this code, not a setting",
+    ("backend/tools/mcp_gateway.py", "TOKEN_HEADER"): "same HTTP header contract, ASGI byte form",
+    ("backend/core/runtime.py", "RUN_MODULE_FLAG"): "command-line contract between the launcher, the registry and the exe",
+    ("backend/core/runtime.py", "ENGINE_FLAG"): "command-line contract with the installer's autostart entry",
+    ("desktop/autopilot.py", "ALLOWED_MODULE_PREFIXES"): "security allowlist of modules the exe may run",
+    ("backend/tools/mcp_host.py", "CHILD_ENV_ALLOWLIST"): "security list: secrets never leak to MCP servers through it",
+    ("backend/tools/mcp_host.py", "QUALIFIED_SEPARATOR"): "tool-name format the models and the UI parse",
+    ("backend/tools/mcp_host.py", "NO_OUTPUT"): "sentinel the watchers compare against",
+    ("backend/tools/mcp_host.py", "PLAIN_SUMMARY_ARG"): "argument name contract between the host and the agent",
+    ("mcp_servers/core/system_server.py", "PROTECTED_PROCESSES"): "security list of processes never killed",
+    ("mcp_servers/shared/secure_store.py", "ENTROPY"): "DPAPI entropy; changing it makes every stored token unreadable",
+    ("mcp_servers/business/payment_inbox.py", "DEFENDER_THREAT_EXIT"): "MpCmdRun exit-code protocol",
+    ("mcp_servers/business/payment_inbox.py", "CLAMSCAN_THREAT_EXIT"): "clamscan exit-code protocol",
+    ("mcp_servers/apps/steam_session.py", "PLATFORM_STEAM_CLIENT"): "Steam API enum",
+    ("mcp_servers/apps/steam_session.py", "ERESULT_OK"): "Steam API enum",
+    ("mcp_servers/apps/steam_server.py", "STEAM_ID64_BASE"): "SteamID64 arithmetic",
+    ("mcp_servers/business/office_server.py", "WORD_PDF_FORMAT"): "Microsoft Office COM enum",
+    ("mcp_servers/business/office_server.py", "EXCEL_PDF_FORMAT"): "Microsoft Office COM enum",
+    ("mcp_servers/business/office_server.py", "POWERPOINT_PDF_FORMAT"): "Microsoft Office COM enum",
+    ("mcp_servers/business/flow_store.py", "DOCUMENT_STATUSES"): "data contract: CHECK constraint of ignite_flow.documents",
+    ("mcp_servers/business/flow_store.py", "REJECT_REASONS"): "data contract: CHECK constraints of ignite_flow",
+    ("mcp_servers/business/flow_store.py", "PAYMENT_KINDS"): "data contract: kinds stored in ignite_flow and read by dbt",
+    ("mcp_servers/business/flow_store.py", "SEARCH_PATH"): "data contract: the Neon schemas of the flow",
+    ("backend/tools/memory.py", "SEARCH_PATH"): "data contract: the Neon schemas of the memory",
+    ("mcp_servers/media/spotify_server.py", "MAX_ITEMS_PER_ADD"): "Spotify Web API limit per request",
+    ("mcp_servers/media/apple_music_server.py", "MAX_TRACKS_PER_ADD"): "Apple Music API limit per request",
+    ("backend/core/paths.py", "DATA_FOLDER_NAME"): "bootstrap: needed to find the per-machine configuration itself",
+    ("backend/core/module_config.py", "MODULES_FILE"): "bootstrap: the name of the configuration file itself",
+    ("backend/core/settings.py", "INSTALL_LANGUAGE_FILE"): "contract with the Inno Setup installer, which writes this marker",
+    ("backend/core/settings.py", "INSTALL_LANGUAGES"): "contract with the installer's language choices",
+    ("mcp_servers/business/documents_server.py", "LOCAL_SOURCE_PREFIXES"): "syntax of source locations parsed by the code",
+    ("mcp_servers/business/database_server.py", "READ_PREFIXES"): "security: the read-only SQL validator",
+    ("backend/core/setup_check.py", "PROVIDER_SECRETS"): "env var names (configuration keys themselves)",
+    ("backend/processors/agent.py", "ACTION_STATUS_KEYS"): "code ↔ i18n key mapping",
+    ("backend/processors/agent.py", "RUN_OUTCOME_KEYS"): "code ↔ i18n key mapping",
+    ("backend/processors/brains.py", "PROVIDERS"): "providers that have a brain class in this code",
+    ("mcp_servers/business/reconciliation.py", "NO_CHARGE_TOTAL"): "rounding fact: a total below half a cent prints as 0.00",
+    ("mcp_servers/business/reconciliation.py", "REASON_AMOUNT"): "data contract: reason codes stored in Neon",
+    ("mcp_servers/business/reconciliation.py", "REASON_NUMBER"): "data contract: reason codes stored in Neon",
+    ("mcp_servers/business/reconciliation.py", "REASON_TAX_ID"): "data contract: reason codes stored in Neon",
+    ("mcp_servers/business/reconciliation.py", "REASON_PARTY"): "data contract: reason codes stored in Neon",
+    ("mcp_servers/business/reconciliation.py", "REASON_DATE"): "data contract: reason codes stored in Neon",
+    ("mcp_servers/business/reconciliation.py", "REASON_LATE"): "data contract: reason codes stored in Neon",
+    ("mcp_servers/business/reconciliation.py", "FUTURE_PAYMENT_REASON"): "data contract: reason codes stored in Neon",
+    ("backend/core/attachments.py", "UNSAFE_NAME_CHARS"): "security: characters never allowed in a saved file name",
+    ("backend/core/runs.py", "SAFE_ID"): "security: id format accepted in file paths",
+    ("backend/tools/mcp_host.py", "_SAFE_NAME"): "tool-name characters the model APIs accept",
+    ("backend/voice/voice_processor.py", "VOICE_ID"): "security: voice-note id format accepted in file paths",
+    ("mcp_servers/business/database_server.py", "WRITE_KEYWORDS"): "security: the read-only SQL validator",
+    ("mcp_servers/business/database_server.py", "SAFE_NAME"): "security: identifiers accepted in generated SQL",
+    ("mcp_servers/business/documents_server.py", "SQL_IDENTIFIER"): "security: identifiers accepted in generated SQL",
+    ("backend/core/paths.py", "CONFIG_DIR"): "bootstrap: where the configuration itself lives",
+    ("backend/core/runtime.py", "FROZEN"): "Python runtime fact (PyInstaller sets sys.frozen)",
+    ("backend/core/settings.py", "NO_WINDOW"): "Windows API flag",
+    ("mcp_servers/shared/common.py", "NO_WINDOW"): "Windows API flag",
+    ("mcp_servers/core/system_server.py", "UNINSTALL_KEYS"): "Windows registry locations of installed programs",
+}
+"""Literal module constants that stay in code on purpose — protocol facts, data contracts, security lists and the
+configuration's own bootstrap — each with its reason. Everything else comes from app/config."""
+
+MODULES_JSON = APP_DIR / "config" / "modules.json"
+"""The versioned per-module configuration."""
+
+CONFIG_RESOURCE_DIRS = ("prompts", "sql", "templates", "reports")
+"""Folders of text resources under app/config (each file must be read by some module)."""
+
+CONFIG_READERS = ("config_text", "config_json")
+"""Functions that read a text resource under app/config."""
+
+
+def literal_data(node: ast.AST) -> bool:
+    """True for pure literal data: constants, containers of them, arithmetic of numbers, f-strings without names."""
+    if isinstance(node, ast.Constant):
+        return True
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        return all(literal_data(element) for element in node.elts)
+    if isinstance(node, ast.Dict):
+        return all(key is not None and literal_data(key) for key in node.keys) and all(literal_data(v) for v in node.values)
+    if isinstance(node, ast.BinOp):
+        return literal_data(node.left) and literal_data(node.right)
+    if isinstance(node, ast.JoinedStr):
+        return all(isinstance(part, ast.Constant) for part in node.values)
+    return False
+
+
+def has_text(node: ast.AST) -> bool:
+    """True when the expression embeds a string literal (texts belong in app/config, not in code)."""
+    return any(isinstance(child, ast.Constant) and isinstance(child.value, str) and child.value.strip() for child in ast.walk(node))
+
+
+def hardcoded_constants(path: Path) -> list[str]:
+    """Module-level UPPER_CASE constants holding literal data, or text inside a computed value, outside CODE_INVARIANTS.
+
+    Env var names (`*_ENV`) are the configuration keys themselves and stay in code."""
+    relative = path.relative_to(APP_DIR).as_posix()
+    found = []
+    for node in parse(path).body:
+        target = node.targets[0] if isinstance(node, ast.Assign) and len(node.targets) == 1 else getattr(node, "target", None)
+        value = getattr(node, "value", None)
+        if not isinstance(target, ast.Name) or value is None or not target.id.isupper():
+            continue
+        if target.id.endswith("_ENV") or (relative, target.id) in CODE_INVARIANTS:
+            continue
+        reads_config = any(isinstance(n, ast.Call) and dotted(n.func) in ("module_value", *CONFIG_READERS) for n in ast.walk(value))
+        if literal_data(value) or (has_text(value) and not reads_config):
+            found.append(f"{target.id}:{node.lineno}")
+    return found
+
+
+def string_calls(name: str) -> list[tuple[str, ...]]:
+    """Literal string arguments of every call to `name` in the production layers."""
+    found = []
+    for path in production_files():
+        for node in ast.walk(parse(path)):
+            if isinstance(node, ast.Call) and dotted(node.func) == name and node.args \
+                    and all(isinstance(arg, ast.Constant) and isinstance(arg.value, str) for arg in node.args):
+                found.append(tuple(arg.value for arg in node.args))
+    return found
+
+
+@pytest.mark.parametrize("path", production_files(), ids=lambda p: str(p.relative_to(APP_DIR)))
+def test_no_hardcoded_values_in_modules(path):
+    """Owner rule (2026-11-12): every value a module uses — numbers, texts, lists, mappings, URLs, styles, prompts, SQL —
+    comes from app/config (modules.json, prompts/, sql/, templates/, reports/, i18n.json) or autopilot.env; only the
+    documented CODE_INVARIANTS and env var names stay as literals."""
+    offenders = hardcoded_constants(path)
+    assert not offenders, f"{path.name}: move to app/config (module_value / config_text / config_json): {offenders}"
+
+
+def test_modules_json_and_the_code_agree():
+    """Every module_value() reference exists in modules.json and every key in modules.json is used by some module."""
+    table = json.loads(MODULES_JSON.read_text(encoding="utf-8"))
+    keys = {(section, key) for section, values in table.items() for key in values}
+    used = set(string_calls("module_value"))
+    assert used - keys == set(), f"referenced but missing in modules.json: {sorted(used - keys)}"
+    assert keys - used == set(), f"in modules.json but unused: {sorted(keys - used)}"
+
+
+def test_config_resources_exist_and_are_used():
+    """Every config_text/config_json resource exists, and every prompt, SQL, template and report file is read by some module."""
+    used = {args[0] for reader in CONFIG_READERS for args in string_calls(reader)}
+    missing = [resource for resource in used if not (APP_DIR / "config" / resource).is_file()]
+    assert not missing, f"missing config resources: {missing}"
+    files = {path.relative_to(APP_DIR / "config").as_posix() for folder in CONFIG_RESOURCE_DIRS
+             for path in (APP_DIR / "config" / folder).rglob("*") if path.is_file()}
+    assert files - used == set(), f"config resources nobody reads: {sorted(files - used)}"
+
+
+def test_code_invariants_are_still_in_the_code():
+    """Every documented invariant still exists (a stale exception would hide a new literal)."""
+    for (relative, name), reason in CODE_INVARIANTS.items():
+        assert any(isinstance(n, (ast.Assign, ast.AnnAssign)) and name in {getattr(t, "id", "") for t in getattr(n, "targets", [getattr(n, "target", None)])}
+                   for n in parse(APP_DIR / relative).body), f"{relative}:{name} ({reason}) no longer exists"
 
 
 @pytest.mark.parametrize("path", python_files(), ids=lambda p: str(p.relative_to(APP_DIR)))

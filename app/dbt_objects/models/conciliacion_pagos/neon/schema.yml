@@ -40,6 +40,38 @@ models:
     columns:
       - name: ignite_extraction_id
         data_tests: [unique, not_null]
+  - name: stg_flow__estadisticas
+    description: "One row per Ignite API / Gemini call made for a flow document."
+    columns:
+      - name: estadistica_id
+        data_tests: [unique, not_null]
+      - name: estado
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["ok", "error"]
+
+  - name: rpt_flow_estadisticas
+    description: "Processing statistics per day, service, provider, model and step: calls, errors, tokens in/out/total, durations."
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [dia, servicio, proveedor, modelo, paso]
+    columns:
+      - name: llamadas
+        data_tests: [not_null]
+  - name: rpt_flow_archivos
+    description: "Every received file: metadata (extension, media category, size in MB, SHA-256), repeats avoided and processing cost."
+    columns:
+      - name: documento_id
+        data_tests: [unique, not_null]
+      - name: sha256
+        data_tests: [unique, not_null]
+      - name: categoria_medio
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["image", "video", "audio", "pdf", "office", "spreadsheet", "text", "other"]
 
   - name: rpt_flow_documentos
     description: "Every flow document: origin, sender, extracted data and whether Ignite API's RAG has it."

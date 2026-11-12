@@ -19,6 +19,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
+from backend.core.module_config import module_value
 from backend.core.settings import DATABASE_URL_ENV
 from mcp_servers.shared.common import NO_WINDOW, confine, setup_server_logging
 
@@ -49,16 +50,16 @@ REVERSIBLE_WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=False,
 DESTRUCTIVE = ToolAnnotations(read_only_hint=False, destructive_hint=True)
 """Statements that change data or schema (policy: approval)."""
 
-MAX_ROWS = 500
+MAX_ROWS = module_value("database_server", "max_rows")
 """Upper bound of rows returned by one query."""
 
-CELL_CHARS = 200
+CELL_CHARS = module_value("database_server", "cell_chars")
 """Cells longer than this are truncated in results."""
 
-CONNECT_TIMEOUT_SECONDS = 8
+CONNECT_TIMEOUT_SECONDS = module_value("database_server", "connect_timeout_seconds")
 """Timeout to open a database connection."""
 
-SQLSERVER_DRIVERS = ("ODBC Driver 18 for SQL Server", "ODBC Driver 17 for SQL Server", "SQL Server")
+SQLSERVER_DRIVERS = tuple(module_value("database_server", "sqlserver_drivers"))
 """ODBC drivers tried in order for SQL Server."""
 
 READ_PREFIXES = ("select", "with", "explain", "show", "values", "table")

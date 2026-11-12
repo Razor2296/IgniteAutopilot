@@ -20,7 +20,8 @@ from fastapi.responses import JSONResponse
 from backend.core.activity import ActivityLog
 from backend.core.attachments import AttachmentError, grant, save_upload
 from backend.core.i18n import set_language, tr
-from backend.core.logging_setup import configure_logging, data_dir, get_logger
+from backend.core.logging_setup import configure_logging, get_logger
+from backend.core.paths import data_dir
 from backend.core.runs import RunStore, ThreadStore, is_safe_id, new_id
 from backend.core.schemas import ApprovalDecision, AttachRequest, LanguageRequest, RunRequest, TranscribeRequest, UploadRequest
 from backend.core.settings import get_settings, load_mcp_registry

@@ -161,11 +161,13 @@ PRIMARY_KEYS = {
     "neon": {"stg_flow__documentos": "documento_id", "stg_flow__extracciones": "extraccion_id", "stg_flow__mensajes": "mensaje_id",
              "stg_flow__lotes": "lote_id", "stg_flow__cruces": "cruce_id", "stg_flow__fuentes": "fuente_id",
              "stg_ignite__extracciones": "ignite_extraction_id", "rpt_flow_documentos": "documento_id",
-             "rpt_flow_cruce_erp": "cruce_id", "rpt_flow_lotes": "lote_id"},
+             "rpt_flow_cruce_erp": "cruce_id", "rpt_flow_lotes": "lote_id",
+             "stg_flow__estadisticas": "estadistica_id", "rpt_flow_archivos": "documento_id"},
 }
 """Primary key every model must expose and test (unique), so a duplicated row fails dbt build."""
 
-COMPOSITE_KEYS = {"erp": {"rpt_antiguedad_saldos": "[ruc, moneda]"}, "neon": {}}
+COMPOSITE_KEYS = {"erp": {"rpt_antiguedad_saldos": "[ruc, moneda]"},
+                  "neon": {"rpt_flow_estadisticas": "[dia, servicio, proveedor, modelo, paso]"}}
 """Models keyed by several columns (tested with unique_combination)."""
 
 NATURAL_KEYS = {

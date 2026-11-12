@@ -14,6 +14,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
+from backend.core.module_config import module_value
 from mcp_servers.shared.common import NO_WINDOW, setup_server_logging
 
 logger = setup_server_logging("whatsapp")
@@ -28,7 +29,7 @@ EXTERNAL = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_wo
 """Opening a chat with a pre-filled message (policy: approval)."""
 
 # Shell AppsFolder id for WhatsApp Desktop (Store / sideload package family).
-WHATSAPP_APPX = "shell:AppsFolder\\5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App"
+WHATSAPP_APPX = module_value("whatsapp_server", "whatsapp_appx")
 """UWP AppsFolder path for WhatsApp Desktop on this PC."""
 
 server = MCPServer("whatsapp", instructions="WhatsApp Desktop on this PC: open the app and draft chats via deep links.")

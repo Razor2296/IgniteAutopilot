@@ -25,6 +25,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
+from backend.core.module_config import module_value
 from mcp_servers.shared.common import server_data_dir, setup_server_logging
 from mcp_servers.shared.secure_store import load_json, save_json
 
@@ -45,29 +46,25 @@ OWN_ACCOUNT_WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=False
 DESTRUCTIVE = ToolAnnotations(read_only_hint=False, destructive_hint=True)
 """Removing music or playlists (policy: approval)."""
 
-API = "https://api.spotify.com/v1"
+API = module_value("spotify_server", "api")
 """Spotify Web API base URL."""
 
-AUTHORIZE_URL = "https://accounts.spotify.com/authorize"
+AUTHORIZE_URL = module_value("spotify_server", "authorize_url")
 """OAuth authorization endpoint."""
 
-TOKEN_URL = "https://accounts.spotify.com/api/token"  # noqa: S105
+TOKEN_URL = module_value("spotify_server", "token_url")
 """OAuth token endpoint (PKCE: no client secret)."""
 
-DEFAULT_REDIRECT_URI = "http://127.0.0.1:8766/callback"
+DEFAULT_REDIRECT_URI = module_value("spotify_server", "default_redirect_uri")
 """Loopback redirect registered in the Spotify dashboard."""
 
-SCOPES = (
-    "user-read-private user-read-email user-top-read user-library-read user-read-recently-played "
-    "playlist-read-private playlist-read-collaborative playlist-modify-private playlist-modify-public "
-    "user-read-playback-state user-modify-playback-state user-read-currently-playing"
-)
+SCOPES = module_value("spotify_server", "scopes")
 """Permissions requested at login."""
 
-LOGIN_TIMEOUT_SECONDS = 180
+LOGIN_TIMEOUT_SECONDS = module_value("spotify_server", "login_timeout_seconds")
 """How long the server waits for the user to authorize in the browser."""
 
-HTTP_TIMEOUT_SECONDS = 30
+HTTP_TIMEOUT_SECONDS = module_value("spotify_server", "http_timeout_seconds")
 """Timeout of one Web API call."""
 
 MAX_ITEMS_PER_ADD = 100

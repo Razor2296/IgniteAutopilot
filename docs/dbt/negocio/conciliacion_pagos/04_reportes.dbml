@@ -1,0 +1,148 @@
+// Ignite · dbt · NEGOCIO · caso conciliacion_pagos · 4 · Reportes
+// Vistas rpt_*: lo que leen las personas, Ignite Autopilot y los procedimientos.
+// GENERADO desde 00_caso_completo.dbml con scripts/docs/generate_negocio_layers.py: no editar a mano.
+// En gris (#9E9E9E) las tablas de otras capas con las que esta capa se relaciona (solo esas columnas).
+// Ver en https://dbdiagram.io (pegar el archivo).
+
+Project conciliacion_pagos_04_reportes {
+  database_type: 'SQL Server'
+  Note: 'Conciliación de pagos — 4 · Reportes: Vistas rpt_*: lo que leen las personas, Ignite Autopilot y los procedimientos.'
+}
+
+Table rpt.rpt_conciliacion [headercolor: #43A047] {
+  orden int
+  resultado_codigo nvarchar [not null, note: 'MATCHED | REVIEW_FUTURE_DATE | OVERDUE | PENDING | UNIDENTIFIED | BANK_CHARGE (estable, para filtros)']
+  resultado nvarchar [not null, note: 'Texto legible (report_language)']
+  criterio nvarchar
+  ruc char(11)
+  proveedor nvarchar(200)
+  factura nvarchar(20)
+  fecha_emision date
+  fecha_vencimiento date
+  moneda char(3)
+  subtotal decimal(18,2)
+  igv decimal(18,2)
+  total decimal(18,2)
+  estado_erp nvarchar(20)
+  fecha_pago_banco date
+  monto_banco decimal(18,2)
+  referencia_banco nvarchar(60)
+  detalle_banco nvarchar(300)
+  banco nvarchar(60)
+  numero_cuenta nvarchar(40)
+  dias_hasta_pago int
+  dias_vencida int
+  saldo_pendiente decimal(18,2)
+  palabra_gasto nvarchar(100) [note: 'Palabra que convirtió el egreso en gasto bancario (BANK_CHARGE); nula en las demás filas']
+  factura_id int [unique, note: 'PK de las filas de factura (nulo en egresos sin factura)']
+  movimiento_id int [unique, note: 'Cada egreso aparece una vez']
+  Note: 'El reporte de conciliación: cada factura y cada egreso sin factura.'
+}
+
+Table rpt.rpt_resumen_conciliacion [headercolor: #43A047] {
+  resultado_codigo nvarchar [pk]
+  resultado nvarchar
+  cantidad int
+  total_facturas decimal(18,2)
+  total_banco decimal(18,2)
+  saldo_pendiente decimal(18,2)
+  Note: 'Cantidad y montos por resultado.'
+}
+
+Table rpt.rpt_facturas_por_vencer [headercolor: #43A047] {
+  ruc char(11)
+  proveedor nvarchar(200)
+  factura nvarchar(20)
+  fecha_emision date
+  fecha_vencimiento date
+  moneda char(3)
+  total decimal(18,2)
+  dias_para_vencer int [note: 'Negativo = vencida']
+  situacion nvarchar [note: 'Vencida | Vence esta semana | Al día']
+  factura_id int [pk]
+}
+
+Table rpt.rpt_antiguedad_saldos [headercolor: #43A047] {
+  ruc char(11)
+  proveedor nvarchar(200)
+  moneda char(3)
+  de_0_a_30 decimal(18,2)
+  de_31_a_60 decimal(18,2)
+  de_61_a_90 decimal(18,2)
+  mas_de_90 decimal(18,2)
+  total_pendiente decimal(18,2)
+  facturas int
+  indexes {
+    (ruc, moneda) [pk]
+  }
+  Note: 'Deuda pendiente por proveedor y moneda en tramos de antigüedad.'
+}
+
+Table rpt.rpt_facturas_para_conciliar [headercolor: #43A047] {
+  numero_factura nvarchar(20) [not null]
+  ruc char(11)
+  proveedor nvarchar(200)
+  fecha_emision date
+  total decimal(18,2)
+  moneda char(3)
+  estado nvarchar(20)
+  factura_id int [pk, note: 'Última columna: Autopilot busca las columnas por nombre']
+  Note: 'Fuente "invoices" de Ignite Autopilot: lo que el ERP dice que se debe.'
+}
+
+Table rpt.rpt_movimientos_para_conciliar [headercolor: #43A047] {
+  fecha date
+  monto decimal(18,2)
+  descripcion nvarchar(300)
+  referencia nvarchar(60)
+  banco nvarchar(60)
+  cuenta nvarchar(40)
+  tipo nvarchar(10) [note: 'Siempre egreso; Autopilot nunca adivina la dirección por el signo']
+  movimiento_id int [pk]
+  Note: 'Fuente "payments" de Ignite Autopilot: lo que salió del banco.'
+}
+
+Table rpt.palabras_gasto_bancario [headercolor: #9E9E9E] {
+  palabra nvarchar [pk, note: 'Mayúsculas, sin tildes']
+  Note: 'Capa 1 · Fuentes (referencia)'
+}
+
+Table rpt.stg_erp__facturas [headercolor: #9E9E9E] {
+  factura_id int [pk]
+  Note: 'Capa 2 · Staging (referencia)'
+}
+
+Table rpt.stg_erp__movimientos [headercolor: #9E9E9E] {
+  movimiento_id int [pk]
+  Note: 'Capa 2 · Staging (referencia)'
+}
+
+Table rpt.stg_erp__proveedores [headercolor: #9E9E9E] {
+  ruc char(11) [unique, not null]
+  Note: 'Capa 2 · Staging (referencia)'
+}
+
+Ref: rpt.rpt_conciliacion.palabra_gasto > rpt.palabras_gasto_bancario.palabra
+Ref: rpt.rpt_antiguedad_saldos.ruc > rpt.stg_erp__proveedores.ruc
+Ref: rpt.rpt_conciliacion.factura_id - rpt.stg_erp__facturas.factura_id
+Ref: rpt.rpt_conciliacion.movimiento_id - rpt.stg_erp__movimientos.movimiento_id
+Ref: rpt.rpt_conciliacion.resultado_codigo > rpt.rpt_resumen_conciliacion.resultado_codigo
+Ref: rpt.rpt_facturas_por_vencer.factura_id - rpt.rpt_conciliacion.factura_id
+Ref: rpt.rpt_facturas_para_conciliar.factura_id - rpt.stg_erp__facturas.factura_id
+Ref: rpt.rpt_movimientos_para_conciliar.movimiento_id - rpt.stg_erp__movimientos.movimiento_id
+
+TableGroup conciliacion_pagos__04_reportes [color: #43A047, note: '4 · Reportes'] {
+  rpt.rpt_conciliacion
+  rpt.rpt_resumen_conciliacion
+  rpt.rpt_facturas_por_vencer
+  rpt.rpt_antiguedad_saldos
+  rpt.rpt_facturas_para_conciliar
+  rpt.rpt_movimientos_para_conciliar
+}
+
+TableGroup conciliacion_pagos__04_reportes__otras_capas [color: #9E9E9E, note: 'Otras capas (referencia)'] {
+  rpt.palabras_gasto_bancario
+  rpt.stg_erp__facturas
+  rpt.stg_erp__movimientos
+  rpt.stg_erp__proveedores
+}

@@ -14,54 +14,47 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+from backend.core.module_config import module_value
+
 logger = logging.getLogger("autopilot.mcp.documents.reconciliation")
 
-SCORE_AMOUNT = 50
+SCORE_AMOUNT = module_value("reconciliation", "score_amount")
 """Points when the payment amount matches one of the invoice totals."""
 
-SCORE_REFERENCE = 35
+SCORE_REFERENCE = module_value("reconciliation", "score_reference")
 """Points when the invoice number appears in the payment description/reference."""
 
-SCORE_PARTY = 10
+SCORE_PARTY = module_value("reconciliation", "score_party")
 """Points when a counterparty name appears in the payment text."""
 
-SCORE_DATE = 5
+SCORE_DATE = module_value("reconciliation", "score_date")
 """Points when the payment date falls in the invoice's payment window."""
 
-PENALTY_DATE = 20
+PENALTY_DATE = module_value("reconciliation", "penalty_date")
 """Points removed when both dates are known and the payment is outside the window."""
 
-MATCH_THRESHOLD = 50
+MATCH_THRESHOLD = module_value("reconciliation", "match_threshold")
 """Minimum score to call a pair reconciled."""
 
-REVIEW_THRESHOLD = 35
+REVIEW_THRESHOLD = module_value("reconciliation", "review_threshold")
 """Pairs between this and MATCH_THRESHOLD are proposed for manual review."""
 
-HIGH_CONFIDENCE = 85
+HIGH_CONFIDENCE = module_value("reconciliation", "high_confidence")
 """Score from which a match is reported as high confidence."""
 
 NO_CHARGE_TOTAL = 0.005
 """Invoices with a stated total below this have nothing to pay (usage invoices that round to 0.00)."""
 
-DATE_FORMATS = ("%d/%m/%Y", "%Y-%m-%d", "%d-%m-%Y", "%d/%m/%y", "%d.%m.%Y", "%Y/%m/%d", "%m/%d/%Y")
+DATE_FORMATS = tuple(module_value("reconciliation", "date_formats"))
 """Accepted date formats, tried in order (day-first, as in Ignite API templates)."""
 
-EMPTY_VALUES = {"", "no_encontrado", "no encontrado", "n/a", "na", "null", "none", "-"}
+EMPTY_VALUES = frozenset(module_value("reconciliation", "empty_values"))
 """Values Ignite API (or people) use for a missing field."""
 
-SPREADSHEET_COLUMNS = {
-    "date": ("fecha", "date", "f. operacion", "fecha operacion", "fecha valor"),
-    "amount": ("monto", "importe", "amount", "valor", "total", "abono", "deposito", "depósito", "cargo", "retiro", "credito", "débito", "debito", "crédito"),
-    "description": ("descripcion", "descripción", "concepto", "detalle", "glosa", "description", "movimiento"),
-    "reference": ("referencia", "ref", "operacion", "operación", "numero", "número", "nro", "documento", "folio"),
-    "direction": ("tipo", "direccion", "dirección", "naturaleza", "direction"),
-}
+SPREADSHEET_COLUMNS = module_value("reconciliation", "spreadsheet_columns")
 """Header keywords used to find each column in a payments spreadsheet."""
 
-DIRECTION_VALUES = {
-    "egreso": ("egreso", "cargo", "debito", "retiro", "salida", "outgoing", "debit"),
-    "ingreso": ("ingreso", "abono", "credito", "deposito", "entrada", "incoming", "credit"),
-}
+DIRECTION_VALUES = module_value("reconciliation", "direction_values")
 """Values of a direction column; anything else falls back to the sign of the amount."""
 
 REASON_AMOUNT = "amount"
@@ -85,14 +78,7 @@ REASON_LATE = "date outside the window"
 FUTURE_PAYMENT_REASON = "future payment date"
 """Reason added to a pair whose payment is dated after today; such pairs go to review, never matched."""
 
-INVOICE_COLUMNS = {
-    "number": ("numero_factura", "numero factura", "n factura", "nro factura", "factura", "comprobante", "numero", "serie"),
-    "tax_id": ("ruc", "rfc", "nit", "tax id", "tax_id"),
-    "issuer": ("proveedor", "razon_social", "razon social", "emisor", "supplier", "vendor"),
-    "date": ("fecha_emision", "fecha emision", "fecha", "date", "issued"),
-    "total": ("total", "importe_total", "importe total", "monto", "amount"),
-    "currency": ("moneda", "currency"),
-}
+INVOICE_COLUMNS = module_value("reconciliation", "invoice_columns")
 """Header keywords used to find each column in an invoices table (an ERP view or spreadsheet)."""
 
 

@@ -8,7 +8,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from backend.core.logging_setup import data_dir, get_logger
+from backend.core.logging_setup import get_logger
+from backend.core.module_config import module_value
+from backend.core.paths import data_dir
 from backend.core.schemas import EventType, RunEvent, RunState, RunSummary, utc_now
 
 logger = get_logger("runs")
@@ -16,10 +18,10 @@ logger = get_logger("runs")
 SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{6,64}$")
 """Allowed shape of run and thread ids (they become file names)."""
 
-EVENT_WAIT_SECONDS = 25.0
+EVENT_WAIT_SECONDS = module_value("runs", "event_wait_seconds")
 """Long-poll window of `wait_events`."""
 
-THREAD_TITLE_CHARS = 60
+THREAD_TITLE_CHARS = module_value("runs", "thread_title_chars")
 """Length of the thread title derived from the first message."""
 
 

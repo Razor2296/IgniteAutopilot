@@ -49,10 +49,49 @@ sources:
                   arguments:
                     to: source('ignite', 'extractions')
                     field: id
+      - name: processing_stats
+        description: "Una fila por llamada a Ignite API o Gemini hecha para un documento: tokens de entrada/salida/total, duración y resultado."
+        columns:
+          - name: id
+            data_tests: [unique, not_null]
+          - name: document_id
+            data_tests:
+              - relationships:
+                  arguments:
+                    to: source('ignite_flow', 'documents')
+                    field: id
+          - name: status
+            data_tests:
+              - accepted_values:
+                  arguments:
+                    values: ["ok", "error"]
+          - name: duration_ms
+            data_tests: [not_null]
       - name: reconciliation_sources
         description: "Fuentes del usuario contra las que se concilia (ERP, banco)."
       - name: reconciliation_runs
         description: "Cada conciliación ejecutada."
+      - name: run_sources
+        description: "Qué fuentes del usuario usó cada conciliación (tabla puente corrida ↔ fuente)."
+        data_tests:
+          - unique_combination:
+              arguments:
+                columns: [run_id, source_id]
+        columns:
+          - name: run_id
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('ignite_flow', 'reconciliation_runs')
+                    field: id
+          - name: source_id
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('ignite_flow', 'reconciliation_sources')
+                    field: id
       - name: reconciliation_matches
         description: "Resultado de cada factura / pago en una conciliación."
         columns:

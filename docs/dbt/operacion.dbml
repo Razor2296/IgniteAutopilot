@@ -1,0 +1,499 @@
+// Ignite · dbt · Conciliación de pagos — OPERACIÓN
+// Registro operativo del flujo de pagos en Neon (Postgres): lo que Ignite Autopilot leyó del correo, extrajo con
+// Ignite API y concilió (esquema ignite_flow), el RAG de Ignite API (esquema ignite) y los modelos dbt que lo resumen
+// (target `neon`, esquema `rpt_conciliacion`, todo materializado como vista).
+// Fuente de verdad: app/config/sql/ignite_flow_schema.sql (DDL que crea Autopilot), app/dbt_objects (sources.yml,
+// schema.yml, models/conciliacion_pagos/neon) e Ignite API infra/postgres/migrations/001_init.sql.
+// Ver en https://dbdiagram.io (pegar este archivo) o con la extensión DBML del editor.
+
+Project ignite_conciliacion_operacion {
+  database_type: 'PostgreSQL'
+  Note: '''
+  Caso de uso **conciliacion_pagos**, lado operación. Escriben: Ignite Autopilot (`ignite_flow.*`, documents_server /
+  flow_store) e Ignite API (`ignite.*`, su RAG). Leen: dbt (vistas `rpt_conciliacion.*`) e Ignite Chat (contexto de
+  conciliación, solo lectura). Se dibujan los objetos que dbt declara como fuentes o construye como modelos, todos
+  relacionados entre sí. Fuera del diagrama quedan solo dos tablas de control del motor, sin datos de negocio:
+  `mailbox_state` (hasta dónde se leyó el buzón) y `flow_leases` (candado entre nodos); ver ignite_flow_schema.sql.
+  '''
+}
+
+// ───────────────────────── Fuentes: flujo compartido (esquema ignite_flow) ─────────────────────────
+
+Table ignite_flow.batches {
+  id uuid [pk, default: `gen_random_uuid()`]
+  origin text [not null, note: 'email | chat | folder | manual | ignite_api']
+  product text [not null, note: 'autopilot | chat | api']
+  label text [not null, default: '']
+  status text [not null, default: 'open', note: 'open | processed | reconciled']
+  created_at timestamptz [not null, default: `now()`]
+  closed_at timestamptz
+  Note: 'Lotes: pilas de documentos procesados juntos (una pasada del flujo).'
+}
+
+Table ignite_flow.inbound_messages {
+  id uuid [pk, default: `gen_random_uuid()`]
+  message_id text [not null, unique, note: 'Message-ID del correo (natural key)']
+  mailbox text [not null]
+  uid text [not null, default: '']
+  sender text [not null, default: '']
+  subject text [not null, default: '']
+  received_at timestamptz
+  status text [not null, note: 'accepted | rejected']
+  reject_reason text [note: 'spam | no_attachment | not_payment | corrupt | virus | unsupported | duplicate']
+  batch_id uuid
+  created_at timestamptz [not null, default: `now()`]
+  Note: 'Correos leídos y su veredicto.'
+}
+
+Table ignite_flow.documents {
+  id uuid [pk, default: `gen_random_uuid()`]
+  sha256 text [not null, unique, note: 'Natural key: el mismo archivo por correo, chat o carpeta es una sola fila']
+  file_name text [not null]
+  mime_type text [not null, default: '']
+  size_bytes bigint [not null, default: 0]
+  origin text [not null, note: 'email | chat | folder | manual | ignite_api']
+  product text [not null, note: 'autopilot | chat | api']
+  message_id uuid
+  batch_id uuid
+  local_path text [not null, default: '']
+  status text [not null, note: 'received | rejected | extracted | failed | reconciled']
+  reject_reason text
+  file_extension text [not null, default: '', note: '.pdf, .png, .mp4, ...']
+  media_category text [not null, default: 'other', note: 'image | video | audio | pdf | office | spreadsheet | text | other (modules.json → flow_store.media_categories)']
+  size_mb numeric(12,3) [note: 'Calculada: round(size_bytes / 1048576, 3) (STORED)']
+  times_received int [not null, default: 1, note: 'Veces que llegó el mismo archivo (mismo SHA-256); una repetición nunca se vuelve a extraer']
+  last_received_at timestamptz [not null, default: `now()`]
+  created_at timestamptz [not null, default: `now()`, note: 'Primera recepción']
+  updated_at timestamptz [not null, default: `now()`]
+  indexes {
+    batch_id [name: 'documents_batch_idx']
+    (status, updated_at) [name: 'documents_status_idx']
+  }
+  Note: 'Documentos (adjuntos) del flujo, con su metadata de archivo; únicos por SHA-256.'
+}
+
+Table ignite_flow.processing_stats {
+  id uuid [pk, default: `gen_random_uuid()`]
+  document_id uuid
+  product text [not null, default: 'autopilot', note: 'autopilot | chat | api (api = procesado por Ignite API para otro cliente)']
+  step text [not null, note: 'classify | extract | complete | describe | contract | analyze']
+  service text [not null, note: 'ignite_api | gemini']
+  provider text [not null, default: '', note: 'Proveedor de IA que informó el servicio (openai, gemini, ...)']
+  model text [not null, default: '']
+  status text [not null, note: 'ok | error']
+  input_tokens int [note: 'Tokens de entrada (prompt)']
+  output_tokens int [note: 'Tokens de salida (respuesta + razonamiento)']
+  total_tokens int [note: 'Total informado (o entrada + salida)']
+  duration_ms int [not null, note: 'Duración medida por Autopilot (subida, espera y respuesta)']
+  service_duration_ms int [note: 'Duración que informó el servicio']
+  error text [not null, default: '']
+  created_at timestamptz [not null, default: `now()`]
+  indexes {
+    document_id [name: 'processing_stats_document_idx']
+    created_at [name: 'processing_stats_created_idx']
+  }
+  Note: 'Estadísticas de procesamiento: una fila por llamada a Ignite API o Gemini hecha para un documento.'
+}
+
+Table ignite_flow.extractions {
+  id uuid [pk, default: `gen_random_uuid()`]
+  document_id uuid [not null, unique, note: 'Una extracción por documento']
+  ignite_extraction_id uuid [unique, note: 'Enlace al RAG de Ignite API']
+  template text [not null, default: '']
+  doc_kind text [not null, default: 'otro', note: 'factura | estado_cuenta | comprobante_pago | pagos_excel | ...']
+  amount numeric(18,2)
+  currency text [not null, default: '']
+  doc_date date
+  counterparty text [not null, default: '']
+  doc_number text [not null, default: '']
+  via text [not null, default: '', note: 'ignite | gemini']
+  rows jsonb [not null, default: `'[]'::jsonb`]
+  insights jsonb [not null, default: `'{}'::jsonb`]
+  created_at timestamptz [not null, default: `now()`]
+  Note: 'Datos clave extraídos de cada documento.'
+}
+
+Table ignite_flow.reconciliation_sources {
+  id uuid [pk, default: `gen_random_uuid()`]
+  kind text [not null, note: 'excel | folder | database']
+  location text [not null, unique, note: 'p. ej. sqlserver:IgniteConciliacion.rpt.rpt_facturas_para_conciliar']
+  label text [not null, default: '']
+  role text [not null, default: 'payments', note: 'payments | invoices']
+  enabled boolean [not null, default: true]
+  created_at timestamptz [not null, default: `now()`]
+  Note: 'Fuentes del usuario contra las que se concilia (vistas del ERP, Excel, carpetas).'
+}
+
+Table ignite_flow.reconciliation_runs {
+  id uuid [pk, default: `gen_random_uuid()`]
+  batch_id uuid
+  product text [not null, note: 'autopilot | chat | api']
+  started_at timestamptz [not null, default: `now()`]
+  finished_at timestamptz
+  status text [not null, note: 'done | failed']
+  matched int [not null, default: 0]
+  review int [not null, default: 0]
+  pending int [not null, default: 0]
+  unidentified int [not null, default: 0]
+  report_path text [not null, default: '']
+  summary text [not null, default: '']
+  Note: 'Cada conciliación ejecutada (programada o a pedido).'
+}
+
+Table ignite_flow.run_sources {
+  run_id uuid [not null]
+  source_id uuid [not null]
+  indexes {
+    (run_id, source_id) [pk]
+  }
+  Note: 'Qué fuentes del usuario usó cada conciliación (tabla puente corrida ↔ fuente).'
+}
+
+Table ignite_flow.reconciliation_matches {
+  id uuid [pk, default: `gen_random_uuid()`]
+  run_id uuid [not null]
+  invoice_document_id uuid
+  invoice_source_id uuid
+  payment_document_id uuid
+  payment_source_id uuid
+  outcome text [not null, note: 'matched | review | pending | unidentified | bank_charge | validated | not_in_registry']
+  score int [not null, default: 0]
+  invoice_number text [not null, default: '']
+  invoice_total numeric(18,2)
+  payment_amount numeric(18,2)
+  payment_reference text [not null, default: '']
+  reasons text [not null, default: '', note: 'Códigos en inglés: amount, invoice number, tax ID, counterparty, date, ...']
+  Note: 'Resultado de cada factura / pago en una conciliación.'
+}
+
+Ref: ignite_flow.inbound_messages.batch_id > ignite_flow.batches.id [delete: set null]
+Ref: ignite_flow.documents.batch_id > ignite_flow.batches.id [delete: set null]
+Ref: ignite_flow.documents.message_id > ignite_flow.inbound_messages.id [delete: set null]
+Ref: ignite_flow.extractions.document_id - ignite_flow.documents.id [delete: cascade]
+Ref: ignite_flow.processing_stats.document_id > ignite_flow.documents.id [delete: cascade]
+Ref: ignite_flow.extractions.ignite_extraction_id - ignite.extractions.id [delete: set null]
+Ref: ignite_flow.reconciliation_runs.batch_id > ignite_flow.batches.id [delete: set null]
+Ref: ignite_flow.reconciliation_matches.run_id > ignite_flow.reconciliation_runs.id [delete: cascade]
+Ref: ignite_flow.run_sources.run_id > ignite_flow.reconciliation_runs.id [delete: cascade]
+Ref: ignite_flow.run_sources.source_id > ignite_flow.reconciliation_sources.id [delete: cascade]
+Ref: ignite_flow.reconciliation_matches.invoice_document_id > ignite_flow.documents.id [delete: set null]
+Ref: ignite_flow.reconciliation_matches.payment_document_id > ignite_flow.documents.id [delete: set null]
+Ref: ignite_flow.reconciliation_matches.invoice_source_id > ignite_flow.reconciliation_sources.id [delete: set null]
+Ref: ignite_flow.reconciliation_matches.payment_source_id > ignite_flow.reconciliation_sources.id [delete: set null]
+
+// ───────────────────────── Fuente: RAG de Ignite API (esquema ignite) ─────────────────────────
+
+Table ignite.extractions {
+  id uuid [pk, default: `gen_random_uuid()`]
+  created_at timestamptz [not null, default: `now()`]
+  media_type text [not null]
+  template_used text [not null]
+  is_multi_row boolean [not null, default: false]
+  file_name text [note: 'Nombre temporal del upload (Ignite API no guarda el original)']
+  file_type text
+  file_size_bytes bigint
+  llm_provider text
+  model_used text
+  duration_seconds double
+  prompt_tokens int
+  completion_tokens int
+  total_tokens int
+  extracted_info jsonb [not null]
+  Note: 'Cada extracción que procesó Ignite API, de cualquier cliente (Autopilot, Ignite Chat). La escribe Ignite API.'
+}
+
+// ───────────────────────── Staging (vistas rpt_conciliacion.stg_*) ─────────────────────────
+
+Table rpt_conciliacion.stg_flow__lotes {
+  lote_id uuid [pk]
+  origen text
+  producto text
+  etiqueta text
+  estado text
+  creado_en timestamptz
+  cerrado_en timestamptz
+}
+
+Table rpt_conciliacion.stg_flow__mensajes {
+  mensaje_id uuid [pk]
+  message_id text [unique, not null]
+  remitente text
+  asunto text
+  recibido_en timestamptz
+  estado text
+  motivo_rechazo text
+  lote_id uuid
+}
+
+Table rpt_conciliacion.stg_flow__documentos {
+  documento_id uuid [pk]
+  sha256 text
+  archivo text
+  extension text
+  categoria_medio text
+  mime_type text
+  size_bytes bigint
+  peso_mb numeric(12,3)
+  origen text
+  producto text
+  mensaje_id uuid
+  lote_id uuid
+  estado text [note: 'received | rejected | extracted | failed | reconciled']
+  motivo_rechazo text
+  veces_recibido int
+  recibido_en timestamptz
+  ultima_recepcion timestamptz
+  actualizado_en timestamptz
+}
+
+Table rpt_conciliacion.stg_flow__estadisticas {
+  estadistica_id uuid [pk]
+  documento_id uuid
+  producto text
+  paso text
+  servicio text
+  proveedor text
+  modelo text
+  estado text [note: 'ok | error']
+  tokens_entrada int
+  tokens_salida int
+  tokens_total int
+  duracion_ms int
+  duracion_servicio_ms int
+  error text
+  registrado_en timestamptz
+  dia date [note: 'Fecha de registrado_en: llave hacia rpt_flow_estadisticas']
+}
+
+Table rpt_conciliacion.stg_flow__extracciones {
+  extraccion_id uuid [pk]
+  documento_id uuid [unique, not null]
+  ignite_extraction_id uuid
+  plantilla text
+  tipo_documento text
+  monto numeric(18,2)
+  moneda text
+  fecha_documento date
+  contraparte text
+  numero_documento text
+  via text
+  insights jsonb
+  extraido_en timestamptz
+}
+
+Table rpt_conciliacion.stg_flow__fuentes {
+  fuente_id uuid [pk]
+  tipo text
+  ubicacion text
+  etiqueta text
+  rol text
+  activa boolean
+}
+
+Table rpt_conciliacion.stg_flow__cruces {
+  cruce_id uuid [pk]
+  corrida_id uuid
+  conciliado_en timestamptz
+  reporte_excel text
+  es_ultima_corrida boolean
+  resultado text
+  puntaje int
+  factura text
+  total_factura numeric(18,2)
+  monto_pago numeric(18,2)
+  referencia_pago text
+  motivos text
+  documento_factura_id uuid
+  documento_pago_id uuid
+  fuente_factura_id uuid
+  fuente_pago_id uuid
+}
+
+Table rpt_conciliacion.stg_ignite__extracciones {
+  ignite_extraction_id uuid [pk]
+  procesado_en timestamptz
+  plantilla_ignite text
+  tipo_archivo text
+  file_size_bytes bigint
+  llm_provider text
+  modelo text
+  duracion_segundos double
+  total_tokens int
+}
+
+Ref: rpt_conciliacion.stg_flow__lotes.lote_id - ignite_flow.batches.id
+Ref: rpt_conciliacion.stg_flow__mensajes.mensaje_id - ignite_flow.inbound_messages.id
+Ref: rpt_conciliacion.stg_flow__documentos.documento_id - ignite_flow.documents.id
+Ref: rpt_conciliacion.stg_flow__extracciones.extraccion_id - ignite_flow.extractions.id
+Ref: rpt_conciliacion.stg_flow__fuentes.fuente_id - ignite_flow.reconciliation_sources.id
+Ref: rpt_conciliacion.stg_flow__cruces.cruce_id - ignite_flow.reconciliation_matches.id
+Ref: rpt_conciliacion.stg_ignite__extracciones.ignite_extraction_id - ignite.extractions.id
+Ref: rpt_conciliacion.stg_flow__estadisticas.estadistica_id - ignite_flow.processing_stats.id
+Ref: rpt_conciliacion.stg_flow__estadisticas.documento_id > rpt_conciliacion.stg_flow__documentos.documento_id
+Ref: rpt_conciliacion.stg_flow__mensajes.lote_id > rpt_conciliacion.stg_flow__lotes.lote_id
+Ref: rpt_conciliacion.stg_flow__documentos.lote_id > rpt_conciliacion.stg_flow__lotes.lote_id
+Ref: rpt_conciliacion.stg_flow__documentos.mensaje_id > rpt_conciliacion.stg_flow__mensajes.mensaje_id
+Ref: rpt_conciliacion.stg_flow__extracciones.documento_id - rpt_conciliacion.stg_flow__documentos.documento_id
+Ref: rpt_conciliacion.stg_flow__extracciones.ignite_extraction_id - rpt_conciliacion.stg_ignite__extracciones.ignite_extraction_id
+Ref: rpt_conciliacion.stg_flow__cruces.documento_factura_id > rpt_conciliacion.stg_flow__documentos.documento_id
+Ref: rpt_conciliacion.stg_flow__cruces.documento_pago_id > rpt_conciliacion.stg_flow__documentos.documento_id
+Ref: rpt_conciliacion.stg_flow__cruces.fuente_factura_id > rpt_conciliacion.stg_flow__fuentes.fuente_id
+Ref: rpt_conciliacion.stg_flow__cruces.fuente_pago_id > rpt_conciliacion.stg_flow__fuentes.fuente_id
+
+// ───────────────────────── Marts (vistas rpt_conciliacion.rpt_flow_*) ─────────────────────────
+
+Table rpt_conciliacion.rpt_flow_documentos {
+  documento_id uuid [pk]
+  archivo text
+  origen text
+  producto text
+  estado text
+  motivo_rechazo text
+  recibido_en timestamptz
+  remitente text
+  asunto text
+  lote text
+  tipo_documento text
+  numero_documento text
+  contraparte text
+  monto numeric(18,2)
+  moneda text
+  fecha_documento date
+  via text
+  en_rag_ignite boolean [note: 'true cuando Ignite API guardó la extracción en su RAG']
+  procesado_por_ignite_en timestamptz
+  modelo_ignite text
+  Note: 'Cada documento del flujo: origen, remitente, datos extraídos y si está en el RAG de Ignite API.'
+}
+
+Table rpt_conciliacion.rpt_flow_cruce_erp {
+  conciliado_en timestamptz
+  resultado text [not null, note: 'Texto legible (report_language)']
+  resultado_codigo text [note: 'Código estable (outcome)']
+  puntaje int
+  factura text
+  total_factura numeric(18,2)
+  monto_pago numeric(18,2)
+  referencia_pago text
+  motivos text
+  factura_extraida text
+  pago_extraido text
+  fuente_factura text
+  fuente_pago text
+  reporte_excel text
+  cruce_id uuid [pk]
+  Note: 'La última conciliación: documentos extraídos cruzados con el ERP y el banco, en palabras simples.'
+}
+
+Table rpt_conciliacion.rpt_flow_lotes {
+  lote_id uuid [pk]
+  etiqueta text
+  origen text
+  producto text
+  estado text
+  creado_en timestamptz
+  correos int
+  correos_rechazados int
+  motivos_rechazo text
+  documentos int
+  extraidos int
+  conciliados int
+  documentos_rechazados int
+  con_error int
+  Note: 'Cada lote con lo que pasó con sus correos y documentos (lo que reporta Ignite Chat).'
+}
+
+Table rpt_conciliacion.rpt_flow_estadisticas {
+  dia date
+  servicio text
+  proveedor text
+  modelo text
+  paso text
+  llamadas int [not null]
+  errores int
+  documentos int
+  tokens_entrada bigint
+  tokens_salida bigint
+  tokens_total bigint
+  duracion_promedio_ms numeric
+  duracion_p95_ms numeric
+  duracion_maxima_ms int
+  duracion_total_s numeric
+  duracion_servicio_promedio_ms numeric
+  indexes {
+    (dia, servicio, proveedor, modelo, paso) [pk, note: 'Test unique_combination']
+  }
+  Note: 'Estadísticas por día, servicio, proveedor, modelo y paso: llamadas, errores, tokens de entrada/salida/total y duraciones.'
+}
+
+Table rpt_conciliacion.rpt_flow_archivos {
+  archivo text
+  extension text
+  categoria_medio text [note: 'image | video | audio | pdf | office | spreadsheet | text | other']
+  mime_type text
+  peso_mb numeric(12,3)
+  size_bytes bigint
+  sha256 text [unique, not null, note: 'Hash: el mismo archivo nunca se registra ni se extrae dos veces']
+  origen text
+  producto text
+  estado text
+  motivo_rechazo text
+  veces_recibido int
+  duplicados_evitados int [note: 'veces_recibido - 1']
+  primera_recepcion timestamptz
+  ultima_recepcion timestamptz
+  llamadas int
+  errores int
+  tokens_entrada bigint
+  tokens_salida bigint
+  tokens_total bigint
+  duracion_total_ms bigint
+  servicios text
+  modelos text
+  documento_id uuid [pk]
+  Note: 'Cada archivo recibido: metadata (extensión, tipo, peso en MB, hash), repeticiones evitadas y costo de procesarlo.'
+}
+
+Ref: rpt_conciliacion.stg_flow__estadisticas.(dia, servicio, proveedor, modelo, paso) > rpt_conciliacion.rpt_flow_estadisticas.(dia, servicio, proveedor, modelo, paso)
+Ref: rpt_conciliacion.rpt_flow_archivos.documento_id - rpt_conciliacion.stg_flow__documentos.documento_id
+Ref: rpt_conciliacion.rpt_flow_documentos.documento_id - rpt_conciliacion.stg_flow__documentos.documento_id
+Ref: rpt_conciliacion.rpt_flow_cruce_erp.cruce_id - rpt_conciliacion.stg_flow__cruces.cruce_id
+Ref: rpt_conciliacion.rpt_flow_lotes.lote_id - rpt_conciliacion.stg_flow__lotes.lote_id
+
+TableGroup flujo_fuentes [note: 'ignite_flow: escrito por Ignite Autopilot'] {
+  ignite_flow.batches
+  ignite_flow.inbound_messages
+  ignite_flow.documents
+  ignite_flow.extractions
+  ignite_flow.reconciliation_sources
+  ignite_flow.reconciliation_runs
+  ignite_flow.reconciliation_matches
+  ignite_flow.run_sources
+}
+
+TableGroup rag_ignite_api [note: 'ignite: escrito por Ignite API'] {
+  ignite.extractions
+}
+
+TableGroup flujo_staging [note: 'dbt staging (vistas)'] {
+  rpt_conciliacion.stg_flow__lotes
+  rpt_conciliacion.stg_flow__mensajes
+  rpt_conciliacion.stg_flow__documentos
+  rpt_conciliacion.stg_flow__extracciones
+  rpt_conciliacion.stg_flow__fuentes
+  rpt_conciliacion.stg_flow__cruces
+  rpt_conciliacion.stg_ignite__extracciones
+}
+
+TableGroup flujo_reportes [note: 'dbt marts: lo que leen las personas e Ignite Chat'] {
+  rpt_conciliacion.rpt_flow_documentos
+  rpt_conciliacion.rpt_flow_cruce_erp
+  rpt_conciliacion.rpt_flow_lotes
+}
+
+TableGroup flujo_estadisticas [note: 'Estadísticas de procesamiento (tokens, duración) y metadata de archivos'] {
+  ignite_flow.processing_stats
+  rpt_conciliacion.stg_flow__estadisticas
+  rpt_conciliacion.rpt_flow_estadisticas
+  rpt_conciliacion.rpt_flow_archivos
+}

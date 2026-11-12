@@ -1,0 +1,168 @@
+// Ignite · dbt · NEGOCIO · caso conciliacion_pagos · 2 · Staging
+// Vistas stg_*: una por tabla fuente, limpias y con nombres estándar.
+// GENERADO desde 00_caso_completo.dbml con scripts/docs/generate_negocio_layers.py: no editar a mano.
+// En gris (#9E9E9E) las tablas de otras capas con las que esta capa se relaciona (solo esas columnas).
+// Ver en https://dbdiagram.io (pegar el archivo).
+
+Project conciliacion_pagos_02_staging {
+  database_type: 'SQL Server'
+  Note: 'Conciliación de pagos — 2 · Staging: Vistas stg_*: una por tabla fuente, limpias y con nombres estándar.'
+}
+
+Table rpt.stg_erp__proveedores [headercolor: #00897B] {
+  proveedor_id int [pk]
+  ruc char(11) [unique, not null]
+  razon_social nvarchar(200)
+  palabra_clave nvarchar(200) [note: 'Primera palabra de la razón social (se busca en la descripción bancaria)']
+  email nvarchar(200)
+  banco nvarchar(60)
+  cuenta_bancaria nvarchar(40)
+  activo bit
+}
+
+Table rpt.stg_erp__cuentas_bancarias [headercolor: #00897B] {
+  cuenta_id int [pk]
+  banco nvarchar(60)
+  numero_cuenta nvarchar(40) [unique, not null]
+  moneda char(3)
+  titular nvarchar(200)
+}
+
+Table rpt.stg_erp__facturas [headercolor: #00897B] {
+  factura_id int [pk]
+  proveedor_id int
+  numero nvarchar(20) [note: 'Normalizado (mayúsculas, sin espacios)']
+  fecha_emision date
+  fecha_vencimiento date
+  moneda char(3)
+  subtotal decimal(18,2)
+  igv decimal(18,2)
+  total decimal(18,2) [not null]
+  estado nvarchar(20)
+  indexes {
+    (proveedor_id, numero) [unique, note: 'Natural key (test unique_combination)']
+  }
+  Note: 'Facturas vigentes: sin anuladas.'
+}
+
+Table rpt.stg_erp__movimientos [headercolor: #00897B] {
+  movimiento_id int [pk]
+  cuenta_id int
+  banco nvarchar(60)
+  numero_cuenta nvarchar(40)
+  fecha date
+  descripcion nvarchar(300)
+  referencia nvarchar(60)
+  monto decimal(18,2)
+  tipo nvarchar(10)
+  conciliado bit
+  clave_movimiento nvarchar(200)
+  indexes {
+    (cuenta_id, fecha, tipo, monto, clave_movimiento) [unique, note: 'Natural key (test unique_combination)']
+  }
+}
+
+Table rpt.stg_erp__pagos [headercolor: #00897B] {
+  pago_id int [pk]
+  factura_id int
+  movimiento_id int [unique]
+  fecha_pago date
+  monto decimal(18,2)
+  metodo nvarchar(30)
+  referencia nvarchar(60)
+  estado nvarchar(20)
+  clave_pago nvarchar(60)
+  indexes {
+    (factura_id, fecha_pago, monto, clave_pago) [unique, note: 'Natural key (test unique_combination)']
+  }
+}
+
+Table ap.cuentas_bancarias [headercolor: #9E9E9E] {
+  cuenta_id int [pk, increment]
+  Note: 'Capa 1 · Fuentes (referencia)'
+}
+
+Table ap.facturas [headercolor: #9E9E9E] {
+  factura_id int [pk, increment]
+  Note: 'Capa 1 · Fuentes (referencia)'
+}
+
+Table ap.movimientos_bancarios [headercolor: #9E9E9E] {
+  movimiento_id int [pk, increment]
+  Note: 'Capa 1 · Fuentes (referencia)'
+}
+
+Table ap.pagos [headercolor: #9E9E9E] {
+  pago_id int [pk, increment]
+  Note: 'Capa 1 · Fuentes (referencia)'
+}
+
+Table ap.proveedores [headercolor: #9E9E9E] {
+  proveedor_id int [pk, increment]
+  Note: 'Capa 1 · Fuentes (referencia)'
+}
+
+Table rpt.int_cruce_conciliacion [headercolor: #9E9E9E] {
+  factura_id int [pk, note: 'Uno a uno con el movimiento']
+  movimiento_id int [unique, not null]
+  Note: 'Capa 3 · Intermedio (referencia)'
+}
+
+Table rpt.rpt_antiguedad_saldos [headercolor: #9E9E9E] {
+  ruc char(11)
+  Note: 'Capa 4 · Reportes (referencia)'
+}
+
+Table rpt.rpt_conciliacion [headercolor: #9E9E9E] {
+  factura_id int [unique, note: 'PK de las filas de factura (nulo en egresos sin factura)']
+  movimiento_id int [unique, note: 'Cada egreso aparece una vez']
+  Note: 'Capa 4 · Reportes (referencia)'
+}
+
+Table rpt.rpt_facturas_para_conciliar [headercolor: #9E9E9E] {
+  factura_id int [pk, note: 'Última columna: Autopilot busca las columnas por nombre']
+  Note: 'Capa 4 · Reportes (referencia)'
+}
+
+Table rpt.rpt_movimientos_para_conciliar [headercolor: #9E9E9E] {
+  movimiento_id int [pk]
+  Note: 'Capa 4 · Reportes (referencia)'
+}
+
+Ref: rpt.stg_erp__proveedores.proveedor_id - ap.proveedores.proveedor_id
+Ref: rpt.stg_erp__cuentas_bancarias.cuenta_id - ap.cuentas_bancarias.cuenta_id
+Ref: rpt.stg_erp__facturas.factura_id - ap.facturas.factura_id
+Ref: rpt.stg_erp__movimientos.movimiento_id - ap.movimientos_bancarios.movimiento_id
+Ref: rpt.stg_erp__pagos.pago_id - ap.pagos.pago_id
+Ref: rpt.stg_erp__facturas.proveedor_id > rpt.stg_erp__proveedores.proveedor_id
+Ref: rpt.stg_erp__movimientos.cuenta_id > rpt.stg_erp__cuentas_bancarias.cuenta_id
+Ref: rpt.stg_erp__pagos.factura_id > rpt.stg_erp__facturas.factura_id
+Ref: rpt.stg_erp__pagos.movimiento_id - rpt.stg_erp__movimientos.movimiento_id
+Ref: rpt.int_cruce_conciliacion.factura_id - rpt.stg_erp__facturas.factura_id
+Ref: rpt.int_cruce_conciliacion.movimiento_id - rpt.stg_erp__movimientos.movimiento_id
+Ref: rpt.rpt_antiguedad_saldos.ruc > rpt.stg_erp__proveedores.ruc
+Ref: rpt.rpt_conciliacion.factura_id - rpt.stg_erp__facturas.factura_id
+Ref: rpt.rpt_conciliacion.movimiento_id - rpt.stg_erp__movimientos.movimiento_id
+Ref: rpt.rpt_facturas_para_conciliar.factura_id - rpt.stg_erp__facturas.factura_id
+Ref: rpt.rpt_movimientos_para_conciliar.movimiento_id - rpt.stg_erp__movimientos.movimiento_id
+
+TableGroup conciliacion_pagos__02_staging [color: #00897B, note: '2 · Staging'] {
+  rpt.stg_erp__proveedores
+  rpt.stg_erp__cuentas_bancarias
+  rpt.stg_erp__facturas
+  rpt.stg_erp__movimientos
+  rpt.stg_erp__pagos
+}
+
+TableGroup conciliacion_pagos__02_staging__otras_capas [color: #9E9E9E, note: 'Otras capas (referencia)'] {
+  ap.cuentas_bancarias
+  ap.facturas
+  ap.movimientos_bancarios
+  ap.pagos
+  ap.proveedores
+  rpt.int_cruce_conciliacion
+  rpt.rpt_antiguedad_saldos
+  rpt.rpt_conciliacion
+  rpt.rpt_facturas_para_conciliar
+  rpt.rpt_movimientos_para_conciliar
+}

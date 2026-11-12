@@ -1,0 +1,287 @@
+{
+  "en": {
+    "sheets": {
+      "matched": "Matched",
+      "review": "Review",
+      "pending": "Pending invoices",
+      "unidentified": "Unidentified payments",
+      "bank_charges": "Bank charges",
+      "no_charge": "No amount due",
+      "rules": "Criteria",
+      "validation": "Validation"
+    },
+    "matched": [
+      "Invoice",
+      "Issuer",
+      "Invoice date",
+      "Invoice total",
+      "Payment date",
+      "Payment amount",
+      "Reference",
+      "Payment detail",
+      "Score",
+      "Confidence",
+      "Reasons",
+      "Invoice file",
+      "Payment file"
+    ],
+    "review": [
+      "Invoice",
+      "Invoice total",
+      "Payment amount",
+      "Payment date",
+      "Payment detail",
+      "Score",
+      "Reasons"
+    ],
+    "pending": [
+      "Invoice",
+      "Issuer",
+      "Receiver",
+      "Date",
+      "Total",
+      "Currency",
+      "File"
+    ],
+    "payments": [
+      "Date",
+      "Amount",
+      "Direction",
+      "Reference",
+      "Detail",
+      "File"
+    ],
+    "no_charge_header": [
+      "Invoice",
+      "Issuer",
+      "Date",
+      "Total",
+      "Currency",
+      "File"
+    ],
+    "rules_header": [
+      "Rule",
+      "Points or threshold"
+    ],
+    "validation": [
+      "Result",
+      "Extracted invoice",
+      "Extracted total",
+      "File",
+      "Registered invoice",
+      "Registered total",
+      "Supplier",
+      "Reasons"
+    ],
+    "confirmed": "Confirmed",
+    "not_registered": "NOT REGISTERED",
+    "not_in_system": "not in your system",
+    "rules": [
+      [
+        "Amount equals an invoice total (tolerance 0.01 or 0.1%)",
+        "+{score_amount}"
+      ],
+      [
+        "Invoice number in the payment description or reference",
+        "+{score_reference}"
+      ],
+      [
+        "Supplier name in the payment detail",
+        "+{score_party}"
+      ],
+      [
+        "Payment date inside the window (5 days before to 60 after the invoice)",
+        "+{score_date}"
+      ],
+      [
+        "Payment date outside the window",
+        "-{penalty_date}"
+      ],
+      [
+        "Matched: minimum score and equal amount",
+        ">= {match_threshold}"
+      ],
+      [
+        "High confidence (otherwise medium)",
+        ">= {high_confidence}"
+      ],
+      [
+        "Review: middle score, no equal amount, or a future-dated payment",
+        "{review_threshold} to {match_threshold_below}, or the rule"
+      ],
+      [
+        "Assignment",
+        "one to one, highest score first"
+      ],
+      [
+        "Bank charge",
+        "unmatched movement with commission, account maintenance, ITF, fees or interest"
+      ]
+    ],
+    "summary": "Reconciliation: {matched} matched, {review} to review, {pending} invoices pending payment, {unidentified} unidentified payments, {bank} bank charges.",
+    "report": "Report: {path}",
+    "criterion": "Criterion: matched with >= {threshold} points and an equal amount (high >= {high}); future-dated payments go to review.",
+    "cross": "Cross with your system: {validated} extracted invoice(s) confirmed, {missing} not registered.",
+    "confirmed_line": "☑ {number} confirmed in your system ({reasons})",
+    "missing_line": "⚠ {number} ({total}) arrived but is NOT registered in your system",
+    "matched_line": "✔ {number} ({total}) ↔ payment {amount} on {date} [{confidence}, {score} pts: {reasons}]",
+    "review_line": "🔎 Review: {number} ({total}) ↔ payment {amount} on {date} [{score} pts: {reasons}]",
+    "pending_line": "⏳ Pending: {number} · {issuer} · {total} {currency}",
+    "bank_line": "🏦 Bank charge: {detail} · {amount} on {date}",
+    "no_charge_line": "∅ No amount due: {number} · {issuer} · 0.00 {currency}",
+    "waiting": "Reconciliation on hold: missing {missing}.",
+    "deferred": "Reconciliation waits for your PC: it crosses with {sources}, which only the desktop can read.",
+    "missing_invoices": "invoices",
+    "missing_payments": "payments (receipts, bank statements or a registered source)",
+    "file": "Reconciliation"
+  },
+  "es": {
+    "sheets": {
+      "matched": "Conciliados",
+      "review": "Revisar",
+      "pending": "Facturas pendientes",
+      "unidentified": "Pagos sin identificar",
+      "bank_charges": "Gastos bancarios",
+      "no_charge": "Sin importe",
+      "rules": "Criterios",
+      "validation": "Validación"
+    },
+    "matched": [
+      "Factura",
+      "Emisor",
+      "Fecha factura",
+      "Total factura",
+      "Fecha pago",
+      "Monto pago",
+      "Referencia",
+      "Detalle pago",
+      "Puntaje",
+      "Confianza",
+      "Motivos",
+      "Archivo factura",
+      "Archivo pago"
+    ],
+    "review": [
+      "Factura",
+      "Total factura",
+      "Monto pago",
+      "Fecha pago",
+      "Detalle pago",
+      "Puntaje",
+      "Motivos"
+    ],
+    "pending": [
+      "Factura",
+      "Emisor",
+      "Receptor",
+      "Fecha",
+      "Total",
+      "Moneda",
+      "Archivo"
+    ],
+    "payments": [
+      "Fecha",
+      "Monto",
+      "Tipo",
+      "Referencia",
+      "Detalle",
+      "Archivo"
+    ],
+    "no_charge_header": [
+      "Factura",
+      "Emisor",
+      "Fecha",
+      "Total",
+      "Moneda",
+      "Archivo"
+    ],
+    "rules_header": [
+      "Regla",
+      "Puntos o umbral"
+    ],
+    "validation": [
+      "Resultado",
+      "Factura extraída",
+      "Total extraído",
+      "Archivo",
+      "Factura registrada",
+      "Total registrado",
+      "Proveedor",
+      "Motivos"
+    ],
+    "confirmed": "Confirmada",
+    "not_registered": "NO REGISTRADA",
+    "not_in_system": "no existe en tu sistema",
+    "rules": [
+      [
+        "Monto igual a un total de la factura (tolerancia 0.01 o 0.1 %)",
+        "+{score_amount}"
+      ],
+      [
+        "N° de factura en la descripción o referencia del pago",
+        "+{score_reference}"
+      ],
+      [
+        "Nombre del proveedor en el detalle del pago",
+        "+{score_party}"
+      ],
+      [
+        "Fecha de pago dentro de la ventana (5 días antes a 60 después de la factura)",
+        "+{score_date}"
+      ],
+      [
+        "Fecha de pago fuera de la ventana",
+        "-{penalty_date}"
+      ],
+      [
+        "Conciliada: puntaje mínimo y monto igual",
+        ">= {match_threshold}"
+      ],
+      [
+        "Confianza alta (si no, media)",
+        ">= {high_confidence}"
+      ],
+      [
+        "Para revisar: puntaje intermedio, sin monto igual o pago con fecha futura",
+        "{review_threshold} a {match_threshold_below}, o la regla"
+      ],
+      [
+        "Asignación",
+        "uno a uno, de mayor a menor puntaje"
+      ],
+      [
+        "Gasto bancario",
+        "movimiento sin factura con comisión, mantenimiento de cuenta, ITF, portes o intereses"
+      ]
+    ],
+    "summary": "Conciliación: {matched} conciliadas, {review} para revisar, {pending} facturas pendientes de pago, {unidentified} pagos sin identificar, {bank} gastos bancarios.",
+    "report": "Reporte: {path}",
+    "criterion": "Criterio: conciliada con >= {threshold} puntos y el monto igual (alta >= {high}); los pagos con fecha futura van a revisión.",
+    "cross": "Cruce con tu sistema: {validated} factura(s) extraída(s) confirmada(s), {missing} no registrada(s).",
+    "confirmed_line": "☑ {number} confirmada en tu sistema ({reasons})",
+    "missing_line": "⚠ {number} ({total}) llegó pero NO está registrada en tu sistema",
+    "matched_line": "✔ {number} ({total}) ↔ pago {amount} del {date} [{confidence}, {score} pts: {reasons}]",
+    "review_line": "🔎 Revisar: {number} ({total}) ↔ pago {amount} del {date} [{score} pts: {reasons}]",
+    "pending_line": "⏳ Pendiente: {number} · {issuer} · {total} {currency}",
+    "bank_line": "🏦 Gasto bancario: {detail} · {amount} del {date}",
+    "no_charge_line": "∅ Sin importe a pagar: {number} · {issuer} · 0.00 {currency}",
+    "waiting": "Conciliación en espera: faltan {missing}.",
+    "deferred": "La conciliación espera a tu PC: cruza con {sources}, que solo el escritorio puede leer.",
+    "missing_invoices": "facturas",
+    "missing_payments": "pagos (comprobantes, estados de cuenta o una fuente registrada)",
+    "file": "Conciliacion",
+    "words": {
+      "amount": "monto",
+      "invoice number": "n° de factura",
+      "tax ID": "RUC",
+      "counterparty": "contraparte",
+      "date": "fecha",
+      "date outside the window": "fecha fuera de plazo",
+      "future payment date": "fecha de pago futura",
+      "high": "alta",
+      "medium": "media",
+      "incoming": "ingreso",
+      "outgoing": "egreso"
+    }
+  }
+}
