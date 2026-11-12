@@ -35,6 +35,7 @@ from openpyxl.styles import Font
 from psycopg import sql
 
 from backend.core.settings import get_settings
+from backend.core.tuning import tuning
 from backend.tools import memory
 from mcp_servers.business import database_server, flow_store, ignite_client, payment_inbox, reconciliation, vision
 from mcp_servers.shared.common import confine, server_data_dir, setup_server_logging
@@ -104,7 +105,7 @@ IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp")
 TABLE_SUFFIXES = (".xlsx", ".xlsm", ".csv")
 """Spreadsheets read locally as payment tables."""
 
-INBOX_BATCH = 5
+INBOX_BATCH = tuning("documents_server", "inbox_batch")
 """Files processed per inbox run (keeps each run under the tool timeout)."""
 
 CONTRACT_MILESTONES = (30, 7, 1)
@@ -120,10 +121,10 @@ REJECT_LABELS = {
 }
 """Readable reject reasons (English tool output; the model answers in the user's language)."""
 
-EXTERNAL_BATCH = 20
+EXTERNAL_BATCH = tuning("documents_server", "external_batch")
 """Ignite API extractions from other clients adopted per run."""
 
-SOURCE_ROW_LIMIT = 5000
+SOURCE_ROW_LIMIT = tuning("documents_server", "source_row_limit")
 """Rows read from a database reconciliation source."""
 
 SQL_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,62}")
@@ -132,7 +133,7 @@ SQL_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,62}")
 FLOW_LEASE = "payment_flow"
 """Neon lease that keeps one payment-flow writer at a time across the desktop and the cloud nodes."""
 
-FLOW_LEASE_MARGIN_SECONDS = 300
+FLOW_LEASE_MARGIN_SECONDS = tuning("documents_server", "flow_lease_margin_seconds")
 """Lease time added to the longest tool call, so a pass never outlives its lease."""
 
 LOCAL_SOURCE_PREFIXES = ("sqlserver:", "sqlite:")
@@ -933,7 +934,7 @@ async def intake_email(conn: Any, ledger: dict[str, Any]) -> tuple[list[str], bo
     """Read new Gmail messages, filter them and extract the accepted attachments. Returns (lines, new payment docs, batch id).
 
     Where the mailbox stopped lives in Neon, shared by every node; a desktop's older local cursor seeds it once."""
-    key = f"{get_settings().smtp_user}/{payment_inbox.MAILBOX}"
+    key = f"{get_settings().smtp_user}/{payment_inbox.mailbox()}"
     state = await asyncio.to_thread(flow_store.load_mailbox_state, conn, key) or _load("payment_inbox.json", "mailbox")["mailbox"]
     messages = await asyncio.to_thread(payment_inbox.fetch_new, state)
     await asyncio.to_thread(flow_store.save_mailbox_state, conn, key, state)
@@ -954,7 +955,7 @@ async def intake_messages(conn: Any, ledger: dict[str, Any], fresh: list[Any], b
     lines, payment_docs = [], False
     folder = payment_inbox.intake_folder()
     for message in fresh:
-        record = {"message_id": message.message_id, "mailbox": payment_inbox.MAILBOX, "uid": message.uid, "sender": message.sender,
+        record = {"message_id": message.message_id, "mailbox": payment_inbox.mailbox(), "uid": message.uid, "sender": message.sender,
                   "subject": message.subject, "received_at": message.received_at, "batch_id": batch_id}
         if message.reject_reason:
             await asyncio.to_thread(flow_store.record_message, conn, {**record, "status": "rejected", "reject_reason": message.reject_reason})

@@ -6,15 +6,17 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from backend.core.logging_setup import data_dir, get_logger
+from backend.core.logging_setup import get_logger
+from backend.core.paths import data_dir
 from backend.core.schemas import ActivityRecord
 from backend.core.settings import get_settings
+from backend.core.tuning import tuning
 from backend.integrations.notifier import EmailNotifier
 from backend.tools.memory import MemoryStore
 
 logger = get_logger("activity")
 
-ACTIVITY_LIST_LIMIT = 200
+ACTIVITY_LIST_LIMIT = tuning("activity", "activity_list_limit")
 """Max records returned to the UI."""
 
 

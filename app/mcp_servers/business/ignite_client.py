@@ -17,6 +17,8 @@ from typing import Any
 import httpx
 from mcp.server.mcpserver.exceptions import ToolError
 
+from backend.core.tuning import tuning
+
 IGNITE_URL_ENV = "IGNITE_API_URL"
 """Env var with Ignite API's base URL (set in the MCP registry)."""
 
@@ -25,16 +27,16 @@ IGNITE_KEY_ENV = "IGNITE_API_KEY"
 
 logger = logging.getLogger("autopilot.mcp.documents.ignite")
 
-POLL_INTERVAL_SECONDS = 3
+POLL_INTERVAL_SECONDS = tuning("ignite_client", "poll_interval_seconds")
 """Pause between job status polls."""
 
-MAX_WAIT_SECONDS = 240
+MAX_WAIT_SECONDS = tuning("ignite_client", "max_wait_seconds")
 """Budget for one extraction (below the engine's 300 s tool timeout)."""
 
-CONNECT_TIMEOUT_SECONDS = 30
+CONNECT_TIMEOUT_SECONDS = tuning("ignite_client", "connect_timeout_seconds")
 """Connect timeout (Container Apps may cold-start)."""
 
-MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+MAX_UPLOAD_BYTES = tuning("ignite_client", "max_upload_bytes")
 """Largest file sent to Ignite API."""
 
 

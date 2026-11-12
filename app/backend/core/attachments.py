@@ -16,7 +16,9 @@ from pathlib import Path
 from typing import Any
 
 from backend.core.i18n import tr
-from backend.core.logging_setup import data_dir, get_logger
+from backend.core.logging_setup import get_logger
+from backend.core.paths import data_dir
+from backend.core.tuning import tuning
 
 logger = get_logger("attachments")
 
@@ -26,13 +28,13 @@ UPLOADS_DIR_NAME = "uploads"
 GRANTS_FILE_NAME = "attachment_grants.json"
 """File in the data dir listing the attached paths the MCP servers may use."""
 
-MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+MAX_UPLOAD_BYTES = tuning("attachments", "max_upload_bytes")
 """Largest pasted or dropped file stored in uploads."""
 
-MAX_GRANTS = 300
+MAX_GRANTS = tuning("attachments", "max_grants")
 """Attached paths kept; the oldest are forgotten first."""
 
-MAX_NAME_CHARS = 120
+MAX_NAME_CHARS = tuning("attachments", "max_name_chars")
 """Longest file name kept for an upload."""
 
 UNSAFE_NAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')

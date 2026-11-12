@@ -26,6 +26,10 @@ MESSAGES: dict[str, dict[str, str]] = {
         "approval_for_me": "approved by 'Approve for me'", "approval_auto": "automatic",
         "max_steps": "I stopped after {steps} steps. Tell me if I should continue.",
         "schedule_nothing_new": "Scheduled run done: nothing new.",
+        "report_kind_watcher": "Automatic alerts", "report_kind_run": "Tasks", "report_kind_action": "Agent actions",
+        "report_none": "No {kinds} in the last {hours} h.",
+        "report_header": "Activity of the last {hours} h ({count} records)",
+        "report_subject": "{kinds} · last {hours} h ({count})",
         "empty_reply": "The model returned an empty answer after the last step. Tell me if I should continue.",
         "internal_error": "Internal error: {name}",
         "action_detail": (
@@ -80,6 +84,10 @@ MESSAGES: dict[str, dict[str, str]] = {
         "approval_for_me": "aprobada por 'Aprobar por mí'", "approval_auto": "automática",
         "max_steps": "Me detuve tras {steps} pasos. Dime si continúo.",
         "schedule_nothing_new": "Corrida programada lista: nada nuevo.",
+        "report_kind_watcher": "Avisos automáticos", "report_kind_run": "Tareas", "report_kind_action": "Acciones del agente",
+        "report_none": "Sin {kinds} en las últimas {hours} h.",
+        "report_header": "Actividad de las últimas {hours} h ({count} registros)",
+        "report_subject": "{kinds} · últimas {hours} h ({count})",
         "empty_reply": "El modelo devolvió una respuesta vacía después del último paso. Dime si continúo.",
         "internal_error": "Error interno: {name}",
         "action_detail": (

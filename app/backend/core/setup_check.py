@@ -14,6 +14,7 @@ from typing import Any
 from backend.core.i18n import tr
 from backend.core.logging_setup import get_logger
 from backend.core.settings import NO_WINDOW, az_path, get_secret, get_settings
+from backend.core.tuning import tuning
 
 logger = get_logger("setup")
 
@@ -26,13 +27,13 @@ PROVIDER_SECRETS = {
 PROVIDER_NAMES = {"anthropic": "Claude", "openai": "Azure OpenAI", "gemini": "Gemini", "grok": "Grok", "deepseek": "DeepSeek"}
 """Provider names shown in the setup card."""
 
-AZ_CHECK_TIMEOUT_SECONDS = 40
+AZ_CHECK_TIMEOUT_SECONDS = tuning("setup_check", "az_check_timeout_seconds")
 """Timeout of one diagnostic `az` call."""
 
-AZ_LOGIN_TIMEOUT_SECONDS = 600
+AZ_LOGIN_TIMEOUT_SECONDS = tuning("setup_check", "az_login_timeout_seconds")
 """How long the browser sign-in may take."""
 
-CLI_INSTALL_TIMEOUT_SECONDS = 1200
+CLI_INSTALL_TIMEOUT_SECONDS = tuning("setup_check", "cli_install_timeout_seconds")
 """How long the winget install of the Azure CLI may take."""
 
 WINGET_AZURE_CLI = ("install", "-e", "--id", "Microsoft.AzureCLI", "--silent", "--accept-package-agreements", "--accept-source-agreements")

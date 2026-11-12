@@ -9,19 +9,25 @@ from email.message import EmailMessage
 from backend.core.logging_setup import get_logger
 from backend.core.schemas import ActivityRecord
 from backend.core.settings import SMTP_PASSWORD_ENV, get_secret, get_settings
+from backend.core.tuning import tuning
 
 logger = get_logger("notifier")
 
-SMTP_TIMEOUT_SECONDS = 30
+SMTP_TIMEOUT_SECONDS = tuning("notifier", "smtp_timeout_seconds")
 """Timeout of one SMTP session."""
 
-SUBJECT_PREFIX = "[Ignite Autopilot]"
-"""Prefix of every notification subject."""
+SUBJECT_MAX_CHARS = tuning("notifier", "subject_max_chars")
+"""Longest subject line Autopilot sends."""
+
+
+def subject_line(text: str) -> str:
+    """Subject with the configured prefix (AUTOPILOT_EMAIL_SUBJECT_PREFIX), cut to the subject limit."""
+    return f"{get_settings().email_subject_prefix} {text}"[:SUBJECT_MAX_CHARS]
 
 
 def render_activity(record: ActivityRecord) -> tuple[str, str, str]:
     """Return (subject, plain text, html) for an activity record."""
-    subject = f"{SUBJECT_PREFIX} {record.title}"[:180]
+    subject = subject_line(record.title)
     when = record.at.astimezone().strftime("%Y-%m-%d %H:%M")
     plain = f"{record.title}\n{when} · {record.kind}\n\n{record.detail}".strip()
     body = (

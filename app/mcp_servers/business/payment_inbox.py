@@ -31,23 +31,26 @@ from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
 from backend.core.settings import SMTP_PASSWORD_ENV, get_secret, get_settings
+from backend.core.tuning import tuning
 from mcp_servers.shared.common import NO_WINDOW, server_data_dir
 
 logger = logging.getLogger(__name__)
 
-MAILBOX = "INBOX"
-"""Folder read for payment documents (Gmail keeps spam in [Gmail]/Spam, which is never read)."""
+def mailbox() -> str:
+    """Folder read for payment documents (AUTOPILOT_IMAP_MAILBOX; Gmail keeps spam in [Gmail]/Spam, which is never read)."""
+    return get_settings().imap_mailbox
 
-IMAP_TIMEOUT_SECONDS = 30
+
+IMAP_TIMEOUT_SECONDS = tuning("payment_inbox", "imap_timeout_seconds")
 """Timeout of one IMAP session."""
 
-MAX_MESSAGES_PER_RUN = 25
+MAX_MESSAGES_PER_RUN = tuning("payment_inbox", "max_messages_per_run")
 """Messages handled per run (keeps one run under the tool timeout)."""
 
-MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
+MAX_ATTACHMENT_BYTES = tuning("payment_inbox", "max_attachment_bytes")
 """Largest attachment taken (Ignite API's own limit is lower for some types)."""
 
-DEFENDER_TIMEOUT_SECONDS = 120
+DEFENDER_TIMEOUT_SECONDS = tuning("payment_inbox", "defender_timeout_seconds")
 """Timeout of one Defender scan."""
 
 DEFENDER_THREAT_EXIT = 2
@@ -59,7 +62,7 @@ DEFENDER_PATHS = (
 )
 """Where Microsoft Defender's command-line scanner lives."""
 
-CLAMSCAN_TIMEOUT_SECONDS = 180
+CLAMSCAN_TIMEOUT_SECONDS = tuning("payment_inbox", "clamscan_timeout_seconds")
 """Timeout of one ClamAV scan (clamscan loads its signature database on every run)."""
 
 CLAMSCAN_THREAT_EXIT = 1
@@ -166,7 +169,7 @@ def parse_message(uid: str, raw: bytes) -> InboundMessage:
     except (TypeError, ValueError) as exc:
         logger.debug("Message %s has an unreadable Date: %s", uid, exc)
         received = None
-    message_id = str(message.get("Message-ID") or "").strip() or f"<uid-{uid}@{MAILBOX}>"
+    message_id = str(message.get("Message-ID") or "").strip() or f"<uid-{uid}@{mailbox()}>"
     inbound = InboundMessage(
         uid=uid, message_id=message_id, sender=str(message.get("From", "")), subject=str(message.get("Subject", "")),
         received_at=received, body=plain_body(message), attachments=message_attachments(message),
@@ -320,7 +323,7 @@ def fetch_new(state: dict[str, Any]) -> list[InboundMessage]:
     """
     client = _imap()
     try:
-        client.select(MAILBOX, readonly=True)
+        client.select(mailbox(), readonly=True)
         validity = (client.response("UIDVALIDITY")[1] or [b""])[0]
         validity = validity.decode() if isinstance(validity, bytes) else str(validity or "")
         _, data = client.uid("search", None, "ALL")

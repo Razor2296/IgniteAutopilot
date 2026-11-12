@@ -16,6 +16,7 @@ import httpx
 from mcp.server.mcpserver.exceptions import ToolError
 
 from backend.core.settings import GEMINI_KEY_ENV
+from backend.core.tuning import tuning
 
 VISION_MODEL_ENV = "AUTOPILOT_VISION_MODEL"
 """Env var with the Gemini model for documents and images (set in the MCP registry)."""
@@ -28,10 +29,10 @@ logger = logging.getLogger("autopilot.mcp.documents.vision")
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 """Gemini generateContent endpoint."""
 
-MAX_INLINE_BYTES = 18 * 1024 * 1024
+MAX_INLINE_BYTES = tuning("vision", "max_inline_bytes")
 """Largest file sent inline to Gemini."""
 
-HTTP_TIMEOUT_SECONDS = 120
+HTTP_TIMEOUT_SECONDS = tuning("vision", "http_timeout_seconds")
 """Timeout of one Gemini call."""
 
 INLINE_MIME_PREFIXES = ("image/", "application/pdf", "text/")

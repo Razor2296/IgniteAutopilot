@@ -9,18 +9,20 @@ from pathlib import Path
 import httpx
 
 from backend.core.i18n import tr
-from backend.core.logging_setup import data_dir, get_logger
+from backend.core.logging_setup import get_logger
+from backend.core.paths import data_dir
 from backend.core.settings import GEMINI_KEY_ENV, get_secret, get_settings
+from backend.core.tuning import tuning
 
 logger = get_logger("voice")
 
 GEMINI_GENERATE_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 """Gemini generateContent endpoint (key in the x-goog-api-key header, never in the URL)."""
 
-MAX_AUDIO_BYTES = 15 * 1024 * 1024
+MAX_AUDIO_BYTES = tuning("voice_processor", "max_audio_bytes")
 """Largest voice note accepted inline by Gemini."""
 
-STT_TIMEOUT_SECONDS = 90
+STT_TIMEOUT_SECONDS = tuning("voice_processor", "stt_timeout_seconds")
 """HTTP timeout of one transcription."""
 
 ALLOWED_AUDIO_MIME = ("audio/webm", "audio/ogg", "audio/wav", "audio/mpeg", "audio/mp4", "audio/aac", "audio/flac")

@@ -28,6 +28,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
+from backend.core.tuning import tuning
 from mcp_servers.apps import steam_session
 from mcp_servers.shared.common import NO_WINDOW, server_data_dir, setup_server_logging
 
@@ -57,7 +58,7 @@ API = "https://api.steampowered.com"
 STORE_API = "https://store.steampowered.com/api"
 """Unauthenticated Steam Store JSON endpoints."""
 
-HTTP_TIMEOUT_SECONDS = 30
+HTTP_TIMEOUT_SECONDS = tuning("steam_server", "http_timeout_seconds")
 """Timeout of one Steam HTTP call."""
 
 DEFAULT_CC = "US"
@@ -69,10 +70,10 @@ STEAM_ID64_BASE = 76561197960265728
 DESTRUCTIVE = ToolAnnotations(read_only_hint=False, destructive_hint=True)
 """Removing games from Autopilot's wishlist (policy: approval)."""
 
-MAX_DETAIL_LOOKUPS = 30
+MAX_DETAIL_LOOKUPS = tuning("steam_server", "max_detail_lookups")
 """Max store-detail calls per tool run (Steam allows ~200 appdetails calls per 5 minutes)."""
 
-MAX_OPEN_PAGES = 10
+MAX_OPEN_PAGES = tuning("steam_server", "max_open_pages")
 """Max store pages opened in one call, so the client is not flooded."""
 
 server = MCPServer("steam", instructions="The user's Steam: library, store search, recommendations, launch and buy.")

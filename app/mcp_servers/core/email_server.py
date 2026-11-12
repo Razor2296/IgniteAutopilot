@@ -17,9 +17,11 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from backend.core.logging_setup import data_dir
+from backend.core.i18n import tr
+from backend.core.paths import data_dir
 from backend.core.settings import SMTP_PASSWORD_ENV, get_secret, get_settings
-from backend.integrations.notifier import EmailNotifier
+from backend.core.tuning import tuning
+from backend.integrations.notifier import SUBJECT_MAX_CHARS, EmailNotifier, subject_line
 from mcp_servers.shared.common import setup_server_logging
 
 logger = setup_server_logging("email")
@@ -36,20 +38,32 @@ TO_SELF = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_wor
 TO_OTHERS = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True)
 """Sending to third parties (policy: external → approval)."""
 
-IMAP_TIMEOUT_SECONDS = 30
+IMAP_TIMEOUT_SECONDS = tuning("email_server", "imap_timeout_seconds")
 """Timeout of one IMAP session."""
 
-BODY_PREVIEW_CHARS = 6000
+BODY_PREVIEW_CHARS = tuning("email_server", "body_preview_chars")
 """Characters of a message body returned by read_email."""
 
-REPORT_MAX_RECORDS = 200
+REPORT_MAX_RECORDS = tuning("email_server", "report_max_records")
 """Most activity records included in one report."""
 
-REPORT_DETAIL_CHARS = 600
+REPORT_DETAIL_CHARS = tuning("email_server", "report_detail_chars")
 """Characters of each record's detail shown in a report."""
 
-ACTIVITY_KINDS = {"watcher": "Avisos automáticos", "run": "Tareas", "action": "Acciones del agente"}
-"""Record kinds a report can include, with their section titles."""
+LIST_MAX_MESSAGES = tuning("email_server", "list_max_messages")
+"""Most messages list_inbox returns."""
+
+REPORT_MAX_HOURS = tuning("email_server", "report_max_hours")
+"""Longest period an activity report covers."""
+
+ACTIVITY_KINDS = ("watcher", "run", "action")
+"""Record kinds a report can include; their section titles are the i18n keys `report_kind_<kind>`."""
+
+REPORT_HTML_STYLE = "font-family:Segoe UI,Arial,sans-serif;max-width:680px"
+"""Inline style of the report email (inline CSS: mail clients drop <style> blocks)."""
+
+REPORT_DETAIL_STYLE = "color:#667781;white-space:pre-wrap"
+"""Inline style of each record's detail in the report email."""
 
 server = MCPServer("email", instructions="The user's Gmail: read the inbox, notify the user, send emails.")
 notifier = EmailNotifier()
@@ -99,9 +113,9 @@ def list_inbox(limit: int = 10, unread_only: bool = False) -> str:
         logger.warning("Inbox unavailable: %s", exc)
         return f"Inbox unavailable: {exc}"
     try:
-        client.select("INBOX", readonly=True)
+        client.select(get_settings().imap_mailbox, readonly=True)
         _status, data = client.uid("search", None, "UNSEEN" if unread_only else "ALL")
-        uids = data[0].split()[-max(1, min(limit, 50)):]
+        uids = data[0].split()[-max(1, min(limit, LIST_MAX_MESSAGES)):]
         rows = []
         for uid in reversed(uids):
             _s, msg_data = client.uid("fetch", uid, "(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])")
@@ -124,7 +138,7 @@ def read_email(uid: str) -> str:
         logger.warning("Inbox unavailable: %s", exc)
         return f"Inbox unavailable: {exc}"
     try:
-        client.select("INBOX", readonly=True)
+        client.select(get_settings().imap_mailbox, readonly=True)
         _status, msg_data = client.uid("fetch", uid.encode(), "(BODY.PEEK[])")
         if not msg_data or msg_data[0] is None:
             return f"No message with uid {uid}"
@@ -141,13 +155,13 @@ def read_email(uid: str) -> str:
 @server.tool(annotations=TO_SELF)
 async def notify_me(subject: str, body: str) -> str:
     """Email the user (their own address) a note, reminder or report."""
-    ok = await notifier.send(notifier.recipient, f"[Ignite Autopilot] {subject}"[:180], body)
+    ok = await notifier.send(notifier.recipient, subject_line(subject), body)
     return "Sent to you." if ok else "Not sent: Gmail is not configured (app password missing)."
 
 
 def load_activity(hours: int, kinds: list[str]) -> list[dict[str, str]]:
     """Read activity records of `kinds` from the last `hours` (read-only, newest first)."""
-    since = (datetime.now(timezone.utc) - timedelta(hours=max(1, min(hours, 24 * 31)))).isoformat()
+    since = (datetime.now(timezone.utc) - timedelta(hours=max(1, min(hours, REPORT_MAX_HOURS)))).isoformat()
     marks = ",".join("?" for _ in kinds)
     path = data_dir() / "activity.db"
     if not path.is_file():
@@ -160,7 +174,7 @@ def load_activity(hours: int, kinds: list[str]) -> list[dict[str, str]]:
             ).fetchall()
     except sqlite3.Error as exc:
         logger.error("Activity log not readable: %s", exc)
-        raise ToolError(f"No pude leer el registro de actividad: {exc}") from exc
+        raise ToolError(f"The activity log could not be read: {exc}") from exc
     return [{"at": r[0], "kind": r[1], "title": r[2], "detail": r[3], "meta": r[4]} for r in rows]
 
 
@@ -178,29 +192,34 @@ def _parse_kinds(kinds: str) -> list[str]:
     chosen = [k.strip() for k in kinds.split(",") if k.strip()] or ["watcher"]
     unknown = [k for k in chosen if k not in ACTIVITY_KINDS]
     if unknown:
-        raise ToolError(f"Tipos desconocidos: {', '.join(unknown)}. Usa: {', '.join(ACTIVITY_KINDS)}.")
+        raise ToolError(f"Unknown kinds: {', '.join(unknown)}. Use: {', '.join(ACTIVITY_KINDS)}.")
     return chosen
 
 
+def kind_title(kind: str) -> str:
+    """Section title of a record kind in the user's language."""
+    return tr(f"report_kind_{kind}")
+
+
 def render_report(records: list[dict[str, str]], hours: int, kinds: list[str]) -> tuple[str, str]:
-    """Return (plain text, HTML) of an activity report grouped by kind."""
+    """Return (plain text, HTML) of an activity report grouped by kind, in the user's language."""
     if not records:
-        text = f"Sin {', '.join(ACTIVITY_KINDS[k].lower() for k in kinds)} en las últimas {hours} h."
+        text = tr("report_none", kinds=", ".join(kind_title(k).lower() for k in kinds), hours=hours)
         return text, f"<p>{html.escape(text)}</p>"
-    plain, rich = [f"Actividad de las últimas {hours} h ({len(records)} registros)"], []
+    plain, rich = [tr("report_header", hours=hours, count=len(records))], []
     for kind in kinds:
         group = [r for r in records if r["kind"] == kind]
         if not group:
             continue
-        plain.append(f"\n{ACTIVITY_KINDS[kind]} ({len(group)})")
+        plain.append(f"\n{kind_title(kind)} ({len(group)})")
         items = []
         for record in group:
             detail = record["detail"][:REPORT_DETAIL_CHARS]
             plain.append(f"• {_when(record['at'])} — {record['title']}\n  {detail}")
             items.append(f"<li><b>{html.escape(_when(record['at']))}</b> — {html.escape(record['title'])}"
-                         f"<div style='color:#667781;white-space:pre-wrap'>{html.escape(detail)}</div></li>")
-        rich.append(f"<h3>{html.escape(ACTIVITY_KINDS[kind])} ({len(group)})</h3><ul>{''.join(items)}</ul>")
-    body = f"<div style='font-family:Segoe UI,Arial,sans-serif;max-width:680px'><p>{html.escape(plain[0])}</p>{''.join(rich)}</div>"
+                         f"<div style='{REPORT_DETAIL_STYLE}'>{html.escape(detail)}</div></li>")
+        rich.append(f"<h3>{html.escape(kind_title(kind))} ({len(group)})</h3><ul>{''.join(items)}</ul>")
+    body = f"<div style='{REPORT_HTML_STYLE}'><p>{html.escape(plain[0])}</p>{''.join(rich)}</div>"
     return "\n".join(plain), body
 
 
@@ -218,16 +237,16 @@ async def send_activity_report(hours: int = 24, kinds: str = "watcher") -> str:
     chosen = _parse_kinds(kinds)
     records = load_activity(hours, chosen)
     plain, rich = render_report(records, hours, chosen)
-    subject = f"[Ignite Autopilot] {', '.join(ACTIVITY_KINDS[k] for k in chosen)} · últimas {hours} h ({len(records)})"
-    ok = await notifier.send(notifier.recipient, subject[:180], plain, rich)
+    subject = subject_line(tr("report_subject", kinds=", ".join(kind_title(k) for k in chosen), hours=hours, count=len(records)))
+    ok = await notifier.send(notifier.recipient, subject, plain, rich)
     logger.info("send_activity_report %s %dh -> %d records, sent=%s", ",".join(chosen), hours, len(records), ok)
-    return f"Te envié el reporte ({len(records)} registros)." if ok else "No se envió: Gmail no está configurado."
+    return f"Report sent to the user ({len(records)} records)." if ok else "Not sent: Gmail is not configured."
 
 
 @server.tool(annotations=TO_OTHERS)
 async def send_email(to: str, subject: str, body: str) -> str:
     """Send an email to any recipient(s), comma-separated."""
-    ok = await notifier.send(to, subject[:180], body)
+    ok = await notifier.send(to, subject[:SUBJECT_MAX_CHARS], body)
     logger.info("send_email to %s ok=%s", to, ok)
     return f"Sent to {to}." if ok else "Not sent: Gmail is not configured or SMTP failed."
 

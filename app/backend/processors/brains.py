@@ -26,6 +26,7 @@ from backend.core.settings import (
     get_secret,
     get_settings,
 )
+from backend.core.tuning import tuning
 
 logger = get_logger("brains")
 
@@ -41,7 +42,7 @@ COMPATIBLE_PROVIDERS = {
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 """Gemini generateContent endpoint (key in header)."""
 
-HTTP_TIMEOUT_SECONDS = 180
+HTTP_TIMEOUT_SECONDS = tuning("brains", "http_timeout_seconds")
 """Timeout of one model call over HTTP."""
 
 MODEL_LABELS = {

@@ -14,19 +14,20 @@ from backend.core.policy import needs_approval
 from backend.core.runs import Run, ThreadStore
 from backend.core.schemas import ActivityRecord, EventType, Risk, RunRequest, RunState
 from backend.core.settings import get_settings
+from backend.core.tuning import tuning
 from backend.processors.brains import BrainError, brain_for, parse_model
 from backend.tools.mcp_host import GATED_RISKS, PLAIN_SUMMARY_ARG, MCPHost
 from backend.tools.memory import MemoryStore
 
 logger = get_logger("agent")
 
-HISTORY_MAX_MESSAGES = 60
+HISTORY_MAX_MESSAGES = tuning("agent", "history_max_messages")
 """Messages kept when a thread is replayed to the model."""
 
-RECALL_LIMIT = 4
+RECALL_LIMIT = tuning("agent", "recall_limit")
 """Memories injected into the system prompt per run."""
 
-PREVIEW_CHARS = 600
+PREVIEW_CHARS = tuning("agent", "preview_chars")
 """Tool input/output preview length shown in the UI and the activity email."""
 
 ACTION_STATUS_KEYS = {"ok": "status_ok", "error": "status_error", "denied": "status_denied"}
@@ -35,16 +36,16 @@ ACTION_STATUS_KEYS = {"ok": "status_ok", "error": "status_error", "denied": "sta
 RUN_OUTCOME_KEYS = {"done": "run_done", "failed": "run_failed", "cancelled": "run_cancelled"}
 """Message id of each run outcome (activity title)."""
 
-APPROVAL_VALUE_CHARS = 2000
+APPROVAL_VALUE_CHARS = tuning("agent", "approval_value_chars")
 """Longest string argument shown on an approval card."""
 
 EMPTY_REPLY_NUDGE = "Continue the task from the tool results above and reply to the user."
 """User turn sent once (never stored) when a model answers with no content at all after a tool result."""
 
-APPROVAL_LIST_ITEMS = 20
+APPROVAL_LIST_ITEMS = tuning("agent", "approval_list_items")
 """Longest list argument shown on an approval card."""
 
-PLAIN_SUMMARY_MAX_CHARS = 300
+PLAIN_SUMMARY_MAX_CHARS = tuning("agent", "plain_summary_max_chars")
 """Longest plain-language summary shown on an approval card."""
 
 SYSTEM_PROMPT = """You are Ignite Autopilot, a personal agent running on the user's Windows computer.

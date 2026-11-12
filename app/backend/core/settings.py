@@ -15,7 +15,9 @@ from pathlib import Path
 from dotenv import dotenv_values, set_key
 from pydantic import BaseModel, Field
 
-from backend.core.logging_setup import data_dir, get_logger
+from backend.core.logging_setup import get_logger
+from backend.core.paths import APP_DIR, CONFIG_DIR, data_dir
+from backend.core.tuning import tuning
 
 LANGUAGE_ENV = "AUTOPILOT_LANGUAGE"
 """Env var with the user's language; the installer's choice is written to the user `.env` under this name."""
@@ -46,12 +48,6 @@ SMTP_PASSWORD_ENV = "AUTOPILOT_SMTP_PASSWORD"  # noqa: S105 — an env var name,
 
 logger = get_logger("settings")
 
-APP_DIR = Path(__file__).resolve().parents[2]
-"""The `app/` folder (backend, server, mcp_servers, frontend, config)."""
-
-CONFIG_DIR = APP_DIR / "config"
-"""Folder with the versioned non-secret configuration."""
-
 DESKTOP_REGISTRY_NAME = "mcp_servers.json"
 """Default (desktop) MCP registry."""
 
@@ -77,7 +73,7 @@ SECRET_ENV_TO_VAULT = {
 }
 """Secret env names and the Key Vault secret each one falls back to."""
 
-AZ_TIMEOUT_SECONDS = 30
+AZ_TIMEOUT_SECONDS = tuning("settings", "az_timeout_seconds")
 """Timeout for one `az keyvault secret show` call."""
 
 AZ_INSTALL_PATHS = (
@@ -210,6 +206,8 @@ class Settings(BaseModel):
     smtp_port: int = Field(description="SMTP port (STARTTLS).")
     smtp_user: str = Field(description="SMTP login (Gmail address).")
     imap_host: str = Field(description="IMAP server used by the email MCP server.")
+    imap_mailbox: str = Field(description="Mailbox folder read by the email tools and the payment intake (Gmail's spam folder is never read).")
+    email_subject_prefix: str = Field(description="Prefix of every email Autopilot sends (notifications, reports, notes to the user).")
     stt_model: str = Field(description="Gemini model that transcribes voice notes.")
     embedding_model: str = Field(description="Gemini embedding model for the Neon RAG.")
     embedding_dim: int = Field(description="Embedding dimension stored in pgvector.")
@@ -271,6 +269,8 @@ def get_settings() -> Settings:
         smtp_port=_env_int("AUTOPILOT_SMTP_PORT", 587),
         smtp_user=os.getenv("AUTOPILOT_SMTP_USER", os.getenv("AUTOPILOT_USER_EMAIL", "")),
         imap_host=os.getenv("AUTOPILOT_IMAP_HOST", "imap.gmail.com"),
+        imap_mailbox=os.getenv("AUTOPILOT_IMAP_MAILBOX", "INBOX"),
+        email_subject_prefix=os.getenv("AUTOPILOT_EMAIL_SUBJECT_PREFIX", "[Ignite Autopilot]"),
         stt_model=os.getenv("AUTOPILOT_STT_MODEL", "gemini-3.8-flash"),
         embedding_model=os.getenv("AUTOPILOT_EMBEDDING_MODEL", "gemini-embedding-001"),
         embedding_dim=_env_int("AUTOPILOT_EMBEDDING_DIM", 768),

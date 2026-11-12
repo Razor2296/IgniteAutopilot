@@ -11,7 +11,8 @@ from pathlib import Path
 from mcp.server.mcpserver.exceptions import ToolError
 
 from backend.core.attachments import granted_roots
-from backend.core.logging_setup import DATA_DIR_ENV, LOG_LEVEL_ENV, quiet_third_party_loggers
+from backend.core.logging_setup import LOG_LEVEL_ENV, quiet_third_party_loggers
+from backend.core.paths import DATA_DIR_ENV
 
 WORKSPACE_ROOTS_ENV = "AUTOPILOT_WORKSPACE_ROOTS"
 """Env var with the ';'-separated folders the servers may read and edit (set by the host)."""

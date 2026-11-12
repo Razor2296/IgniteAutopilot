@@ -19,7 +19,7 @@ Layout mirrors Ignite Chat (owner decision 2026-11-02):
 ```
 app/
   desktop/                    launcher.py (pywebview window + DesktopBridge), autopilot.py (exe entry), icon.ico
-  config/                     autopilot.env, mcp_servers.json
+  config/                     autopilot.env (per environment/user), tuning.json (timeouts, limits, scoring), mcp_servers*.json
   frontend/                   index.html, css/, js/, assets/, vendor/
   server/main.py              FastAPI engine (python -m server.main)
   backend/

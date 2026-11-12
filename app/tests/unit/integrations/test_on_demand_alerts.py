@@ -83,6 +83,6 @@ async def test_send_activity_report_emails_the_user(activity_db, monkeypatch):
         return True
 
     monkeypatch.setattr(email_server.notifier, "send", fake_send)
-    assert "1 registros" in await email_server.send_activity_report(hours=24)
+    assert "1 records" in await email_server.send_activity_report(hours=24), "tool output is for the model: English"
     assert sent["to"] == email_server.notifier.recipient and "Avisos automáticos" in sent["subject"]
     assert "RAM al 93%" in sent["plain"] and "<li>" in sent["html"]

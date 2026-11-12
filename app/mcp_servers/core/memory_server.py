@@ -5,6 +5,7 @@ from pathlib import Path
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 
+from backend.core.tuning import tuning
 from backend.tools.memory import MemoryStore
 from mcp_servers.shared.common import confine, setup_server_logging
 
@@ -19,7 +20,7 @@ WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world
 INDEXABLE_SUFFIXES = {".txt", ".md", ".py", ".js", ".ts", ".json", ".csv", ".yaml", ".yml", ".html", ".css", ".sql", ".ps1", ".bat", ".ini", ".toml", ".log"}
 """Text formats index_document accepts."""
 
-MAX_INDEX_BYTES = 2 * 1024 * 1024
+MAX_INDEX_BYTES = tuning("memory_server", "max_index_bytes")
 """Largest file index_document accepts."""
 
 server = MCPServer("memory", instructions="Long-term memory: remember notes, recall past work, index documents.")

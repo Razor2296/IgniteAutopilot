@@ -1,6 +1,7 @@
 """Code-quality ratchet: logger in every module, docstrings everywhere, constants documented, no print()."""
 
 import ast
+import json
 import logging
 from pathlib import Path
 
@@ -203,6 +204,84 @@ def test_env_names_are_constants_below_the_imports(path):
     the value is still read when used (config layers, Key Vault and tests set the environment after import)."""
     offenders = env_literals_in_functions(path)
     assert not offenders, f"{path.name}: move these env names to constants below the imports: {offenders}"
+
+
+TUNABLE_SEGMENTS = {
+    "SECONDS", "TIMEOUT", "CHARS", "BYTES", "LIMIT", "MAX", "MIN", "RECORDS", "BATCH", "ROWS", "RETRIES", "ATTEMPTS",
+    "INTERVAL", "COOLDOWN", "SIZE", "ITEMS", "LOOKUPS", "PAGES", "DAYS", "HOURS", "MINUTES", "PERCENT", "THRESHOLD",
+    "COUNT", "WINDOW", "LINES", "RESULTS", "SCORE", "PENALTY", "CONFIDENCE", "MARGIN", "TTL", "DELAY", "GRANTS",
+    "MESSAGES", "PATHS", "REFRESH", "FILES", "TRACKS", "RUN",
+}
+"""Name parts that mark a module constant as a tuning knob (timeouts, limits, batches, retries, scoring)."""
+
+CODE_INVARIANTS = {
+    ("server/main.py", "MIN_TOKEN_CHARS"): "security floor of the engine token; configuration must not lower it",
+    ("mcp_servers/business/reconciliation.py", "NO_CHARGE_TOTAL"): "rounding fact: a total below half a cent prints as 0.00",
+    ("mcp_servers/media/spotify_server.py", "MAX_ITEMS_PER_ADD"): "Spotify Web API limit per request",
+    ("mcp_servers/media/apple_music_server.py", "MAX_TRACKS_PER_ADD"): "Apple Music API limit per request",
+}
+"""Numeric constants that stay in code on purpose (protocol facts and security floors), with the reason."""
+
+TUNING_JSON = APP_DIR / "config" / "tuning.json"
+"""The versioned tuning table."""
+
+
+def literal_number(node: ast.AST) -> bool:
+    """True for a numeric literal or arithmetic of numeric literals (e.g. 25 * 1024 * 1024)."""
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, (int, float)) and not isinstance(node.value, bool)
+    return isinstance(node, ast.BinOp) and literal_number(node.left) and literal_number(node.right)
+
+
+def tunable_literals(path: Path) -> list[str]:
+    """Module-level tuning knobs written as numeric literals instead of `tuning(section, key)`."""
+    relative = path.relative_to(APP_DIR).as_posix()
+    found = []
+    for node in parse(path).body:
+        target = node.targets[0] if isinstance(node, ast.Assign) and len(node.targets) == 1 else getattr(node, "target", None)
+        value = getattr(node, "value", None)
+        if not isinstance(target, ast.Name) or value is None or not target.id.isupper():
+            continue
+        if set(target.id.split("_")) & TUNABLE_SEGMENTS and literal_number(value) and (relative, target.id) not in CODE_INVARIANTS:
+            found.append(f"{target.id}:{node.lineno}")
+    return found
+
+
+def tuning_references() -> set[tuple[str, str]]:
+    """Every (section, key) read through `tuning("section", "key")` in the production layers."""
+    found = set()
+    for path in production_files():
+        for node in ast.walk(parse(path)):
+            if isinstance(node, ast.Call) and dotted(node.func) == "tuning" and len(node.args) == 2 \
+                    and all(isinstance(arg, ast.Constant) and isinstance(arg.value, str) for arg in node.args):
+                found.add((node.args[0].value, node.args[1].value))
+    return found
+
+
+@pytest.mark.parametrize("path", production_files(), ids=lambda p: str(p.relative_to(APP_DIR)))
+def test_tuning_knobs_live_in_tuning_json(path):
+    """Owner rule (2026-11-12): timeouts, limits, batches, retries and scoring weights come from app/config/tuning.json
+    (`tuning(section, key)`); only the documented CODE_INVARIANTS stay as literals."""
+    offenders = tunable_literals(path)
+    assert not offenders, f"{path.name}: move to app/config/tuning.json and read with tuning(): {offenders}"
+
+
+def test_tuning_json_and_the_code_agree():
+    """Every tuning() reference exists in tuning.json with a number, and every key in tuning.json is used by some module."""
+    table = json.loads(TUNING_JSON.read_text(encoding="utf-8"))
+    keys = {(section, key) for section, values in table.items() for key in values}
+    used = tuning_references()
+    assert used - keys == set(), f"referenced but missing in tuning.json: {sorted(used - keys)}"
+    assert keys - used == set(), f"in tuning.json but unused: {sorted(keys - used)}"
+    bad = [f"{s}.{k}" for s, values in table.items() for k, v in values.items() if isinstance(v, bool) or not isinstance(v, (int, float))]
+    assert not bad, f"tuning.json values must be numbers: {bad}"
+
+
+def test_code_invariants_are_still_in_the_code():
+    """Every documented invariant still exists (a stale exception would hide a new literal)."""
+    for (relative, name), reason in CODE_INVARIANTS.items():
+        assert any(isinstance(n, ast.Assign) and any(getattr(t, "id", "") == name for t in n.targets)
+                   for n in parse(APP_DIR / relative).body), f"{relative}:{name} ({reason}) no longer exists"
 
 
 @pytest.mark.parametrize("path", python_files(), ids=lambda p: str(p.relative_to(APP_DIR)))

@@ -14,30 +14,32 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+from backend.core.tuning import tuning
+
 logger = logging.getLogger("autopilot.mcp.documents.reconciliation")
 
-SCORE_AMOUNT = 50
+SCORE_AMOUNT = tuning("reconciliation", "score_amount")
 """Points when the payment amount matches one of the invoice totals."""
 
-SCORE_REFERENCE = 35
+SCORE_REFERENCE = tuning("reconciliation", "score_reference")
 """Points when the invoice number appears in the payment description/reference."""
 
-SCORE_PARTY = 10
+SCORE_PARTY = tuning("reconciliation", "score_party")
 """Points when a counterparty name appears in the payment text."""
 
-SCORE_DATE = 5
+SCORE_DATE = tuning("reconciliation", "score_date")
 """Points when the payment date falls in the invoice's payment window."""
 
-PENALTY_DATE = 20
+PENALTY_DATE = tuning("reconciliation", "penalty_date")
 """Points removed when both dates are known and the payment is outside the window."""
 
-MATCH_THRESHOLD = 50
+MATCH_THRESHOLD = tuning("reconciliation", "match_threshold")
 """Minimum score to call a pair reconciled."""
 
-REVIEW_THRESHOLD = 35
+REVIEW_THRESHOLD = tuning("reconciliation", "review_threshold")
 """Pairs between this and MATCH_THRESHOLD are proposed for manual review."""
 
-HIGH_CONFIDENCE = 85
+HIGH_CONFIDENCE = tuning("reconciliation", "high_confidence")
 """Score from which a match is reported as high confidence."""
 
 NO_CHARGE_TOTAL = 0.005

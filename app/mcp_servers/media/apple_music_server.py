@@ -26,6 +26,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
+from backend.core.tuning import tuning
 from mcp_servers.shared.common import server_data_dir, setup_server_logging
 from mcp_servers.shared.secure_store import load_json, save_json
 
@@ -61,13 +62,13 @@ DEFAULT_REDIRECT_URI = "http://127.0.0.1:8767/callback"
 DEFAULT_STOREFRONT = "us"
 """Catalog storefront when the account has not been resolved yet."""
 
-TOKEN_TTL_SECONDS = 12 * 3600
+TOKEN_TTL_SECONDS = tuning("apple_music_server", "token_ttl_seconds")
 """Developer JWT lifetime (Apple allows up to six months; we rotate often)."""
 
-LOGIN_TIMEOUT_SECONDS = 180
+LOGIN_TIMEOUT_SECONDS = tuning("apple_music_server", "login_timeout_seconds")
 """How long the server waits for the user to authorize in the browser."""
 
-HTTP_TIMEOUT_SECONDS = 30
+HTTP_TIMEOUT_SECONDS = tuning("apple_music_server", "http_timeout_seconds")
 """Timeout of one Apple Music API call."""
 
 MAX_TRACKS_PER_ADD = 100

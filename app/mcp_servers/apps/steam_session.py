@@ -22,6 +22,7 @@ import httpx
 import segno
 from mcp.server.mcpserver.exceptions import ToolError
 
+from backend.core.tuning import tuning
 from mcp_servers.shared.common import server_data_dir
 from mcp_servers.shared.secure_store import load_json, save_json
 
@@ -36,16 +37,16 @@ PLATFORM_STEAM_CLIENT = 1
 DEVICE_NAME = "Ignite Autopilot"
 """Name shown in the user's Steam account under authorized devices."""
 
-LOGIN_TIMEOUT_SECONDS = 180
+LOGIN_TIMEOUT_SECONDS = tuning("steam_session", "login_timeout_seconds")
 """How long the sign-in waits for the user to approve the QR in the Steam app."""
 
-ACCESS_TOKEN_MARGIN_SECONDS = 300
+ACCESS_TOKEN_MARGIN_SECONDS = tuning("steam_session", "access_token_margin_seconds")
 """Renew the access token when it expires within this window."""
 
-HTTP_TIMEOUT_SECONDS = 30
+HTTP_TIMEOUT_SECONDS = tuning("steam_session", "http_timeout_seconds")
 """Timeout of one Steam service call."""
 
-QR_PAGE_REFRESH_SECONDS = 4
+QR_PAGE_REFRESH_SECONDS = tuning("steam_session", "qr_page_refresh_seconds")
 """Auto-refresh of the local QR page (Steam rotates the challenge while waiting)."""
 
 ERESULT_OK = 1

@@ -20,6 +20,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 from backend.core.settings import DATABASE_URL_ENV
+from backend.core.tuning import tuning
 from mcp_servers.shared.common import NO_WINDOW, confine, setup_server_logging
 
 try:
@@ -49,13 +50,13 @@ REVERSIBLE_WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=False,
 DESTRUCTIVE = ToolAnnotations(read_only_hint=False, destructive_hint=True)
 """Statements that change data or schema (policy: approval)."""
 
-MAX_ROWS = 500
+MAX_ROWS = tuning("database_server", "max_rows")
 """Upper bound of rows returned by one query."""
 
-CELL_CHARS = 200
+CELL_CHARS = tuning("database_server", "cell_chars")
 """Cells longer than this are truncated in results."""
 
-CONNECT_TIMEOUT_SECONDS = 8
+CONNECT_TIMEOUT_SECONDS = tuning("database_server", "connect_timeout_seconds")
 """Timeout to open a database connection."""
 
 SQLSERVER_DRIVERS = ("ODBC Driver 18 for SQL Server", "ODBC Driver 17 for SQL Server", "SQL Server")

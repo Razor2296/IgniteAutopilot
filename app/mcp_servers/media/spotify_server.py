@@ -25,6 +25,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
+from backend.core.tuning import tuning
 from mcp_servers.shared.common import server_data_dir, setup_server_logging
 from mcp_servers.shared.secure_store import load_json, save_json
 
@@ -64,10 +65,10 @@ SCOPES = (
 )
 """Permissions requested at login."""
 
-LOGIN_TIMEOUT_SECONDS = 180
+LOGIN_TIMEOUT_SECONDS = tuning("spotify_server", "login_timeout_seconds")
 """How long the server waits for the user to authorize in the browser."""
 
-HTTP_TIMEOUT_SECONDS = 30
+HTTP_TIMEOUT_SECONDS = tuning("spotify_server", "http_timeout_seconds")
 """Timeout of one Web API call."""
 
 MAX_ITEMS_PER_ADD = 100

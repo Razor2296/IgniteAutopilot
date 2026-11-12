@@ -23,21 +23,22 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from backend.core.settings import database_url
+from backend.core.tuning import tuning
 
 logger = logging.getLogger(__name__)
 
 SEARCH_PATH = "ignite_flow,ignite,public,extensions"
 """Schemas visible to the flow queries (pgvector lives in `extensions`)."""
 
-CONNECT_TIMEOUT_SECONDS = 20
+CONNECT_TIMEOUT_SECONDS = tuning("flow_store", "connect_timeout_seconds")
 """Timeout of one Neon connection."""
 
-LINK_WINDOW_MINUTES = 60
+LINK_WINDOW_MINUTES = tuning("flow_store", "link_window_minutes")
 """How long after a flow document an Ignite API extraction may appear to be linked to it.
 
 Ignite API stores its temporary upload name, so the link uses size, template, extension and time."""
 
-ADOPT_DELAY_MINUTES = 10
+ADOPT_DELAY_MINUTES = tuning("flow_store", "adopt_delay_minutes")
 """Age an Ignite API extraction must reach before it counts as processed by another client (Autopilot's
 own extractions are persisted asynchronously and get linked first)."""
 

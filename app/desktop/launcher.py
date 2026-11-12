@@ -29,19 +29,21 @@ APP_DIR = Path(__file__).resolve().parents[1]
 """The `app/` folder (backend, server, frontend); `_internal` inside the installed exe."""
 sys.path.insert(0, str(APP_DIR))
 
-from backend.core.logging_setup import configure_logging, data_dir, get_logger  # noqa: E402
+from backend.core.logging_setup import configure_logging, get_logger  # noqa: E402
+from backend.core.paths import data_dir  # noqa: E402
 from backend.core.runtime import engine_command  # noqa: E402
 from backend.core.settings import get_settings  # noqa: E402
+from backend.core.tuning import tuning  # noqa: E402
 
 DEBUG_ENV = "AUTOPILOT_DEBUG"
 """Env var that opens the window with the web inspector when set to 1."""
 
 logger = get_logger("launcher")
 
-ENGINE_START_TIMEOUT_SECONDS = 60
+ENGINE_START_TIMEOUT_SECONDS = tuning("launcher", "engine_start_timeout_seconds")
 """How long the window waits for a freshly started engine."""
 
-REQUEST_TIMEOUT_SECONDS = 40
+REQUEST_TIMEOUT_SECONDS = tuning("launcher", "request_timeout_seconds")
 """HTTP timeout for bridge calls (long-poll included)."""
 
 WINDOW_SIZE = (1320, 840)
@@ -53,13 +55,13 @@ WINDOW_MIN_SIZE = (960, 620)
 SCREEN_FILL = 0.9
 """Largest share of the screen the window may take when it opens, so the composer is never off-screen."""
 
-MAX_ATTACH_PATHS = 50
+MAX_ATTACH_PATHS = tuning("launcher", "max_attach_paths")
 """Most paths attached in one pick, drop or paste (same cap as the engine)."""
 
-ENGINE_STOP_TIMEOUT_SECONDS = 30
+ENGINE_STOP_TIMEOUT_SECONDS = tuning("launcher", "engine_stop_timeout_seconds")
 """How long a restart waits for the old engine to stop answering before starting a new one."""
 
-SETUP_CHECK_TIMEOUT_SECONDS = 180
+SETUP_CHECK_TIMEOUT_SECONDS = tuning("launcher", "setup_check_timeout_seconds")
 """HTTP timeout of a full setup diagnosis (several `az` calls)."""
 
 
