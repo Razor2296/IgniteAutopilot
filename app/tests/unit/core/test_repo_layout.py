@@ -15,6 +15,7 @@ TOP_LEVEL = {
     "scripts": "secrets, cloud setup and CI helpers",
     ".github": "CI and deploy workflows",
     ".agents": "project skills",
+    "docs": "architecture in Mermaid and the dbt data model in DBML (negocio / operacion)",
 }
 """Folders the repository is organized in, and what each one holds."""
 
@@ -24,7 +25,7 @@ APP_FOLDERS = {
     "mcp_servers": "every MCP server",
     "desktop": "the window (launcher) and the installed exe's entry point (autopilot) with its icon",
     "frontend": "the window's HTML/CSS/JS",
-    "config": "autopilot.env and the MCP registries",
+    "config": "autopilot.env, modules.json, text resources (prompts, sql, templates, reports, i18n) and the MCP registries",
     "dbt_objects": "reconciliation as code (ERP base, dbt models for SQL Server and Neon, procedures)",
     "tests": "unit tests, one package per layer",
 }
@@ -50,6 +51,22 @@ def test_app_has_only_its_folders():
     assert entries == set(APP_FOLDERS)
     for name in ("launcher.py", "autopilot.py", "icon.ico", "__init__.py"):
         assert (REPO / "app" / "desktop" / name).is_file(), name
+
+
+def test_docs_cover_the_architecture_and_every_dbt_model():
+    """docs/ holds the Mermaid architecture and one DBML per side (negocio = ERP, operacion = Neon flow); every dbt model,
+    seed and declared source table appears in one of them, so a new model without documentation fails here."""
+    docs = REPO / "docs"
+    architecture = (docs / "architecture.md").read_text(encoding="utf-8")
+    assert architecture.count("```mermaid") >= 5
+    dbml = (docs / "dbt" / "negocio.dbml").read_text(encoding="utf-8") + (docs / "dbt" / "operacion.dbml").read_text(encoding="utf-8")
+    dbt = REPO / "app" / "dbt_objects"
+    names = [p.stem for folder in ("models", "seeds") for p in (dbt / folder).rglob("*") if p.suffix in (".sql", ".csv")]
+    for sources in (dbt / "models").rglob("sources.yml"):
+        names += [line.split("- name:")[1].strip() for line in sources.read_text(encoding="utf-8").splitlines()
+                  if line.startswith("      - name:")]
+    missing = [name for name in names if f".{name} {{" not in dbml]
+    assert not missing, f"document these dbt objects in docs/dbt/*.dbml: {missing}"
 
 
 def test_legacy_sample_folder_is_gone():

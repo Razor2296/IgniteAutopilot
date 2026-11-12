@@ -1,0 +1,340 @@
+// Ignite · dbt · Conciliación de pagos — NEGOCIO
+// Datos del negocio: cuentas por pagar del ERP (SQL Server local, base IgniteConciliacion) y los modelos dbt que los
+// convierten en el reporte de conciliación (target `erp`, esquema `rpt`, todo materializado como vista).
+// Fuente de verdad: app/dbt_objects (sources.yml, schema.yml, models/conciliacion_pagos/erp, sql/conciliacion_pagos/01_*.sql).
+// Ver en https://dbdiagram.io (pegar este archivo) o con la extensión DBML del editor.
+
+Project ignite_conciliacion_negocio {
+  database_type: 'SQL Server'
+  Note: '''
+  Caso de uso **conciliacion_pagos**, lado negocio. Las tablas `ap.*` las escriben los procedimientos `ap.usp_*`
+  (macros crear_procedimientos_erp / crear_llaves_erp); dbt las lee y publica las vistas `rpt.*`.
+  `rpt.rpt_facturas_para_conciliar` y `rpt.rpt_movimientos_para_conciliar` son las fuentes que Ignite Autopilot registra
+  (`sqlserver:IgniteConciliacion.rpt.*`) para cruzar lo que llega por correo con el ERP.
+  '''
+}
+
+// ───────────────────────── Fuentes (ERP, esquema ap) ─────────────────────────
+
+Table ap.proveedores {
+  proveedor_id int [pk, increment]
+  ruc char(11) [not null, unique, note: 'Natural key; solo dígitos']
+  razon_social nvarchar(200) [not null]
+  email nvarchar(200)
+  banco nvarchar(60)
+  cuenta_bancaria nvarchar(40)
+  activo bit [not null, default: 1]
+  creado_en datetime2 [not null, default: `SYSDATETIME()`]
+  Note: 'Proveedores, únicos por RUC.'
+}
+
+Table ap.cuentas_bancarias {
+  cuenta_id int [pk, increment]
+  banco nvarchar(60) [not null]
+  numero_cuenta nvarchar(40) [not null, unique, note: 'Natural key']
+  moneda char(3) [not null, note: 'PEN | USD']
+  titular nvarchar(200) [not null]
+  Note: 'Cuentas bancarias propias desde donde se paga.'
+}
+
+Table ap.facturas {
+  factura_id int [pk, increment]
+  proveedor_id int [not null]
+  numero nvarchar(20) [not null]
+  fecha_emision date [not null]
+  fecha_vencimiento date [not null, note: '>= fecha_emision']
+  moneda char(3) [not null, note: 'PEN | USD']
+  subtotal decimal(18,2) [not null]
+  igv decimal(18,2) [not null]
+  total decimal(18,2) [note: 'Calculada: subtotal + igv (PERSISTED)']
+  estado nvarchar(20) [not null, default: 'pendiente', note: 'pendiente | parcial | pagada | anulada']
+  indexes {
+    (proveedor_id, numero) [unique, name: 'uq_facturas_proveedor_numero', note: 'Natural key']
+    estado [name: 'ix_facturas_estado']
+  }
+  Note: 'Facturas por pagar (anuladas incluidas).'
+}
+
+Table ap.movimientos_bancarios {
+  movimiento_id int [pk, increment]
+  cuenta_id int [not null]
+  fecha date [not null]
+  descripcion nvarchar(300) [not null]
+  referencia nvarchar(60) [not null, default: '']
+  monto decimal(18,2) [not null, note: '> 0']
+  tipo nvarchar(10) [not null, note: 'ingreso | egreso']
+  conciliado bit [not null, default: 0]
+  clave_movimiento nvarchar(200) [note: 'Calculada: referencia o, sin ella, la descripción (PERSISTED)']
+  indexes {
+    (cuenta_id, fecha, tipo, monto, clave_movimiento) [unique, name: 'uq_movimientos_natural', note: 'Natural key']
+    fecha [name: 'ix_movimientos_fecha']
+  }
+  Note: 'Movimientos del extracto bancario (ingresos y egresos).'
+}
+
+Table ap.pagos {
+  pago_id int [pk, increment]
+  factura_id int [not null]
+  movimiento_id int [note: 'Único cuando no es nulo (ux_pagos_movimiento)']
+  fecha_pago date [not null]
+  monto decimal(18,2) [not null, note: '> 0']
+  metodo nvarchar(30) [not null]
+  referencia nvarchar(60) [not null, default: '']
+  estado nvarchar(20) [not null, note: 'programado | ejecutado | conciliado']
+  clave_pago nvarchar(60) [note: 'Calculada: referencia o, sin ella, el método (PERSISTED)']
+  indexes {
+    (factura_id, fecha_pago, monto, clave_pago) [unique, name: 'uq_pagos_natural', note: 'Natural key']
+  }
+  Note: 'Pagos de cada factura, vinculados al movimiento bancario que los cubre.'
+}
+
+Ref: ap.facturas.proveedor_id > ap.proveedores.proveedor_id
+Ref: ap.movimientos_bancarios.cuenta_id > ap.cuentas_bancarias.cuenta_id
+Ref: ap.pagos.factura_id > ap.facturas.factura_id
+Ref: ap.pagos.movimiento_id - ap.movimientos_bancarios.movimiento_id
+
+// ───────────────────────── Seeds (esquema rpt) ─────────────────────────
+
+Table rpt.criterios_cruce {
+  puntaje int [pk, note: '3 pago vinculado en el ERP · 2 monto + n° de factura · 1 monto + proveedor']
+  criterion nvarchar [note: 'Texto en inglés']
+  criterio nvarchar [note: 'Texto en español']
+  description nvarchar
+  descripcion nvarchar
+  Note: 'Seed: criterios del cruce factura ↔ movimiento y su puntaje.'
+}
+
+Table rpt.palabras_gasto_bancario {
+  palabra nvarchar [pk, note: 'Mayúsculas, sin tildes']
+  Note: 'Seed: palabras que marcan un egreso sin factura como gasto bancario.'
+}
+
+// ───────────────────────── Staging (vistas rpt.stg_erp__*) ─────────────────────────
+
+Table rpt.stg_erp__proveedores {
+  proveedor_id int [pk]
+  ruc char(11) [unique, not null]
+  razon_social nvarchar(200)
+  palabra_clave nvarchar(200) [note: 'Primera palabra de la razón social (se busca en la descripción bancaria)']
+  email nvarchar(200)
+  banco nvarchar(60)
+  cuenta_bancaria nvarchar(40)
+  activo bit
+}
+
+Table rpt.stg_erp__cuentas_bancarias {
+  cuenta_id int [pk]
+  banco nvarchar(60)
+  numero_cuenta nvarchar(40) [unique, not null]
+  moneda char(3)
+  titular nvarchar(200)
+}
+
+Table rpt.stg_erp__facturas {
+  factura_id int [pk]
+  proveedor_id int
+  numero nvarchar(20) [note: 'Normalizado (mayúsculas, sin espacios)']
+  fecha_emision date
+  fecha_vencimiento date
+  moneda char(3)
+  subtotal decimal(18,2)
+  igv decimal(18,2)
+  total decimal(18,2) [not null]
+  estado nvarchar(20)
+  indexes {
+    (proveedor_id, numero) [unique, note: 'Natural key (test unique_combination)']
+  }
+  Note: 'Facturas vigentes: sin anuladas.'
+}
+
+Table rpt.stg_erp__movimientos {
+  movimiento_id int [pk]
+  cuenta_id int
+  banco nvarchar(60)
+  numero_cuenta nvarchar(40)
+  fecha date
+  descripcion nvarchar(300)
+  referencia nvarchar(60)
+  monto decimal(18,2)
+  tipo nvarchar(10)
+  conciliado bit
+  clave_movimiento nvarchar(200)
+  indexes {
+    (cuenta_id, fecha, tipo, monto, clave_movimiento) [unique, note: 'Natural key (test unique_combination)']
+  }
+}
+
+Table rpt.stg_erp__pagos {
+  pago_id int [pk]
+  factura_id int
+  movimiento_id int [unique]
+  fecha_pago date
+  monto decimal(18,2)
+  metodo nvarchar(30)
+  referencia nvarchar(60)
+  estado nvarchar(20)
+  clave_pago nvarchar(60)
+  indexes {
+    (factura_id, fecha_pago, monto, clave_pago) [unique, note: 'Natural key (test unique_combination)']
+  }
+}
+
+Ref: rpt.stg_erp__proveedores.proveedor_id - ap.proveedores.proveedor_id
+Ref: rpt.stg_erp__cuentas_bancarias.cuenta_id - ap.cuentas_bancarias.cuenta_id
+Ref: rpt.stg_erp__facturas.factura_id - ap.facturas.factura_id
+Ref: rpt.stg_erp__movimientos.movimiento_id - ap.movimientos_bancarios.movimiento_id
+Ref: rpt.stg_erp__pagos.pago_id - ap.pagos.pago_id
+Ref: rpt.stg_erp__facturas.proveedor_id > rpt.stg_erp__proveedores.proveedor_id
+Ref: rpt.stg_erp__movimientos.cuenta_id > rpt.stg_erp__cuentas_bancarias.cuenta_id
+Ref: rpt.stg_erp__pagos.factura_id > rpt.stg_erp__facturas.factura_id
+Ref: rpt.stg_erp__pagos.movimiento_id - rpt.stg_erp__movimientos.movimiento_id
+
+// ───────────────────────── Intermediate ─────────────────────────
+
+Table rpt.int_cruce_conciliacion {
+  factura_id int [pk, note: 'Uno a uno con el movimiento']
+  movimiento_id int [unique, not null]
+  puntaje int [note: '1 | 2 | 3 (criterios_cruce)']
+  criterio nvarchar [note: 'En el idioma de report_language']
+  fecha_futura int [note: '1 = movimiento con fecha posterior a hoy (se revisa, no se aplica)']
+  Note: '''
+  Cada factura con el egreso que la paga, dentro de la ventana (vars ventana_dias_antes / ventana_dias_despues).
+  ap.usp_conciliar(@aplicar) lee esta vista para aplicar la conciliación en el ERP.
+  '''
+}
+
+Ref: rpt.int_cruce_conciliacion.factura_id - rpt.stg_erp__facturas.factura_id
+Ref: rpt.int_cruce_conciliacion.movimiento_id - rpt.stg_erp__movimientos.movimiento_id
+Ref: rpt.int_cruce_conciliacion.puntaje > rpt.criterios_cruce.puntaje
+
+// ───────────────────────── Marts (vistas rpt.rpt_*) ─────────────────────────
+
+Table rpt.rpt_conciliacion {
+  orden int
+  resultado_codigo nvarchar [not null, note: 'MATCHED | REVIEW_FUTURE_DATE | OVERDUE | PENDING | UNIDENTIFIED | BANK_CHARGE (estable, para filtros)']
+  resultado nvarchar [not null, note: 'Texto legible (report_language)']
+  criterio nvarchar
+  ruc char(11)
+  proveedor nvarchar(200)
+  factura nvarchar(20)
+  fecha_emision date
+  fecha_vencimiento date
+  moneda char(3)
+  subtotal decimal(18,2)
+  igv decimal(18,2)
+  total decimal(18,2)
+  estado_erp nvarchar(20)
+  fecha_pago_banco date
+  monto_banco decimal(18,2)
+  referencia_banco nvarchar(60)
+  detalle_banco nvarchar(300)
+  banco nvarchar(60)
+  numero_cuenta nvarchar(40)
+  dias_hasta_pago int
+  dias_vencida int
+  saldo_pendiente decimal(18,2)
+  factura_id int [unique, note: 'PK de las filas de factura (nulo en egresos sin factura)']
+  movimiento_id int [unique, note: 'Cada egreso aparece una vez']
+  Note: 'El reporte de conciliación: cada factura y cada egreso sin factura.'
+}
+
+Table rpt.rpt_resumen_conciliacion {
+  resultado_codigo nvarchar [pk]
+  resultado nvarchar
+  cantidad int
+  total_facturas decimal(18,2)
+  total_banco decimal(18,2)
+  saldo_pendiente decimal(18,2)
+  Note: 'Cantidad y montos por resultado.'
+}
+
+Table rpt.rpt_facturas_por_vencer {
+  ruc char(11)
+  proveedor nvarchar(200)
+  factura nvarchar(20)
+  fecha_emision date
+  fecha_vencimiento date
+  moneda char(3)
+  total decimal(18,2)
+  dias_para_vencer int [note: 'Negativo = vencida']
+  situacion nvarchar [note: 'Vencida | Vence esta semana | Al día']
+  factura_id int [pk]
+}
+
+Table rpt.rpt_antiguedad_saldos {
+  ruc char(11)
+  proveedor nvarchar(200)
+  moneda char(3)
+  de_0_a_30 decimal(18,2)
+  de_31_a_60 decimal(18,2)
+  de_61_a_90 decimal(18,2)
+  mas_de_90 decimal(18,2)
+  total_pendiente decimal(18,2)
+  facturas int
+  indexes {
+    (ruc, moneda) [pk]
+  }
+  Note: 'Deuda pendiente por proveedor y moneda en tramos de antigüedad.'
+}
+
+Table rpt.rpt_facturas_para_conciliar {
+  numero_factura nvarchar(20) [not null]
+  ruc char(11)
+  proveedor nvarchar(200)
+  fecha_emision date
+  total decimal(18,2)
+  moneda char(3)
+  estado nvarchar(20)
+  factura_id int [pk, note: 'Última columna: Autopilot busca las columnas por nombre']
+  Note: 'Fuente "invoices" de Ignite Autopilot: lo que el ERP dice que se debe.'
+}
+
+Table rpt.rpt_movimientos_para_conciliar {
+  fecha date
+  monto decimal(18,2)
+  descripcion nvarchar(300)
+  referencia nvarchar(60)
+  banco nvarchar(60)
+  cuenta nvarchar(40)
+  tipo nvarchar(10) [note: 'Siempre egreso; Autopilot nunca adivina la dirección por el signo']
+  movimiento_id int [pk]
+  Note: 'Fuente "payments" de Ignite Autopilot: lo que salió del banco.'
+}
+
+Ref: rpt.rpt_conciliacion.factura_id - rpt.stg_erp__facturas.factura_id
+Ref: rpt.rpt_conciliacion.movimiento_id - rpt.stg_erp__movimientos.movimiento_id
+Ref: rpt.rpt_conciliacion.resultado_codigo > rpt.rpt_resumen_conciliacion.resultado_codigo
+Ref: rpt.rpt_facturas_por_vencer.factura_id - rpt.rpt_conciliacion.factura_id
+Ref: rpt.rpt_facturas_para_conciliar.factura_id - rpt.stg_erp__facturas.factura_id
+Ref: rpt.rpt_movimientos_para_conciliar.movimiento_id - rpt.stg_erp__movimientos.movimiento_id
+
+TableGroup erp_fuentes [note: 'ERP: tablas ap.* (escritas por los procedimientos ap.usp_*)'] {
+  ap.proveedores
+  ap.cuentas_bancarias
+  ap.facturas
+  ap.movimientos_bancarios
+  ap.pagos
+}
+
+TableGroup erp_staging [note: 'dbt staging (vistas)'] {
+  rpt.stg_erp__proveedores
+  rpt.stg_erp__cuentas_bancarias
+  rpt.stg_erp__facturas
+  rpt.stg_erp__movimientos
+  rpt.stg_erp__pagos
+}
+
+TableGroup erp_cruce [note: 'dbt intermediate + seeds'] {
+  rpt.int_cruce_conciliacion
+  rpt.criterios_cruce
+  rpt.palabras_gasto_bancario
+}
+
+TableGroup erp_reportes [note: 'dbt marts: lo que leen las personas y Ignite Autopilot'] {
+  rpt.rpt_conciliacion
+  rpt.rpt_resumen_conciliacion
+  rpt.rpt_facturas_por_vencer
+  rpt.rpt_antiguedad_saldos
+  rpt.rpt_facturas_para_conciliar
+  rpt.rpt_movimientos_para_conciliar
+}
