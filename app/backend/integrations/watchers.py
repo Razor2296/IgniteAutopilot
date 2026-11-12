@@ -10,7 +10,7 @@ non-empty result, so connectors add watchers without engine code.
 import asyncio
 import json
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +48,15 @@ MCP_WATCH_MIN_INTERVAL_SECONDS = 300
 
 MCP_WATCH_DEFAULT_INTERVAL_SECONDS = 6 * 3600
 """Interval of an MCP watch that does not declare one."""
+
+SCHEDULE_CHECK_SECONDS = 60
+"""How often a scheduled routine checks whether one of its times has come."""
+
+SCHEDULE_STEP_ATTEMPTS = 3
+"""Tries per step of a scheduled routine (a cloud node waking up or a running flow pass get another chance)."""
+
+SCHEDULE_RETRY_SECONDS = 120
+"""Wait between two tries of a failed scheduled step."""
 
 
 class WatchState:
@@ -297,6 +306,106 @@ def mcp_watches(activity: ActivityLog, host: MCPHost | None) -> list[MCPToolWatc
     return watches
 
 
+def parse_times(values: list[str]) -> list[tuple[int, int]]:
+    """Valid 'HH:MM' local times as sorted (hour, minute) pairs; invalid entries are logged and skipped."""
+    times = set()
+    for value in values:
+        try:
+            hour, minute = (int(part) for part in str(value).strip().split(":"))
+        except ValueError:
+            logger.warning("Ignoring scheduled time %r (expected HH:MM)", value)
+            continue
+        if 0 <= hour < 24 and 0 <= minute < 60:
+            times.add((hour, minute))
+        else:
+            logger.warning("Ignoring scheduled time %r (out of range)", value)
+    return sorted(times)
+
+
+def latest_slot(times: list[tuple[int, int]], now: datetime) -> datetime | None:
+    """The most recent scheduled time at or before `now` (today or yesterday), local time."""
+    candidates = [
+        (now - timedelta(days=back)).replace(hour=hour, minute=minute, second=0, microsecond=0)
+        for back in (0, 1) for hour, minute in times
+    ]
+    past = [slot for slot in candidates if slot <= now]
+    return max(past) if past else None
+
+
+class ScheduledRoutine:
+    """Runs a registry schedule — MCP tool steps in order — at fixed local times; a time missed while the PC was off
+    runs once at the next start (`catch_up`). Only steps that need no approval run unattended."""
+
+    def __init__(self, activity: ActivityLog, host: MCPHost, state: WatchState, name: str, spec: dict[str, Any]) -> None:
+        """Bind the host, the shared state and the registry spec (`at`: 'HH:MM' list or the name of a Settings list)."""
+        self.activity = activity
+        self.host = host
+        self.state = state
+        self.key = f"schedule:{name}"
+        at = spec.get("at") or []
+        self.times = parse_times(getattr(get_settings(), at, []) if isinstance(at, str) else at)
+        self.steps = [str(step) for step in spec.get("steps") or []]
+        self.catch_up = bool(spec.get("catch_up", True))
+        self.title = str(spec.get("title") or name)
+        self.description = str(spec.get("description") or "")
+
+    def due_slot(self, now: datetime) -> datetime | None:
+        """The slot to run now, or None; a slot older than one check is skipped unless `catch_up`."""
+        slot = latest_slot(self.times, now)
+        if slot is None:
+            return None
+        last = self.state.data.get(self.key)
+        if last and datetime.fromisoformat(last) >= slot:
+            return None
+        if not self.catch_up and (now - slot).total_seconds() > 2 * SCHEDULE_CHECK_SECONDS:
+            self.state.data[self.key] = now.isoformat()
+            self.state.save()
+            return None
+        return slot
+
+    async def _run_step(self, step: str) -> str:
+        """Run one step with retries; returns its output line (errors are reported, never raised)."""
+        detail = ""
+        for attempt in range(1, SCHEDULE_STEP_ATTEMPTS + 1):
+            tool = self.host.tool(step)
+            if tool is None:
+                detail = tr("watch_not_connected", tool=step)
+            elif needs_approval(tool.risk, approve_for_me=False):
+                return tr("watch_needs_approval", tool=step, risk=tool.risk.value)
+            else:
+                text, is_error = await self.host.call(step, {})
+                if not is_error:
+                    return text if text.strip() and text != NO_OUTPUT else ""
+                detail = text[:300]
+            logger.warning("Scheduled step %s failed (try %d/%d): %s", step, attempt, SCHEDULE_STEP_ATTEMPTS, detail)
+            if attempt < SCHEDULE_STEP_ATTEMPTS:
+                await asyncio.sleep(SCHEDULE_RETRY_SECONDS)
+        return f"✖ {step}: {detail}"
+
+    async def poll_once(self) -> int:
+        """Run every step when a scheduled time has come; record one activity with their outputs."""
+        now = datetime.now()
+        slot = self.due_slot(now)
+        if slot is None:
+            return 0
+        logger.info("Scheduled routine %s runs for %s", self.key, f"{slot:%Y-%m-%d %H:%M}")
+        outputs = [await self._run_step(step) for step in self.steps]
+        self.state.data[self.key] = datetime.now().isoformat()
+        self.state.save()
+        detail = "\n\n".join(text for text in outputs if text) or tr("schedule_nothing_new")
+        await self.activity.record(ActivityRecord(kind="watcher", title=self.title, detail=detail,
+                                                  meta={"watcher": "schedule", "schedule": self.key, "slot": slot.isoformat()}))
+        return 1
+
+
+def scheduled_routines(activity: ActivityLog, host: MCPHost | None, state: WatchState) -> list[ScheduledRoutine]:
+    """Build the registry's `schedules` (none when AUTOPILOT_MCP_WATCHES_ENABLED=false)."""
+    if host is None or not get_settings().mcp_watches_enabled:
+        return []
+    return [ScheduledRoutine(activity, host, state, name, spec) for name, spec in (host.registry.get("schedules") or {}).items()
+            if isinstance(spec, dict) and spec.get("steps")]
+
+
 class WatcherManager:
     """Runs every watcher on its own interval until stopped."""
 
@@ -308,12 +417,13 @@ class WatcherManager:
         self.folders = FolderWatcher(activity, settings.watch_folders)
         self.health = HealthWatcher(activity, self.state)
         self.mcp = mcp_watches(activity, host)
+        self.schedules = scheduled_routines(activity, host, self.state)
         self.status: dict[str, dict[str, Any]] = {}
         self._tasks: list[asyncio.Task] = []
 
     async def _loop(self, name: str, watcher: Any, interval: int) -> None:
         """Poll one watcher forever, recording its status for the UI."""
-        labels = {"title": watcher.title, "description": watcher.description} if isinstance(watcher, MCPToolWatch) else {}
+        labels = {"title": watcher.title, "description": watcher.description} if isinstance(watcher, (MCPToolWatch, ScheduledRoutine)) else {}
         while True:
             try:
                 count = await watcher.poll_once()
@@ -334,6 +444,8 @@ class WatcherManager:
         self._tasks.append(asyncio.create_task(self._loop("health", self.health, settings.watch_interval_seconds)))
         for watch in self.mcp:
             self._tasks.append(asyncio.create_task(self._loop(f"mcp:{watch.tool_name}", watch, watch.interval)))
+        for routine in self.schedules:
+            self._tasks.append(asyncio.create_task(self._loop(routine.key, routine, SCHEDULE_CHECK_SECONDS)))
         logger.info("Watchers started: %d task(s)", len(self._tasks))
 
     async def stop(self) -> None:

@@ -1,6 +1,7 @@
 """Watchers: folder snapshot diffs, Ignite API extraction notices and health alert cooldown."""
 
 import logging
+from datetime import datetime
 
 import pytest
 
@@ -105,6 +106,74 @@ def test_mcp_watches_come_from_enabled_servers_with_interval_floor():
     built = watchers.mcp_watches(_FakeActivity(), _FakeHost(Risk.READ, "", servers))
     assert [w.tool_name for w in built] == ["steam__wishlist_deals"]
     assert built[0].interval == watchers.MCP_WATCH_MIN_INTERVAL_SECONDS
+
+
+def test_scheduled_times_and_latest_slot():
+    """'HH:MM' times are validated; the latest slot at or before now may be yesterday's (just after midnight)."""
+    times = watchers.parse_times(["19:00", "03:00", "25:00", "x", "00:00", "03:00"])
+    assert times == [(0, 0), (3, 0), (19, 0)]
+    assert watchers.latest_slot(times, datetime(2026, 11, 11, 18, 59)) == datetime(2026, 11, 11, 3, 0)
+    assert watchers.latest_slot(times, datetime(2026, 11, 11, 19, 0)) == datetime(2026, 11, 11, 19, 0)
+    assert watchers.latest_slot([(19, 0)], datetime(2026, 11, 11, 8, 0)) == datetime(2026, 11, 10, 19, 0)
+
+
+class _StepHost:
+    """MCP host stand-in for scheduled steps: per-tool scripted (text, is_error) answers."""
+
+    def __init__(self, answers: dict, risk: Risk = Risk.WRITE, missing: tuple = ()) -> None:
+        """Keep the scripted answers."""
+        self.answers = {name: list(items) for name, items in answers.items()}
+        self.risk, self.missing, self.calls = risk, missing, []
+        self.registry = {"servers": {}}
+
+    def tool(self, name):
+        """A ToolInfo-like object, or None for a server that is not connected yet."""
+        return None if name in self.missing else type("T", (), {"risk": self.risk})()
+
+    async def call(self, name, arguments):
+        """Pop the next scripted answer."""
+        self.calls.append(name)
+        return self.answers[name].pop(0)
+
+
+@pytest.mark.asyncio
+async def test_scheduled_routine_runs_steps_in_order_once_per_slot_and_catches_up(tmp_path, monkeypatch):
+    """At a scheduled time the intake runs, then the reconciliation; a failed step is retried; the same slot never runs twice;
+    a slot missed while the PC was off runs once at the next check (owner decisions 2026-11-11)."""
+    monkeypatch.setattr(watchers, "SCHEDULE_RETRY_SECONDS", 0)
+    now = [datetime(2026, 11, 11, 8, 30)]
+    monkeypatch.setattr(watchers, "datetime", type("D", (datetime,), {"now": classmethod(lambda cls, tz=None: now[0])}))
+    host = _StepHost({"payments__process_payment_inbox": [("Tool timed out after 220s", True), ("Payment flow:\n✉ factura", False)],
+                      "documents__reconcile_flow": [("Reconciliation: 5 matched", False), ("Reconciliation: 6 matched", False)]})
+    activity, state = _FakeActivity(), WatchState(tmp_path / "state.json")
+    spec = {"at": ["03:00", "08:00", "12:00"], "steps": ["payments__process_payment_inbox", "documents__reconcile_flow"], "title": "Conciliación"}
+    routine = watchers.ScheduledRoutine(activity, host, state, "payment_reconciliation", spec)
+    assert await routine.poll_once() == 1, "the 08:00 slot (missed or just reached) runs at the first check"
+    assert host.calls == ["payments__process_payment_inbox", "payments__process_payment_inbox", "documents__reconcile_flow"]
+    assert "✉ factura" in activity.records[0].detail and "5 matched" in activity.records[0].detail
+    now[0] = datetime(2026, 11, 11, 11, 59)
+    assert await routine.poll_once() == 0, "08:00 already ran"
+    now[0] = datetime(2026, 11, 11, 12, 0)
+    host.answers["payments__process_payment_inbox"] = [("", False)]
+    assert await routine.poll_once() == 1 and activity.records[-1].detail == "Reconciliation: 6 matched"
+
+
+@pytest.mark.asyncio
+async def test_scheduled_step_reports_a_cloud_node_that_never_connected(tmp_path, monkeypatch):
+    """A step whose server is still not connected after every try is reported; the next step still runs."""
+    monkeypatch.setattr(watchers, "SCHEDULE_RETRY_SECONDS", 0)
+    host = _StepHost({"documents__reconcile_flow": [("Reconciliation: 1 matched", False)]}, missing=("payments__process_payment_inbox",))
+    routine = watchers.ScheduledRoutine(_FakeActivity(), host, WatchState(tmp_path / "s.json"), "r",
+                                        {"at": ["00:00"], "steps": ["payments__process_payment_inbox", "documents__reconcile_flow"]})
+    assert await routine.poll_once() == 1
+    assert host.calls == ["documents__reconcile_flow"] and routine.activity.records[0].detail.startswith("✖ payments__process_payment_inbox")
+
+
+def test_schedule_times_come_from_settings():
+    """`at: "reconcile_times"` reads AUTOPILOT_RECONCILE_TIMES from autopilot.env (03, 08, 12, 16, 19 and 00 h)."""
+    routine = watchers.ScheduledRoutine(_FakeActivity(), _StepHost({}), WatchState(), "payment_reconciliation",
+                                        {"at": "reconcile_times", "steps": ["documents__reconcile_flow"]})
+    assert routine.times == [(0, 0), (3, 0), (8, 0), (12, 0), (16, 0), (19, 0)]
 
 
 @pytest.mark.asyncio

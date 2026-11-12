@@ -61,10 +61,12 @@ def test_remote_mode_moves_the_payment_intake_to_the_cloud(monkeypatch):
     assert payments["headers"]["X-Autopilot-Token"] == "{secret:AUTOPILOT_CLOUD_TOKEN}"
     assert settings.SECRET_ENV_TO_VAULT["AUTOPILOT_CLOUD_TOKEN"] == "AUTOPILOT-ENGINE-TOKEN"
     assert payments["tool_timeout_seconds"] < 240, "Container Apps ingress cuts requests at 240 s"
-    assert payments["watch"] == [{**payments["watch"][0], "tool": "process_payment_inbox", "interval_seconds": 7200}], \
-        "the PC wakes the scaled-to-zero cloud node every 2 hours (owner choice 2026-11-10)"
+    assert "watch" not in payments, "the intake runs only at the scheduled times or on demand (owner decision 2026-11-11)"
     assert documents["exclude_tools"] == ["process_payment_inbox"]
-    assert [w["tool"] for w in documents["watch"]] == ["reconcile_pending", "process_inbox", "contracts_due"]
+    assert [w["tool"] for w in documents["watch"]] == ["process_inbox", "contracts_due"]
+    schedule = settings.load_mcp_registry()["schedules"]["payment_reconciliation"]
+    assert schedule["steps"] == ["payments__process_payment_inbox", "documents__reconcile_flow"], "cloud intake first, then the PC reconciles"
+    assert schedule["at"] == "reconcile_times" and schedule["catch_up"] is True
     desktop = json.loads((APP_DIR / "config" / "mcp_servers.json").read_text(encoding="utf-8"))["servers"]["documents"]
     strip = lambda entry: {k: v for k, v in entry.items() if k not in ("watch", "exclude_tools")}  # noqa: E731
     assert strip(documents) == strip(desktop)
