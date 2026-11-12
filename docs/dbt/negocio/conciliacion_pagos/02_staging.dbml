@@ -1,0 +1,91 @@
+// Ignite · dbt · NEGOCIO · caso conciliacion_pagos · 2 · Staging
+// Vistas stg_erp__*: una por tabla del ERP, limpias y con nombres estándar.
+// Colores por capa (iguales en todos los casos): fuentes #1E88E5 · seeds #8E24AA · staging #00897B · intermedio #FB8C00 · reportes #43A047.
+// Fuente de verdad: app/dbt_objects (models/conciliacion_pagos, seeds/conciliacion_pagos, sources.yml, schema.yml) y sql/conciliacion_pagos/01_*.sql.
+// Ver en https://dbdiagram.io (pegar el archivo). El linaje entre capas está en README.md de esta carpeta.
+
+Project conciliacion_pagos_02_staging {
+  database_type: 'SQL Server'
+  Note: 'Conciliación de pagos — 2 · Staging: Vistas stg_erp__*: una por tabla del ERP, limpias y con nombres estándar.'
+}
+
+Table rpt.stg_erp__proveedores [headercolor: #00897B] {
+  proveedor_id int [pk]
+  ruc char(11) [unique, not null]
+  razon_social nvarchar(200)
+  palabra_clave nvarchar(200) [note: 'Primera palabra de la razón social (se busca en la descripción bancaria)']
+  email nvarchar(200)
+  banco nvarchar(60)
+  cuenta_bancaria nvarchar(40)
+  activo bit
+}
+
+Table rpt.stg_erp__cuentas_bancarias [headercolor: #00897B] {
+  cuenta_id int [pk]
+  banco nvarchar(60)
+  numero_cuenta nvarchar(40) [unique, not null]
+  moneda char(3)
+  titular nvarchar(200)
+}
+
+Table rpt.stg_erp__facturas [headercolor: #00897B] {
+  factura_id int [pk]
+  proveedor_id int
+  numero nvarchar(20) [note: 'Normalizado (mayúsculas, sin espacios)']
+  fecha_emision date
+  fecha_vencimiento date
+  moneda char(3)
+  subtotal decimal(18,2)
+  igv decimal(18,2)
+  total decimal(18,2) [not null]
+  estado nvarchar(20)
+  indexes {
+    (proveedor_id, numero) [unique, note: 'Natural key (test unique_combination)']
+  }
+  Note: 'Facturas vigentes: sin anuladas.'
+}
+
+Table rpt.stg_erp__movimientos [headercolor: #00897B] {
+  movimiento_id int [pk]
+  cuenta_id int
+  banco nvarchar(60)
+  numero_cuenta nvarchar(40)
+  fecha date
+  descripcion nvarchar(300)
+  referencia nvarchar(60)
+  monto decimal(18,2)
+  tipo nvarchar(10)
+  conciliado bit
+  clave_movimiento nvarchar(200)
+  indexes {
+    (cuenta_id, fecha, tipo, monto, clave_movimiento) [unique, note: 'Natural key (test unique_combination)']
+  }
+}
+
+Table rpt.stg_erp__pagos [headercolor: #00897B] {
+  pago_id int [pk]
+  factura_id int
+  movimiento_id int [unique]
+  fecha_pago date
+  monto decimal(18,2)
+  metodo nvarchar(30)
+  referencia nvarchar(60)
+  estado nvarchar(20)
+  clave_pago nvarchar(60)
+  indexes {
+    (factura_id, fecha_pago, monto, clave_pago) [unique, note: 'Natural key (test unique_combination)']
+  }
+}
+
+Ref: rpt.stg_erp__facturas.proveedor_id > rpt.stg_erp__proveedores.proveedor_id
+Ref: rpt.stg_erp__movimientos.cuenta_id > rpt.stg_erp__cuentas_bancarias.cuenta_id
+Ref: rpt.stg_erp__pagos.factura_id > rpt.stg_erp__facturas.factura_id
+Ref: rpt.stg_erp__pagos.movimiento_id - rpt.stg_erp__movimientos.movimiento_id
+
+TableGroup conciliacion_pagos__02_staging [color: #00897B, note: '2 · Staging'] {
+  rpt.stg_erp__proveedores
+  rpt.stg_erp__cuentas_bancarias
+  rpt.stg_erp__facturas
+  rpt.stg_erp__movimientos
+  rpt.stg_erp__pagos
+}

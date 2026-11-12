@@ -1,132 +1,92 @@
 # Modelo de datos dbt (DBML)
 
-Objetos del proyecto dbt `ignite_dbt` (`app/dbt_objects`), caso de uso **conciliacion_pagos**, separados en dos vistas:
-
-| Archivo | Qué muestra | Base | Esquemas |
-|---|---|---|---|
-| [`negocio.dbml`](negocio.dbml) | Los datos del negocio: proveedores, facturas, cuentas, movimientos bancarios y pagos del ERP, y los reportes de conciliación que dbt construye sobre ellos | SQL Server local `IgniteConciliacion` (target `erp`) | `ap` (fuentes), `rpt` (seeds, staging, intermediate, marts) |
-| [`operacion.dbml`](operacion.dbml) | El registro operativo del flujo de pagos: lotes, correos, documentos, extracciones, fuentes, corridas y cruces, más el RAG de Ignite API, y sus reportes | Neon Postgres (target `neon`) | `ignite_flow` e `ignite` (fuentes), `rpt_conciliacion` (staging, marts) |
-
-**Cómo verlos:** pega el archivo en https://dbdiagram.io (o usa una extensión DBML del editor). Los `TableGroup` agrupan
-fuentes, staging, intermedios/seeds y reportes; las `Ref` son las llaves foráneas reales de las fuentes y los
-`relationships` / llaves de los modelos. Las vistas de dbt no tienen llaves en la base: las llaves que se dibujan son las
-que los tests de dbt verifican (`unique`, `not_null`, `unique_combination`, `relationships`).
-
-**Cómo se mantienen:** son documentación, no código. Al agregar o cambiar un modelo, una columna o una fuente, actualiza el
-`.dbml` correspondiente en el mismo PR. Para validarlos: `npx -p @dbml/cli dbml2sql docs/dbt/negocio.dbml --postgres`.
-
-## Linaje de modelos
-
-### Negocio (target `erp`)
+El proyecto dbt `ignite_dbt` (`app/dbt_objects`) tiene dos lados:
 
 ```mermaid
 flowchart LR
-    subgraph ap["ap (ERP)"]
-        prov[proveedores]
-        cta[cuentas_bancarias]
-        fac[facturas]
-        mov[movimientos_bancarios]
-        pag[pagos]
+    subgraph NEG["🏢 NEGOCIO · uno por caso"]
+        direction TB
+        C1["💳 conciliacion_pagos<br/>ERP → reportes"]:::caso
+        C2["➕ próximo caso<br/>misma estructura"]:::futuro
     end
-    subgraph seeds["seeds"]
-        crit[criterios_cruce]
-        gasto[palabras_gasto_bancario]
+    subgraph OPE["⚙️ OPERACIÓN · compartida"]
+        direction TB
+        FL["📨 Flujo de documentos<br/>correo → extracción → conciliación<br/>(Neon ignite_flow)"]:::operacion
+        RAG["🧠 RAG de Ignite API<br/>(Neon ignite)"]:::rag
     end
-    subgraph stg["staging"]
-        sprov[stg_erp__proveedores]
-        scta[stg_erp__cuentas_bancarias]
-        sfac[stg_erp__facturas]
-        smov[stg_erp__movimientos]
-        spag[stg_erp__pagos]
-    end
-    cruce[int_cruce_conciliacion]
-    subgraph marts["marts (rpt)"]
-        rcon[rpt_conciliacion]
-        rres[rpt_resumen_conciliacion]
-        rven[rpt_facturas_por_vencer]
-        rant[rpt_antiguedad_saldos]
-        rfpc[rpt_facturas_para_conciliar]
-        rmpc[rpt_movimientos_para_conciliar]
-    end
-    usp[["ap.usp_conciliar(@aplicar)"]]
-    autopilot(("Ignite Autopilot<br/>fuentes invoices / payments"))
+    FL -- "cada caso cruza<br/>lo que llega con su ERP" --> C1
+    FL -.-> C2
+    RAG --> FL
 
-    prov --> sprov
-    cta --> scta
-    fac --> sfac
-    mov --> smov
-    scta --> smov
-    pag --> spag
-    spag --> cruce
-    sfac --> cruce
-    sprov --> cruce
-    smov --> cruce
-    crit --> cruce
-    sfac --> rcon
-    sprov --> rcon
-    smov --> rcon
-    cruce --> rcon
-    gasto --> rcon
-    rcon --> rres
-    rcon --> rven
-    rcon --> rant
-    sfac --> rfpc
-    sprov --> rfpc
-    smov --> rmpc
-    cruce --> usp
-    rfpc --> autopilot
-    rmpc --> autopilot
+    classDef caso fill:#E3F2FD,stroke:#1E88E5,stroke-width:2px,color:#0D47A1
+    classDef futuro fill:#FAFAFA,stroke:#9E9E9E,stroke-dasharray:5 5,color:#616161
+    classDef operacion fill:#EDE7F6,stroke:#5E35B1,stroke-width:2px,color:#311B92
+    classDef rag fill:#EFEBE9,stroke:#6D4C41,stroke-width:2px,color:#3E2723
+    style NEG fill:#F5FAFF,stroke:#1E88E5
+    style OPE fill:#F7F4FC,stroke:#5E35B1
 ```
 
-### Operación (target `neon`)
+| Lado | Dónde | Qué es |
+|---|---|---|
+| 🏢 **Negocio** | [`negocio/`](negocio/README.md) → una carpeta por caso, un archivo por capa | Los datos del cliente (su ERP) y los reportes de cada caso de negocio. Hoy: [`conciliacion_pagos`](negocio/conciliacion_pagos/README.md) |
+| ⚙️ **Operación** | [`operacion.dbml`](operacion.dbml) | El registro del flujo de Ignite Autopilot en Neon: lotes, correos, documentos, extracciones, corridas y cruces, más el RAG de Ignite API. Es el mismo para todos los casos |
+
+**Cómo verlos:** pega cualquier `.dbml` en https://dbdiagram.io (o usa una extensión DBML del editor). Los colores de los
+encabezados y de los grupos indican la capa (ver [`negocio/README.md`](negocio/README.md)). Las vistas de dbt no tienen
+llaves en la base: las que se dibujan son las que verifican los tests de dbt (`unique`, `not_null`, `unique_combination`,
+`relationships`).
+
+**Cómo se mantienen:** al agregar o cambiar un modelo, una columna o una fuente, actualiza el DBML en el mismo PR y valida:
+`npx -p @dbml/cli dbml2sql <archivo>.dbml --postgres`. `core/test_repo_layout.py` falla si un objeto de dbt no está documentado.
+
+## Linaje de la operación (target `neon`)
 
 ```mermaid
 flowchart LR
-    subgraph flow["ignite_flow (Ignite Autopilot)"]
-        b[batches]
-        m[inbound_messages]
-        d[documents]
-        x[extractions]
-        s[reconciliation_sources]
-        r[reconciliation_runs]
-        mt[reconciliation_matches]
+    subgraph SRC["🗄️ Fuentes · ignite_flow (escribe Ignite Autopilot)"]
+        b[batches]:::fuentes
+        m[inbound_messages]:::fuentes
+        d[documents]:::fuentes
+        x[extractions]:::fuentes
+        s[reconciliation_sources]:::fuentes
+        r[reconciliation_runs]:::fuentes
+        mt[reconciliation_matches]:::fuentes
     end
-    ie["ignite.extractions<br/>(Ignite API)"]
-    subgraph stg["staging"]
-        sl[stg_flow__lotes]
-        sm[stg_flow__mensajes]
-        sd[stg_flow__documentos]
-        sx[stg_flow__extracciones]
-        sf[stg_flow__fuentes]
-        sc[stg_flow__cruces]
-        si[stg_ignite__extracciones]
+    ie["🧠 ignite.extractions<br/>(escribe Ignite API)"]:::rag
+    subgraph STG["🧹 Staging · rpt_conciliacion.stg_*"]
+        sl[stg_flow__lotes]:::staging
+        sm[stg_flow__mensajes]:::staging
+        sd[stg_flow__documentos]:::staging
+        sx[stg_flow__extracciones]:::staging
+        sf[stg_flow__fuentes]:::staging
+        sc[stg_flow__cruces]:::staging
+        si[stg_ignite__extracciones]:::staging
     end
-    subgraph marts["marts (rpt_conciliacion)"]
-        rd[rpt_flow_documentos]
-        rc[rpt_flow_cruce_erp]
-        rl[rpt_flow_lotes]
+    subgraph RPT["📊 Reportes · rpt_conciliacion.rpt_flow_*"]
+        rd[rpt_flow_documentos]:::reportes
+        rc[rpt_flow_cruce_erp]:::reportes
+        rl[rpt_flow_lotes]:::reportes
     end
-    chat(("Ignite Chat"))
+    chat(("💬 Ignite Chat")):::consumidor
 
     b --> sl
     m --> sm
     d --> sd
     x --> sx
     s --> sf
-    mt --> sc
-    r --> sc
+    mt & r --> sc
     ie --> si
-    sd --> rd
-    sx --> rd
-    sm --> rd
-    sl --> rd
-    si --> rd
-    sc --> rc
-    sd --> rc
-    sf --> rc
-    sl --> rl
-    sd --> rl
-    sm --> rl
-    rl --> chat
-    rc --> chat
+    sd & sx & sm & sl & si --> rd
+    sc & sd & sf --> rc
+    sl & sd & sm --> rl
+    rl & rc --> chat
+
+    classDef fuentes fill:#E3F2FD,stroke:#1E88E5,stroke-width:2px,color:#0D47A1
+    classDef rag fill:#EFEBE9,stroke:#6D4C41,stroke-width:2px,color:#3E2723
+    classDef staging fill:#E0F2F1,stroke:#00897B,stroke-width:2px,color:#004D40
+    classDef reportes fill:#E8F5E9,stroke:#43A047,stroke-width:2px,color:#1B5E20
+    classDef consumidor fill:#FFFDE7,stroke:#F9A825,stroke-width:2px,color:#5D4037
+    style SRC fill:#F5FAFF,stroke:#1E88E5
+    style STG fill:#F2FBFA,stroke:#00897B
+    style RPT fill:#F4FBF4,stroke:#43A047
 ```

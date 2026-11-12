@@ -53,20 +53,51 @@ def test_app_has_only_its_folders():
         assert (REPO / "app" / "desktop" / name).is_file(), name
 
 
-def test_docs_cover_the_architecture_and_every_dbt_model():
-    """docs/ holds the Mermaid architecture and one DBML per side (negocio = ERP, operacion = Neon flow); every dbt model,
-    seed and declared source table appears in one of them, so a new model without documentation fails here."""
-    docs = REPO / "docs"
-    architecture = (docs / "architecture.md").read_text(encoding="utf-8")
-    assert architecture.count("```mermaid") >= 5
-    dbml = (docs / "dbt" / "negocio.dbml").read_text(encoding="utf-8") + (docs / "dbt" / "operacion.dbml").read_text(encoding="utf-8")
-    dbt = REPO / "app" / "dbt_objects"
-    names = [p.stem for folder in ("models", "seeds") for p in (dbt / folder).rglob("*") if p.suffix in (".sql", ".csv")]
-    for sources in (dbt / "models").rglob("sources.yml"):
+DBT = REPO / "app" / "dbt_objects"
+"""The dbt project."""
+
+NEGOCIO_LAYERS = ("01_fuentes", "02_staging", "03_intermedio", "04_reportes")
+"""DBML file per layer of every business case (plus 00_caso_completo)."""
+
+
+def dbt_objects(folder: Path, seeds: Path | None = None) -> list[str]:
+    """Names of the models under `folder`, the tables its sources.yml declares and the seeds in `seeds`."""
+    names = [p.stem for p in folder.rglob("*.sql")] + ([p.stem for p in seeds.glob("*.csv")] if seeds else [])
+    for sources in folder.rglob("sources.yml"):
         names += [line.split("- name:")[1].strip() for line in sources.read_text(encoding="utf-8").splitlines()
                   if line.startswith("      - name:")]
-    missing = [name for name in names if f".{name} {{" not in dbml]
-    assert not missing, f"document these dbt objects in docs/dbt/*.dbml: {missing}"
+    return names
+
+
+def dbml_tables(path: Path) -> set[str]:
+    """Table names (without schema) declared in a DBML file."""
+    return {line.split()[1].split(".")[-1] for line in path.read_text(encoding="utf-8").splitlines() if line.startswith("Table ")}
+
+
+def test_docs_cover_the_architecture():
+    """docs/architecture.md holds the colored Mermaid diagrams with their legend."""
+    architecture = (REPO / "docs" / "architecture.md").read_text(encoding="utf-8")
+    assert architecture.count("```mermaid") >= 6 and "classDef" in architecture and "Leyenda de colores" in architecture
+
+
+def test_every_business_case_is_documented_by_layer():
+    """Owner rule (2026-11-12): docs/dbt/negocio/<caso>/ has the complete model and one DBML per layer; every model, seed
+    and source of the case's ERP side is in the complete model and in exactly one layer."""
+    for case in (p for p in (DBT / "models").iterdir() if p.is_dir()):
+        folder = REPO / "docs" / "dbt" / "negocio" / case.name
+        assert (folder / "README.md").is_file(), f"docs/dbt/negocio/{case.name}/README.md"
+        complete = dbml_tables(folder / "00_caso_completo.dbml")
+        layers = {layer: dbml_tables(folder / f"{layer}.dbml") for layer in NEGOCIO_LAYERS}
+        for name in dbt_objects(case / "erp", DBT / "seeds" / case.name):
+            assert name in complete, f"{case.name}: {name} missing in 00_caso_completo.dbml"
+            assert sum(name in tables for tables in layers.values()) == 1, f"{case.name}: {name} must be in exactly one layer"
+
+
+def test_operations_side_is_documented():
+    """docs/dbt/operacion.dbml (shared by every case) holds every Neon model and declared source."""
+    tables = dbml_tables(REPO / "docs" / "dbt" / "operacion.dbml")
+    missing = [name for case in (DBT / "models").iterdir() if case.is_dir() for name in dbt_objects(case / "neon") if name not in tables]
+    assert not missing, f"document these dbt objects in docs/dbt/operacion.dbml: {missing}"
 
 
 def test_legacy_sample_folder_is_gone():

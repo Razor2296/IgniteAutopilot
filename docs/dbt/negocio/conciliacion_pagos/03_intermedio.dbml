@@ -1,0 +1,26 @@
+// Ignite · dbt · NEGOCIO · caso conciliacion_pagos · 3 · Intermedio
+// Vistas int_*: la lógica del caso (aquí, el cruce factura ↔ egreso).
+// Colores por capa (iguales en todos los casos): fuentes #1E88E5 · seeds #8E24AA · staging #00897B · intermedio #FB8C00 · reportes #43A047.
+// Fuente de verdad: app/dbt_objects (models/conciliacion_pagos, seeds/conciliacion_pagos, sources.yml, schema.yml) y sql/conciliacion_pagos/01_*.sql.
+// Ver en https://dbdiagram.io (pegar el archivo). El linaje entre capas está en README.md de esta carpeta.
+
+Project conciliacion_pagos_03_intermedio {
+  database_type: 'SQL Server'
+  Note: 'Conciliación de pagos — 3 · Intermedio: Vistas int_*: la lógica del caso (aquí, el cruce factura ↔ egreso).'
+}
+
+Table rpt.int_cruce_conciliacion [headercolor: #FB8C00] {
+  factura_id int [pk, note: 'Uno a uno con el movimiento']
+  movimiento_id int [unique, not null]
+  puntaje int [note: '1 | 2 | 3 (criterios_cruce)']
+  criterio nvarchar [note: 'En el idioma de report_language']
+  fecha_futura int [note: '1 = movimiento con fecha posterior a hoy (se revisa, no se aplica)']
+  Note: '''
+  Cada factura con el egreso que la paga, dentro de la ventana (vars ventana_dias_antes / ventana_dias_despues).
+  ap.usp_conciliar(@aplicar) lee esta vista para aplicar la conciliación en el ERP.
+  '''
+}
+
+TableGroup conciliacion_pagos__03_intermedio [color: #FB8C00, note: '3 · Intermedio'] {
+  rpt.int_cruce_conciliacion
+}
