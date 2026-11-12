@@ -131,6 +131,37 @@ create table if not exists ignite_flow.flow_leases (
     expires_at  timestamptz not null
 );
 
+-- File metadata: extension, media category (image, video, audio, pdf, office, spreadsheet, text, other), size in MB and
+-- how many times the same file (same SHA-256) arrived again: a repeat is never extracted twice.
+alter table ignite_flow.documents add column if not exists file_extension text not null default '';
+alter table ignite_flow.documents add column if not exists media_category text not null default 'other';
+alter table ignite_flow.documents add column if not exists size_mb numeric(12, 3)
+    generated always as (round(size_bytes / 1048576.0, 3)) stored;
+alter table ignite_flow.documents add column if not exists times_received integer not null default 1;
+alter table ignite_flow.documents add column if not exists last_received_at timestamptz not null default now();
+
+-- Processing statistics: one row per Ignite API / Gemini call made for a document (tokens in/out/total, the duration
+-- Autopilot measured and the one the service reported, the outcome).
+create table if not exists ignite_flow.processing_stats (
+    id                   uuid primary key default gen_random_uuid(),
+    document_id          uuid references ignite_flow.documents (id) on delete cascade,
+    product              text not null default 'autopilot' check (product in ('autopilot', 'chat', 'api')),
+    step                 text not null,
+    service              text not null,
+    provider             text not null default '',
+    model                text not null default '',
+    status               text not null check (status in ('ok', 'error')),
+    input_tokens         integer,
+    output_tokens        integer,
+    total_tokens         integer,
+    duration_ms          integer not null,
+    service_duration_ms  integer,
+    error                text not null default '',
+    created_at           timestamptz not null default now()
+);
+create index if not exists processing_stats_document_idx on ignite_flow.processing_stats (document_id);
+create index if not exists processing_stats_created_idx on ignite_flow.processing_stats (created_at desc);
+
 create index if not exists documents_batch_idx on ignite_flow.documents (batch_id);
 create index if not exists documents_status_idx on ignite_flow.documents (status, updated_at desc);
 create index if not exists messages_batch_idx on ignite_flow.inbound_messages (batch_id);

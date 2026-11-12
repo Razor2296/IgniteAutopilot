@@ -57,13 +57,41 @@ Table ignite_flow.documents {
   local_path text [not null, default: '']
   status text [not null, note: 'received | rejected | extracted | failed | reconciled']
   reject_reason text
-  created_at timestamptz [not null, default: `now()`]
+  file_extension text [not null, default: '', note: '.pdf, .png, .mp4, ...']
+  media_category text [not null, default: 'other', note: 'image | video | audio | pdf | office | spreadsheet | text | other (modules.json → flow_store.media_categories)']
+  size_mb numeric(12,3) [note: 'Calculada: round(size_bytes / 1048576, 3) (STORED)']
+  times_received int [not null, default: 1, note: 'Veces que llegó el mismo archivo (mismo SHA-256); una repetición nunca se vuelve a extraer']
+  last_received_at timestamptz [not null, default: `now()`]
+  created_at timestamptz [not null, default: `now()`, note: 'Primera recepción']
   updated_at timestamptz [not null, default: `now()`]
   indexes {
     batch_id [name: 'documents_batch_idx']
     (status, updated_at) [name: 'documents_status_idx']
   }
-  Note: 'Documentos (adjuntos) del flujo.'
+  Note: 'Documentos (adjuntos) del flujo, con su metadata de archivo; únicos por SHA-256.'
+}
+
+Table ignite_flow.processing_stats {
+  id uuid [pk, default: `gen_random_uuid()`]
+  document_id uuid
+  product text [not null, default: 'autopilot', note: 'autopilot | chat | api (api = procesado por Ignite API para otro cliente)']
+  step text [not null, note: 'classify | extract | complete | describe | contract | analyze']
+  service text [not null, note: 'ignite_api | gemini']
+  provider text [not null, default: '', note: 'Proveedor de IA que informó el servicio (openai, gemini, ...)']
+  model text [not null, default: '']
+  status text [not null, note: 'ok | error']
+  input_tokens int [note: 'Tokens de entrada (prompt)']
+  output_tokens int [note: 'Tokens de salida (respuesta + razonamiento)']
+  total_tokens int [note: 'Total informado (o entrada + salida)']
+  duration_ms int [not null, note: 'Duración medida por Autopilot (subida, espera y respuesta)']
+  service_duration_ms int [note: 'Duración que informó el servicio']
+  error text [not null, default: '']
+  created_at timestamptz [not null, default: `now()`]
+  indexes {
+    document_id [name: 'processing_stats_document_idx']
+    created_at [name: 'processing_stats_created_idx']
+  }
+  Note: 'Estadísticas de procesamiento: una fila por llamada a Ignite API o Gemini hecha para un documento.'
 }
 
 Table ignite_flow.extractions {
@@ -132,6 +160,7 @@ Ref: ignite_flow.inbound_messages.batch_id > ignite_flow.batches.id [delete: set
 Ref: ignite_flow.documents.batch_id > ignite_flow.batches.id [delete: set null]
 Ref: ignite_flow.documents.message_id > ignite_flow.inbound_messages.id [delete: set null]
 Ref: ignite_flow.extractions.document_id - ignite_flow.documents.id [delete: cascade]
+Ref: ignite_flow.processing_stats.document_id > ignite_flow.documents.id [delete: cascade]
 Ref: ignite_flow.extractions.ignite_extraction_id - ignite.extractions.id [delete: set null]
 Ref: ignite_flow.reconciliation_runs.batch_id > ignite_flow.batches.id [delete: set null]
 Ref: ignite_flow.reconciliation_matches.run_id > ignite_flow.reconciliation_runs.id [delete: cascade]
@@ -188,16 +217,39 @@ Table rpt_conciliacion.stg_flow__documentos {
   documento_id uuid [pk]
   sha256 text
   archivo text
+  extension text
+  categoria_medio text
   mime_type text
   size_bytes bigint
+  peso_mb numeric(12,3)
   origen text
   producto text
   mensaje_id uuid
   lote_id uuid
   estado text [note: 'received | rejected | extracted | failed | reconciled']
   motivo_rechazo text
+  veces_recibido int
   recibido_en timestamptz
+  ultima_recepcion timestamptz
   actualizado_en timestamptz
+}
+
+Table rpt_conciliacion.stg_flow__estadisticas {
+  estadistica_id uuid [pk]
+  documento_id uuid
+  producto text
+  paso text
+  servicio text
+  proveedor text
+  modelo text
+  estado text [note: 'ok | error']
+  tokens_entrada int
+  tokens_salida int
+  tokens_total int
+  duracion_ms int
+  duracion_servicio_ms int
+  error text
+  registrado_en timestamptz
 }
 
 Table rpt_conciliacion.stg_flow__extracciones {
@@ -263,6 +315,8 @@ Ref: rpt_conciliacion.stg_flow__extracciones.extraccion_id - ignite_flow.extract
 Ref: rpt_conciliacion.stg_flow__fuentes.fuente_id - ignite_flow.reconciliation_sources.id
 Ref: rpt_conciliacion.stg_flow__cruces.cruce_id - ignite_flow.reconciliation_matches.id
 Ref: rpt_conciliacion.stg_ignite__extracciones.ignite_extraction_id - ignite.extractions.id
+Ref: rpt_conciliacion.stg_flow__estadisticas.estadistica_id - ignite_flow.processing_stats.id
+Ref: rpt_conciliacion.stg_flow__estadisticas.documento_id > rpt_conciliacion.stg_flow__documentos.documento_id
 Ref: rpt_conciliacion.stg_flow__mensajes.lote_id > rpt_conciliacion.stg_flow__lotes.lote_id
 Ref: rpt_conciliacion.stg_flow__documentos.lote_id > rpt_conciliacion.stg_flow__lotes.lote_id
 Ref: rpt_conciliacion.stg_flow__documentos.mensaje_id > rpt_conciliacion.stg_flow__mensajes.mensaje_id
@@ -336,6 +390,58 @@ Table rpt_conciliacion.rpt_flow_lotes {
   Note: 'Cada lote con lo que pasó con sus correos y documentos (lo que reporta Ignite Chat).'
 }
 
+Table rpt_conciliacion.rpt_flow_estadisticas {
+  dia date
+  servicio text
+  proveedor text
+  modelo text
+  paso text
+  llamadas int [not null]
+  errores int
+  documentos int
+  tokens_entrada bigint
+  tokens_salida bigint
+  tokens_total bigint
+  duracion_promedio_ms numeric
+  duracion_p95_ms numeric
+  duracion_maxima_ms int
+  duracion_total_s numeric
+  duracion_servicio_promedio_ms numeric
+  indexes {
+    (dia, servicio, proveedor, modelo, paso) [pk, note: 'Test unique_combination']
+  }
+  Note: 'Estadísticas por día, servicio, proveedor, modelo y paso: llamadas, errores, tokens de entrada/salida/total y duraciones.'
+}
+
+Table rpt_conciliacion.rpt_flow_archivos {
+  archivo text
+  extension text
+  categoria_medio text [note: 'image | video | audio | pdf | office | spreadsheet | text | other']
+  mime_type text
+  peso_mb numeric(12,3)
+  size_bytes bigint
+  sha256 text [unique, not null, note: 'Hash: el mismo archivo nunca se registra ni se extrae dos veces']
+  origen text
+  producto text
+  estado text
+  motivo_rechazo text
+  veces_recibido int
+  duplicados_evitados int [note: 'veces_recibido - 1']
+  primera_recepcion timestamptz
+  ultima_recepcion timestamptz
+  llamadas int
+  errores int
+  tokens_entrada bigint
+  tokens_salida bigint
+  tokens_total bigint
+  duracion_total_ms bigint
+  servicios text
+  modelos text
+  documento_id uuid [pk]
+  Note: 'Cada archivo recibido: metadata (extensión, tipo, peso en MB, hash), repeticiones evitadas y costo de procesarlo.'
+}
+
+Ref: rpt_conciliacion.rpt_flow_archivos.documento_id - rpt_conciliacion.stg_flow__documentos.documento_id
 Ref: rpt_conciliacion.rpt_flow_documentos.documento_id - rpt_conciliacion.stg_flow__documentos.documento_id
 Ref: rpt_conciliacion.rpt_flow_cruce_erp.cruce_id - rpt_conciliacion.stg_flow__cruces.cruce_id
 Ref: rpt_conciliacion.rpt_flow_lotes.lote_id - rpt_conciliacion.stg_flow__lotes.lote_id
@@ -368,4 +474,11 @@ TableGroup flujo_reportes [note: 'dbt marts: lo que leen las personas e Ignite C
   rpt_conciliacion.rpt_flow_documentos
   rpt_conciliacion.rpt_flow_cruce_erp
   rpt_conciliacion.rpt_flow_lotes
+}
+
+TableGroup flujo_estadisticas [note: 'Estadísticas de procesamiento (tokens, duración) y metadata de archivos'] {
+  ignite_flow.processing_stats
+  rpt_conciliacion.stg_flow__estadisticas
+  rpt_conciliacion.rpt_flow_estadisticas
+  rpt_conciliacion.rpt_flow_archivos
 }

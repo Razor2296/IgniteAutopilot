@@ -37,7 +37,7 @@ from psycopg import sql
 from backend.core.module_config import config_json, module_value
 from backend.core.settings import get_settings
 from backend.tools import memory
-from mcp_servers.business import database_server, flow_store, ignite_client, payment_inbox, reconciliation, vision
+from mcp_servers.business import database_server, flow_store, ignite_client, payment_inbox, reconciliation, usage, vision
 from mcp_servers.shared.common import confine, server_data_dir, setup_server_logging
 
 REPORTS_DIR_ENV = "AUTOPILOT_DOCUMENTS_REPORTS"
@@ -265,7 +265,7 @@ async def extract_rows(path: Path, template: str) -> tuple[list[dict[str, Any]],
         logger.warning("Ignite API failed for %s (%s); using Gemini", path.name, exc)
     if vision.available() and template in TEMPLATE_FIELDS:
         prompt = f"Extrae del documento un JSON {{\"rows\": [...]}} con estos campos por fila: {TEMPLATE_FIELDS[template]}. Usa \"\" si falta."
-        answer = await vision.generate_json(path, prompt)
+        answer = await vision.generate_json(path, prompt, step="extract")
         rows = [row for row in answer.get("rows") or [] if isinstance(row, dict)]
         return rows, "gemini"
     return [], "ignite"
@@ -298,7 +298,7 @@ async def process_file(path: Path, doc_type: str = "auto", ledger: dict[str, Any
         entry["summary"] = "contrato analizado"
     elif kind == "imagen" and vision.available():
         prompt = "Describe en español qué hay en la imagen, lista objetos y personas visibles y transcribe cualquier texto. Máximo 8 líneas."
-        entry["summary"] = (await vision.generate(path, prompt))[:1500]
+        entry["summary"] = (await vision.generate(path, prompt, step="describe"))[:1500]
         entry["via"] = "gemini"
     ledger["documents"][sha] = entry
     if own_ledger:
@@ -647,7 +647,7 @@ async def analyze_image(path: str, question: str = "", doc_type: str = "") -> st
         entry = await process_file(target, doc_type)
         return f"{target.name} → {doc_type}:\n" + rows_text(entry.get("rows") or [])
     prompt = question or "Describe en español qué hay en la imagen, detecta objetos, personas, logotipos y transcribe cualquier texto visible."
-    return await vision.generate(target, prompt)
+    return await vision.generate(target, prompt, step="analyze")
 
 
 @server.tool(annotations=REVERSIBLE_WRITE)
@@ -758,7 +758,7 @@ async def complete_receipt(path: Path, rows: list[dict[str, Any]]) -> list[dict[
         return rows
     prompt = f"Extrae del comprobante un JSON {{\"rows\": [...]}} con estos campos: {TEMPLATE_FIELDS['Payment_Receipt']}. Usa \"\" si falta."
     try:
-        answer = await vision.generate_json(path, prompt)
+        answer = await vision.generate_json(path, prompt, step="complete")
     except ToolError as exc:
         logger.warning("Gemini could not complete receipt %s: %s", path.name, exc)
         return rows
@@ -778,7 +778,7 @@ async def complete_invoice(path: Path, rows: list[dict[str, Any]]) -> list[dict[
     prompt = (f"Extrae de la factura un JSON {{\"rows\": [...]}} con una fila por línea de detalle y estos campos: "
               f"{TEMPLATE_FIELDS['Invoice_Standard']}. Usa \"\" si falta.")
     try:
-        answer = await vision.generate_json(path, prompt)
+        answer = await vision.generate_json(path, prompt, step="complete")
     except ToolError as exc:
         logger.warning("Gemini could not complete invoice %s: %s", path.name, exc)
         return rows
@@ -791,7 +791,21 @@ async def complete_invoice(path: Path, rows: list[dict[str, Any]]) -> list[dict[
 
 
 async def flow_extract(conn: Any, path: Path, document_id: str, ledger: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    """Classify and extract one accepted attachment, store its extraction and return (kind, key fields)."""
+    """Classify and extract one accepted attachment, store its extraction and its processing statistics (every Ignite API
+    and Gemini call: tokens, durations, errors) and return (kind, key fields)."""
+    with usage.collecting() as calls:
+        try:
+            return await _flow_extract(conn, path, document_id, ledger)
+        finally:
+            if calls:
+                try:
+                    await asyncio.to_thread(flow_store.save_processing_stats, conn, document_id, calls)
+                except psycopg.Error as exc:
+                    logger.warning("Processing statistics of %s not saved: %s", path.name, exc)
+
+
+async def _flow_extract(conn: Any, path: Path, document_id: str, ledger: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """The work of `flow_extract` (its calls are collected by the caller)."""
     entry = await process_file(path, "auto", ledger)
     kind = entry["type"]
     if kind not in flow_store.PAYMENT_KINDS:
@@ -906,6 +920,18 @@ async def retry_stalled(conn: Any, ledger: dict[str, Any]) -> tuple[list[str], b
     return lines, payment_docs
 
 
+def adopted_call(row: dict[str, Any]) -> dict[str, Any]:
+    """Processing statistics of an extraction Ignite API made for another client (tokens and duration it recorded)."""
+    seconds = row.get("duration_seconds")
+    service_ms = int(float(seconds) * 1000) if seconds is not None else None
+    return {
+        "step": "extract", "service": ignite_client.IGNITE_SERVICE, "provider": row.get("llm_provider") or "",
+        "model": row.get("model_used") or "", "status": "ok", "input_tokens": row.get("prompt_tokens"),
+        "output_tokens": row.get("completion_tokens"), "total_tokens": row.get("total_tokens"),
+        "duration_ms": service_ms or 0, "service_duration_ms": service_ms,
+    }
+
+
 async def adopt_external(conn: Any) -> tuple[list[str], bool]:
     """Bring into the flow what Ignite API processed for other clients (e.g. Ignite Chat), via its RAG tables."""
     rows = await asyncio.to_thread(flow_store.external_extractions, conn, EXTERNAL_BATCH)
@@ -926,6 +952,7 @@ async def adopt_external(conn: Any) -> tuple[list[str], bool]:
             "rows": extracted, "insights": insights(kind, extracted, fields), **fields,
         })
         await asyncio.to_thread(flow_store.set_document_status, conn, document_id, "extracted")
+        await asyncio.to_thread(flow_store.save_processing_stats, conn, document_id, [adopted_call(row)], "api")
         if kind in flow_store.PAYMENT_KINDS:
             payment_docs = True
             lines.append(flow_line(row.get("file_name") or "document", kind, fields) + " (processed in Ignite API / Ignite Chat)")

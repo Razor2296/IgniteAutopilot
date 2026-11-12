@@ -18,6 +18,7 @@ import httpx
 from mcp.server.mcpserver.exceptions import ToolError
 
 from backend.core.module_config import module_value
+from mcp_servers.business import usage
 
 IGNITE_URL_ENV = "IGNITE_API_URL"
 """Env var with Ignite API's base URL (set in the MCP registry)."""
@@ -38,6 +39,9 @@ CONNECT_TIMEOUT_SECONDS = module_value("ignite_client", "connect_timeout_seconds
 
 MAX_UPLOAD_BYTES = module_value("ignite_client", "max_upload_bytes")
 """Largest file sent to Ignite API."""
+
+IGNITE_SERVICE = module_value("ignite_client", "service_name")
+"""Service name stored in the processing statistics for Ignite API calls."""
 
 
 def _config() -> tuple[str, str]:
@@ -99,7 +103,29 @@ async def _poll(client: httpx.AsyncClient, url: str, key: str, job_id: str, dead
 
 
 async def extract(path: Path, template: str) -> dict[str, Any]:
-    """Extract one file with an Ignite API template; returns the raw response (with `extracted_info`)."""
+    """Extract one file with an Ignite API template; returns the raw response (with `extracted_info`).
+
+    Records the call (tokens, duration, model reported in `metadata`, or the error) in the current usage collector."""
+    start = usage.started()
+    try:
+        response = await _extract(path, template)
+    except ToolError as exc:
+        usage.record("extract", IGNITE_SERVICE, start, error=str(exc))
+        raise
+    meta = response.get("metadata") if isinstance(response.get("metadata"), dict) else {}
+    tokens = meta.get("tokens_consumed") if isinstance(meta.get("tokens_consumed"), dict) else {}
+    usage.record("extract", IGNITE_SERVICE, start, provider=str(meta.get("llm_provider") or ""), model=str(meta.get("model_used") or ""),
+                 input_tokens=tokens.get("prompt_tokens"), output_tokens=tokens.get("completion_tokens"),
+                 total_tokens=tokens.get("total_tokens"), service_seconds=meta.get("duration_seconds"))
+    return response
+
+
+async def _extract(path: Path, template: str) -> dict[str, Any]:
+    """Upload one file to /api/v1/extract and wait for the result (sync 200 or async 202 + polling).
+
+    Raises:
+        ToolError: unreadable/empty/too large file, rejected key, HTTP error, timeout or a failed job.
+    """
     url, key = _config()
     try:
         data = path.read_bytes()

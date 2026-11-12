@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from mcp_servers.business import documents_server, flow_store, payment_inbox, reconciliation
+from mcp_servers.business import documents_server, flow_store, ignite_client, payment_inbox, reconciliation, usage, vision
 
 logger = logging.getLogger(__name__)
 
@@ -166,9 +166,12 @@ class FakeFlow:
     def __init__(self) -> None:
         """Start empty."""
         self.messages, self.documents, self.extractions, self.batches, self.mailboxes = {}, {}, {}, {}, {}
+        self.stats: list[tuple[str, dict, str]] = []
 
     def install(self, monkeypatch) -> None:
         """Patch flow_store with this fake."""
+        monkeypatch.setattr(flow_store, "save_processing_stats",
+                            lambda conn, did, calls, product="autopilot": self.stats.extend((did, call, product) for call in calls))
         monkeypatch.setattr(flow_store, "load_mailbox_state", lambda conn, key: dict(self.mailboxes.get(key, {})))
         monkeypatch.setattr(flow_store, "save_mailbox_state", lambda conn, key, state: self.mailboxes.__setitem__(key, dict(state)))
         monkeypatch.setattr(flow_store, "message_seen", lambda conn, mid: mid in self.messages)
@@ -409,6 +412,112 @@ def test_reconcile_pending_runs_only_for_new_documents_and_reports_once(monkeypa
     assert asyncio.run(documents_server.reconcile_pending()) == "" and runs == [None, None]
 
 
+class _Response:
+    """httpx response stand-in."""
+
+    def __init__(self, status: int, body: dict) -> None:
+        """Keep the status and JSON body."""
+        self.status_code, self._body, self.text = status, body, json.dumps(body)
+
+    def json(self) -> dict:
+        """The JSON body."""
+        return self._body
+
+
+class _Client:
+    """httpx.AsyncClient stand-in that answers every POST with one response."""
+
+    def __init__(self, response: _Response) -> None:
+        """Keep the scripted response."""
+        self.response = response
+
+    async def __aenter__(self):
+        """Enter the client context."""
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        """Leave the client context."""
+
+    async def post(self, *args, **kwargs) -> _Response:
+        """Answer the request."""
+        return self.response
+
+
+def test_ignite_api_and_gemini_calls_are_recorded_with_tokens_and_durations(tmp_path, monkeypatch):
+    """Inside a collector each call becomes a statistics row: Ignite API's metadata (provider, model, tokens, its own
+    duration) and Gemini's usageMetadata (output = candidates + thoughts); an error is a row too; outside, nothing."""
+    pdf = tmp_path / "Factura_F001-9.pdf"
+    pdf.write_bytes(b"%PDF-1.4 test")
+    monkeypatch.setenv("IGNITE_API_URL", "https://ignite.example")
+    monkeypatch.setenv("IGNITE_API_KEY", "k")
+    monkeypatch.setenv("GEMINI_API_KEY", "g")
+    ignite_body = {"extracted_info": {"row_1": {"Importe_Total": {"value": "10"}}},
+                   "metadata": {"llm_provider": "openai", "model_used": "gpt-4.1-mini", "duration_seconds": 2.5,
+                                "tokens_consumed": {"prompt_tokens": 900, "completion_tokens": 100, "total_tokens": 1000}}}
+    gemini_body = {"candidates": [{"content": {"parts": [{"text": "{\"tipo\": \"factura\"}"}]}}],
+                   "usageMetadata": {"promptTokenCount": 300, "candidatesTokenCount": 20, "thoughtsTokenCount": 30, "totalTokenCount": 350}}
+    responses = iter([_Response(200, ignite_body), _Response(200, gemini_body), _Response(500, {})])
+    monkeypatch.setattr(ignite_client.httpx, "AsyncClient", lambda **kw: _Client(next(responses)))
+    monkeypatch.setattr(vision.httpx, "AsyncClient", lambda **kw: _Client(next(responses)))
+
+    async def scenario():
+        """Three calls inside a collector, one outside."""
+        with usage.collecting() as calls:
+            await ignite_client.extract(pdf, "Invoice_Standard")
+            await vision.classify(pdf, {"factura": "Factura"})
+            with pytest.raises(Exception):
+                await vision.generate(pdf, "x", step="complete")
+        usage.record("extract", "ignite_api", usage.started())
+        return calls
+
+    ignite, gemini, failed = asyncio.run(scenario())
+    assert ignite["service"] == "ignite_api" and ignite["model"] == "gpt-4.1-mini" and ignite["provider"] == "openai"
+    assert (ignite["input_tokens"], ignite["output_tokens"], ignite["total_tokens"], ignite["service_duration_ms"]) == (900, 100, 1000, 2500)
+    assert gemini["step"] == "classify" and (gemini["input_tokens"], gemini["output_tokens"], gemini["total_tokens"]) == (300, 50, 350)
+    assert failed["status"] == "error" and failed["step"] == "complete" and failed["error"] == "HTTP 500"
+    assert all(call["duration_ms"] >= 0 for call in (ignite, gemini, failed))
+
+
+def test_flow_extract_saves_the_statistics_of_each_document(tmp_path, monkeypatch):
+    """Every call made while a document is extracted is stored for that document, even when the extraction fails."""
+    flow = FakeFlow()
+    flow.install(monkeypatch)
+    flow.documents = {"d1": {"sha256": "a", "file_name": "f.pdf", "status": "received"}}
+    pdf = tmp_path / "f.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    monkeypatch.setattr(documents_server, "save_ledger", lambda ledger: None)
+
+    async def fake_process(path, doc_type, ledger):
+        """One Ignite API call recorded, then an invoice with totals."""
+        usage.record("extract", "ignite_api", usage.started(), model="gpt-5-mini", input_tokens=10, output_tokens=5)
+        return {"type": "factura", "via": "ignite", "template": "Invoice_Standard", "rows": [{"Numero_Factura": "F1", "Importe_Total": "5"}]}
+
+    monkeypatch.setattr(documents_server, "process_file", fake_process)
+    asyncio.run(documents_server.flow_extract(object(), pdf, "d1", {"documents": {}}))
+    assert [(did, call["model"], call["total_tokens"], product) for did, call, product in flow.stats] == [("d1", "gpt-5-mini", 15, "autopilot")]
+
+    async def broken(path, doc_type, ledger):
+        """A Gemini call recorded before the failure."""
+        usage.record("classify", "gemini", usage.started(), error="timeout")
+        raise RuntimeError("connection reset")
+
+    monkeypatch.setattr(documents_server, "process_file", broken)
+    with pytest.raises(RuntimeError):
+        asyncio.run(documents_server.flow_extract(object(), pdf, "d1", {"documents": {}}))
+    assert flow.stats[-1][1]["status"] == "error"
+
+
+def test_file_metadata_categories_and_repeats():
+    """Extension first, MIME prefix second; repeats of a hash are counted, never inserted again; the DDL keeps the stats table."""
+    assert flow_store.media_category("Factura.PDF", "") == "pdf"
+    assert flow_store.media_category("foto.jpeg", "") == "image"
+    assert flow_store.media_category("clip", "video/mp4") == "video"
+    assert flow_store.media_category("planilla.xlsx", "") == "spreadsheet"
+    assert flow_store.media_category("x.bin", "application/octet-stream") == "other"
+    ddl = flow_store.SCHEMA_SQL
+    assert "create table if not exists ignite_flow.processing_stats" in ddl and "times_received" in ddl and "size_mb" in ddl
+
+
 def test_zero_total_invoices_are_listed_but_never_pending():
     """Usage invoices that round to 0.00 have nothing to pay; an invoice without any total is still pending as before."""
     zero = reconciliation.invoice_from_rows([{"Numero_Factura": "B54U-LKD2-D786", "Importe_Total": "0.00", "Subtotal": "0.00", "Moneda": "USD"}], "a")
@@ -432,7 +541,7 @@ def test_invoice_without_totals_is_completed_with_gemini(tmp_path, monkeypatch):
     monkeypatch.setattr(documents_server.vision, "available", lambda: True)
     answers = iter([{"rows": [{"Numero_Factura": "EPK8", "Importe_Total": "0.24", "Moneda": "USD"}]}, {"rows": [{"Numero_Factura": "EPK8"}]}])
 
-    async def fake_json(path, prompt):
+    async def fake_json(path, prompt, step="generate"):
         """Scripted Gemini answers."""
         assert "Invoice_Standard" not in prompt and "Numero_Factura" in prompt
         return next(answers)

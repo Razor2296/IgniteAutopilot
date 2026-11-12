@@ -435,9 +435,20 @@
   "flow_store": {
     "connect_timeout_seconds": 20,
     "link_window_minutes": 60,
-    "adopt_delay_minutes": 10
+    "adopt_delay_minutes": 10,
+    "media_categories": {
+      "image": [".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".heic"],
+      "video": [".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v"],
+      "audio": [".mp3", ".wav", ".m4a", ".ogg", ".opus", ".flac", ".aac"],
+      "pdf": [".pdf"],
+      "office": [".docx", ".doc", ".pptx", ".ppt"],
+      "spreadsheet": [".xlsx", ".xlsm", ".xls", ".csv"],
+      "text": [".txt", ".xml", ".json", ".md"]
+    },
+    "media_category_other": "other"
   },
   "ignite_client": {
+    "service_name": "ignite_api",
     "poll_interval_seconds": 3,
     "max_wait_seconds": 240,
     "connect_timeout_seconds": 30,
@@ -697,6 +708,7 @@
     }
   },
   "vision": {
+    "service_name": "gemini",
     "max_inline_bytes": 18874368,
     "http_timeout_seconds": 120,
     "default_vision_model": "gemini-3.8-flash",

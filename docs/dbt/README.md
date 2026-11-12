@@ -39,6 +39,15 @@ llaves en la base: las que se dibujan son las que verifican los tests de dbt (`u
 **Cómo se mantienen:** al agregar o cambiar un modelo, una columna o una fuente, actualiza el DBML en el mismo PR y valida:
 `npx -p @dbml/cli dbml2sql <archivo>.dbml --postgres`. `core/test_repo_layout.py` falla si un objeto de dbt no está documentado.
 
+## Estadísticas y metadata de archivos (operación)
+
+| Objeto | Qué guarda |
+|---|---|
+| `ignite_flow.processing_stats` | Una fila por llamada a Ignite API o Gemini hecha para un documento: paso (classify, extract, complete, …), servicio, proveedor, modelo, **tokens de entrada, salida y total**, **duración medida por Autopilot** y **duración que informó el servicio**, resultado y error |
+| `ignite_flow.documents` (columnas de archivo) | **Hash SHA-256** (único: el mismo archivo nunca se registra ni se extrae dos veces), extensión, **categoría** (imagen, video, audio, pdf, office, planilla, texto), **peso en MB**, veces recibido y última recepción |
+| `rpt_flow_estadisticas` | Por día, servicio, proveedor, modelo y paso: llamadas, errores, documentos, tokens y duración promedio / p95 / máxima / total |
+| `rpt_flow_archivos` | Cada archivo con su metadata, cuántas repeticiones se evitaron y cuánto costó procesarlo (llamadas, tokens, tiempo) |
+
 ## Linaje de la operación (target `neon`)
 
 ```mermaid
@@ -51,6 +60,7 @@ flowchart LR
         s[reconciliation_sources]:::fuentes
         r[reconciliation_runs]:::fuentes
         mt[reconciliation_matches]:::fuentes
+        ps["📈 processing_stats<br/>tokens · duración"]:::estadistica
     end
     ie["🧠 ignite.extractions<br/>(escribe Ignite API)"]:::rag
     subgraph STG["🧹 Staging · rpt_conciliacion.stg_*"]
@@ -61,11 +71,14 @@ flowchart LR
         sf[stg_flow__fuentes]:::staging
         sc[stg_flow__cruces]:::staging
         si[stg_ignite__extracciones]:::staging
+        se[stg_flow__estadisticas]:::staging
     end
     subgraph RPT["📊 Reportes · rpt_conciliacion.rpt_flow_*"]
         rd[rpt_flow_documentos]:::reportes
         rc[rpt_flow_cruce_erp]:::reportes
         rl[rpt_flow_lotes]:::reportes
+        re["📈 rpt_flow_estadisticas<br/>por día · servicio · modelo"]:::estadistica
+        ra["🗂️ rpt_flow_archivos<br/>metadata · duplicados · costo"]:::estadistica
     end
     chat(("💬 Ignite Chat")):::consumidor
 
@@ -80,8 +93,12 @@ flowchart LR
     sc & sd & sf --> rc
     sl & sd & sm --> rl
     rl & rc --> chat
+    ps --> se
+    se --> re
+    se & sd --> ra
 
     classDef fuentes fill:#E3F2FD,stroke:#1E88E5,stroke-width:2px,color:#0D47A1
+    classDef estadistica fill:#FCE4EC,stroke:#D81B60,stroke-width:2px,color:#880E4F
     classDef rag fill:#EFEBE9,stroke:#6D4C41,stroke-width:2px,color:#3E2723
     classDef staging fill:#E0F2F1,stroke:#00897B,stroke-width:2px,color:#004D40
     classDef reportes fill:#E8F5E9,stroke:#43A047,stroke-width:2px,color:#1B5E20

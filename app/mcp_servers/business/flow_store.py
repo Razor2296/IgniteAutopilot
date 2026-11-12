@@ -16,6 +16,7 @@ All functions are synchronous (psycopg); callers run them in a thread.
 import json
 import logging
 from datetime import date, datetime
+from pathlib import Path
 from typing import Any
 
 import psycopg
@@ -37,6 +38,12 @@ LINK_WINDOW_MINUTES = module_value("flow_store", "link_window_minutes")
 """How long after a flow document an Ignite API extraction may appear to be linked to it.
 
 Ignite API stores its temporary upload name, so the link uses size, template, extension and time."""
+
+MEDIA_CATEGORIES = module_value("flow_store", "media_categories")
+"""File extensions of each media category (image, video, audio, pdf, office, spreadsheet, text); also MIME prefixes."""
+
+MEDIA_CATEGORY_OTHER = module_value("flow_store", "media_category_other")
+"""Category of a file no other category claims."""
 
 ADOPT_DELAY_MINUTES = module_value("flow_store", "adopt_delay_minutes")
 """Age an Ignite API extraction must reach before it counts as processed by another client (Autopilot's
@@ -136,24 +143,55 @@ def record_message(conn: psycopg.Connection, data: dict[str, Any]) -> str:
     return str(row["id"])
 
 
+def media_category(file_name: str, mime_type: str) -> str:
+    """Kind of file (image, video, audio, pdf, office, spreadsheet, text) by extension, then MIME prefix; 'other' otherwise."""
+    extension = Path(file_name).suffix.lower()
+    for category, extensions in MEDIA_CATEGORIES.items():
+        if extension in extensions:
+            return category
+    prefix = (mime_type or "").split("/", 1)[0].lower()
+    return prefix if prefix in MEDIA_CATEGORIES else MEDIA_CATEGORY_OTHER
+
+
 def upsert_document(conn: psycopg.Connection, data: dict[str, Any]) -> tuple[str, str]:
-    """Insert a document by SHA-256 (or keep the existing one) and return (id, status before this call)."""
+    """Insert a document by SHA-256 (or keep the existing one) and return (id, status before this call).
+
+    A repeat of a known file only counts the arrival (times_received, last_received_at): it is never extracted twice."""
     existing = conn.execute("select id, status from ignite_flow.documents where sha256 = %s", (data["sha256"],)).fetchone()
     if existing:
         conn.execute(
-            "update ignite_flow.documents set batch_id = coalesce(batch_id, %s), message_id = coalesce(message_id, %s), updated_at = now() where id = %s",
+            """update ignite_flow.documents set batch_id = coalesce(batch_id, %s), message_id = coalesce(message_id, %s),
+                   times_received = times_received + 1, last_received_at = now(), updated_at = now() where id = %s""",
             (data.get("batch_id"), data.get("message_id"), existing["id"]),
         )
         return str(existing["id"]), existing["status"]
+    values = {"mime_type": "", "message_id": None, "batch_id": None, "local_path": "", "reject_reason": None, **data}
+    values["file_extension"] = Path(values["file_name"]).suffix.lower()
+    values["media_category"] = media_category(values["file_name"], values["mime_type"])
     row = conn.execute(
         """insert into ignite_flow.documents
-               (sha256, file_name, mime_type, size_bytes, origin, product, message_id, batch_id, local_path, status, reject_reason)
+               (sha256, file_name, mime_type, size_bytes, origin, product, message_id, batch_id, local_path, status, reject_reason,
+                file_extension, media_category)
            values (%(sha256)s, %(file_name)s, %(mime_type)s, %(size_bytes)s, %(origin)s, %(product)s, %(message_id)s, %(batch_id)s,
-                   %(local_path)s, %(status)s, %(reject_reason)s)
+                   %(local_path)s, %(status)s, %(reject_reason)s, %(file_extension)s, %(media_category)s)
            returning id""",
-        {"mime_type": "", "message_id": None, "batch_id": None, "local_path": "", "reject_reason": None, **data},
+        values,
     ).fetchone()
     return str(row["id"]), ""
+
+
+def save_processing_stats(conn: psycopg.Connection, document_id: str, calls: list[dict[str, Any]], product: str = "autopilot") -> None:
+    """Store one row per Ignite API / Gemini call made for a document (see `usage.record`)."""
+    for call in calls:
+        conn.execute(
+            """insert into ignite_flow.processing_stats
+                   (document_id, product, step, service, provider, model, status, input_tokens, output_tokens, total_tokens,
+                    duration_ms, service_duration_ms, error)
+               values (%(document_id)s, %(product)s, %(step)s, %(service)s, %(provider)s, %(model)s, %(status)s, %(input_tokens)s,
+                       %(output_tokens)s, %(total_tokens)s, %(duration_ms)s, %(service_duration_ms)s, %(error)s)""",
+            {"provider": "", "model": "", "status": "ok", "input_tokens": None, "output_tokens": None, "total_tokens": None,
+             "service_duration_ms": None, "error": "", **call, "document_id": document_id, "product": product},
+        )
 
 
 def set_document_status(conn: psycopg.Connection, document_id: str, status: str, reason: str | None = None) -> None:
@@ -215,7 +253,8 @@ def external_extractions(conn: psycopg.Connection, limit: int) -> list[dict[str,
     if not conn.execute("select to_regclass('ignite.extractions') is not null as ok").fetchone()["ok"]:
         return []
     return conn.execute(
-        """select ie.id, ie.created_at, ie.template_used, ie.file_name, ie.file_type, ie.file_size_bytes, ie.extracted_info
+        """select ie.id, ie.created_at, ie.template_used, ie.file_name, ie.file_type, ie.file_size_bytes, ie.extracted_info,
+                  ie.llm_provider, ie.model_used, ie.duration_seconds, ie.prompt_tokens, ie.completion_tokens, ie.total_tokens
            from ignite.extractions ie
            where not exists (select 1 from ignite_flow.extractions fx where fx.ignite_extraction_id = ie.id)
              and ie.created_at < now() - interval '1 minute' * %s
