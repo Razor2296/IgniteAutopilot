@@ -11,8 +11,9 @@ Project ignite_conciliacion_operacion {
   Note: '''
   Caso de uso **conciliacion_pagos**, lado operación. Escriben: Ignite Autopilot (`ignite_flow.*`, documents_server /
   flow_store) e Ignite API (`ignite.*`, su RAG). Leen: dbt (vistas `rpt_conciliacion.*`) e Ignite Chat (contexto de
-  conciliación, solo lectura). Solo se dibujan los objetos que dbt declara como fuentes o construye como modelos;
-  las tablas internas del flujo (`run_sources`, `mailbox_state`, `flow_leases`) están en ignite_flow_schema.sql.
+  conciliación, solo lectura). Se dibujan los objetos que dbt declara como fuentes o construye como modelos, todos
+  relacionados entre sí. Fuera del diagrama quedan solo dos tablas de control del motor, sin datos de negocio:
+  `mailbox_state` (hasta dónde se leyó el buzón) y `flow_leases` (candado entre nodos); ver ignite_flow_schema.sql.
   '''
 }
 
@@ -139,6 +140,15 @@ Table ignite_flow.reconciliation_runs {
   Note: 'Cada conciliación ejecutada (programada o a pedido).'
 }
 
+Table ignite_flow.run_sources {
+  run_id uuid [not null]
+  source_id uuid [not null]
+  indexes {
+    (run_id, source_id) [pk]
+  }
+  Note: 'Qué fuentes del usuario usó cada conciliación (tabla puente corrida ↔ fuente).'
+}
+
 Table ignite_flow.reconciliation_matches {
   id uuid [pk, default: `gen_random_uuid()`]
   run_id uuid [not null]
@@ -164,6 +174,8 @@ Ref: ignite_flow.processing_stats.document_id > ignite_flow.documents.id [delete
 Ref: ignite_flow.extractions.ignite_extraction_id - ignite.extractions.id [delete: set null]
 Ref: ignite_flow.reconciliation_runs.batch_id > ignite_flow.batches.id [delete: set null]
 Ref: ignite_flow.reconciliation_matches.run_id > ignite_flow.reconciliation_runs.id [delete: cascade]
+Ref: ignite_flow.run_sources.run_id > ignite_flow.reconciliation_runs.id [delete: cascade]
+Ref: ignite_flow.run_sources.source_id > ignite_flow.reconciliation_sources.id [delete: cascade]
 Ref: ignite_flow.reconciliation_matches.invoice_document_id > ignite_flow.documents.id [delete: set null]
 Ref: ignite_flow.reconciliation_matches.payment_document_id > ignite_flow.documents.id [delete: set null]
 Ref: ignite_flow.reconciliation_matches.invoice_source_id > ignite_flow.reconciliation_sources.id [delete: set null]
@@ -250,6 +262,7 @@ Table rpt_conciliacion.stg_flow__estadisticas {
   duracion_servicio_ms int
   error text
   registrado_en timestamptz
+  dia date [note: 'Fecha de registrado_en: llave hacia rpt_flow_estadisticas']
 }
 
 Table rpt_conciliacion.stg_flow__extracciones {
@@ -441,6 +454,7 @@ Table rpt_conciliacion.rpt_flow_archivos {
   Note: 'Cada archivo recibido: metadata (extensión, tipo, peso en MB, hash), repeticiones evitadas y costo de procesarlo.'
 }
 
+Ref: rpt_conciliacion.stg_flow__estadisticas.(dia, servicio, proveedor, modelo, paso) > rpt_conciliacion.rpt_flow_estadisticas.(dia, servicio, proveedor, modelo, paso)
 Ref: rpt_conciliacion.rpt_flow_archivos.documento_id - rpt_conciliacion.stg_flow__documentos.documento_id
 Ref: rpt_conciliacion.rpt_flow_documentos.documento_id - rpt_conciliacion.stg_flow__documentos.documento_id
 Ref: rpt_conciliacion.rpt_flow_cruce_erp.cruce_id - rpt_conciliacion.stg_flow__cruces.cruce_id
@@ -454,6 +468,7 @@ TableGroup flujo_fuentes [note: 'ignite_flow: escrito por Ignite Autopilot'] {
   ignite_flow.reconciliation_sources
   ignite_flow.reconciliation_runs
   ignite_flow.reconciliation_matches
+  ignite_flow.run_sources
 }
 
 TableGroup rag_ignite_api [note: 'ignite: escrito por Ignite API'] {

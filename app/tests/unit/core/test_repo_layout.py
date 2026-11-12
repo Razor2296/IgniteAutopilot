@@ -1,7 +1,9 @@
 """Repository hierarchy: the top-level folders, app/ without loose modules, and what never belongs in the repo
 (venvs, builds, caches, stray samples)."""
 
+import importlib.util
 import logging
+import re
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -59,6 +61,11 @@ DBT = REPO / "app" / "dbt_objects"
 NEGOCIO_LAYERS = ("01_fuentes", "02_staging", "03_intermedio", "04_reportes")
 """DBML file per layer of every business case (plus 00_caso_completo)."""
 
+_GENERATOR_SPEC = importlib.util.spec_from_file_location("generate_negocio_layers", REPO / "scripts" / "docs" / "generate_negocio_layers.py")
+LAYER_GENERATOR = importlib.util.module_from_spec(_GENERATOR_SPEC)
+"""The script that writes each case's layer files from its complete model."""
+_GENERATOR_SPEC.loader.exec_module(LAYER_GENERATOR)
+
 
 def dbt_objects(folder: Path, seeds: Path | None = None) -> list[str]:
     """Names of the models under `folder`, the tables its sources.yml declares and the seeds in `seeds`."""
@@ -69,9 +76,10 @@ def dbt_objects(folder: Path, seeds: Path | None = None) -> list[str]:
     return names
 
 
-def dbml_tables(path: Path) -> set[str]:
-    """Table names (without schema) declared in a DBML file."""
-    return {line.split()[1].split(".")[-1] for line in path.read_text(encoding="utf-8").splitlines() if line.startswith("Table ")}
+def dbml_tables(path: Path, own_only: bool = False) -> set[str]:
+    """Table names (without schema) declared in a DBML file; `own_only` leaves out the grey tables of other layers."""
+    return {line.split()[1].split(".")[-1] for line in path.read_text(encoding="utf-8").splitlines()
+            if line.startswith("Table ") and not (own_only and LAYER_GENERATOR.NEIGHBOR_COLOR in line)}
 
 
 def test_docs_cover_the_architecture():
@@ -87,10 +95,36 @@ def test_every_business_case_is_documented_by_layer():
         folder = REPO / "docs" / "dbt" / "negocio" / case.name
         assert (folder / "README.md").is_file(), f"docs/dbt/negocio/{case.name}/README.md"
         complete = dbml_tables(folder / "00_caso_completo.dbml")
-        layers = {layer: dbml_tables(folder / f"{layer}.dbml") for layer in NEGOCIO_LAYERS}
+        layers = {layer: dbml_tables(folder / f"{layer}.dbml", own_only=True) for layer in NEGOCIO_LAYERS}
         for name in dbt_objects(case / "erp", DBT / "seeds" / case.name):
             assert name in complete, f"{case.name}: {name} missing in 00_caso_completo.dbml"
             assert sum(name in tables for tables in layers.values()) == 1, f"{case.name}: {name} must be in exactly one layer"
+
+
+def ref_tables(line: str) -> list[str]:
+    """The two tables of a DBML `Ref:` line (single column `s.t.c` or composite `s.t.(a, b)`)."""
+    body = line.split(":", 1)[1].split(" [", 1)[0]
+    sides = re.split(r" (?:<>|<|>|-) ", body.strip())
+    return [side.split(".(", 1)[0] if ".(" in side else side.rsplit(".", 1)[0] for side in sides]
+
+
+def test_no_loose_entities_in_the_data_model():
+    """Owner rule (2026-11-12, "no dejes cabos sueltos"): every table of every DBML under docs/dbt takes part in at least
+    one relationship."""
+    for path in (REPO / "docs" / "dbt").rglob("*.dbml"):
+        lines = path.read_text(encoding="utf-8").splitlines()
+        tables = {line.split()[1] for line in lines if line.startswith("Table ")}
+        related = {table for line in lines if line.startswith("Ref:") for table in ref_tables(line)}
+        loose = sorted(tables - related)
+        assert not loose, f"{path.relative_to(REPO)}: tables without any relationship: {loose}"
+
+
+def test_layer_files_are_generated_from_the_complete_model():
+    """The per-layer DBML files of each case are exactly what scripts/docs/generate_negocio_layers.py writes from
+    00_caso_completo.dbml (edit the complete model, then run the script)."""
+    for case in (p for p in (REPO / "docs" / "dbt" / "negocio").iterdir() if p.is_dir()):
+        for name, content in LAYER_GENERATOR.generate(case.name).items():
+            assert (case / name).read_text(encoding="utf-8") == content, f"run scripts/docs/generate_negocio_layers.py {case.name} ({name})"
 
 
 def test_operations_side_is_documented():

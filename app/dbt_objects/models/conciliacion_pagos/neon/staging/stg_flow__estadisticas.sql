@@ -15,5 +15,6 @@ select
     duration_ms as duracion_ms,
     service_duration_ms as duracion_servicio_ms,
     error,
-    created_at as registrado_en
+    created_at as registrado_en,
+    cast(created_at as date) as dia
 from {{ source('ignite_flow', 'processing_stats') }}

@@ -1,7 +1,7 @@
 -- Processing statistics per day, service, provider, model and step: calls, errors, documents, tokens in/out/total and
 -- durations (average, p95, max, total). Key: (dia, servicio, proveedor, modelo, paso).
 select
-    cast(registrado_en as date) as dia,
+    dia,
     servicio,
     proveedor,
     modelo,
@@ -18,4 +18,4 @@ select
     round(sum(duracion_ms) / 1000.0, 1) as duracion_total_s,
     round(avg(duracion_servicio_ms)) as duracion_servicio_promedio_ms
 from {{ ref('stg_flow__estadisticas') }}
-group by cast(registrado_en as date), servicio, proveedor, modelo, paso
+group by dia, servicio, proveedor, modelo, paso

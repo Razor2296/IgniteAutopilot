@@ -1,12 +1,12 @@
 // Ignite · dbt · NEGOCIO · caso conciliacion_pagos · 1 · Fuentes
-// Tablas del ERP (esquema ap) y datos de referencia (seeds): lo que existe antes de dbt.
-// Colores por capa (iguales en todos los casos): fuentes #1E88E5 · seeds #8E24AA · staging #00897B · intermedio #FB8C00 · reportes #43A047.
-// Fuente de verdad: app/dbt_objects (models/conciliacion_pagos, seeds/conciliacion_pagos, sources.yml, schema.yml) y sql/conciliacion_pagos/01_*.sql.
-// Ver en https://dbdiagram.io (pegar el archivo). El linaje entre capas está en README.md de esta carpeta.
+// Tablas del sistema del cliente y datos de referencia (seeds): lo que existe antes de dbt.
+// GENERADO desde 00_caso_completo.dbml con scripts/docs/generate_negocio_layers.py: no editar a mano.
+// En gris (#9E9E9E) las tablas de otras capas con las que esta capa se relaciona (solo esas columnas).
+// Ver en https://dbdiagram.io (pegar el archivo).
 
 Project conciliacion_pagos_01_fuentes {
   database_type: 'SQL Server'
-  Note: 'Conciliación de pagos — 1 · Fuentes: Tablas del ERP (esquema ap) y datos de referencia (seeds): lo que existe antes de dbt.'
+  Note: 'Conciliación de pagos — 1 · Fuentes: Tablas del sistema del cliente y datos de referencia (seeds): lo que existe antes de dbt.'
 }
 
 Table ap.proveedores [headercolor: #1E88E5] {
@@ -95,10 +95,52 @@ Table rpt.palabras_gasto_bancario [headercolor: #8E24AA] {
   Note: 'Seed: palabras que marcan un egreso sin factura como gasto bancario.'
 }
 
+Table rpt.int_cruce_conciliacion [headercolor: #9E9E9E] {
+  puntaje int [note: '1 | 2 | 3 (criterios_cruce)']
+  Note: 'Capa 3 · Intermedio (referencia)'
+}
+
+Table rpt.rpt_conciliacion [headercolor: #9E9E9E] {
+  palabra_gasto nvarchar(100) [note: 'Palabra que convirtió el egreso en gasto bancario (BANK_CHARGE); nula en las demás filas']
+  Note: 'Capa 4 · Reportes (referencia)'
+}
+
+Table rpt.stg_erp__cuentas_bancarias [headercolor: #9E9E9E] {
+  cuenta_id int [pk]
+  Note: 'Capa 2 · Staging (referencia)'
+}
+
+Table rpt.stg_erp__facturas [headercolor: #9E9E9E] {
+  factura_id int [pk]
+  Note: 'Capa 2 · Staging (referencia)'
+}
+
+Table rpt.stg_erp__movimientos [headercolor: #9E9E9E] {
+  movimiento_id int [pk]
+  Note: 'Capa 2 · Staging (referencia)'
+}
+
+Table rpt.stg_erp__pagos [headercolor: #9E9E9E] {
+  pago_id int [pk]
+  Note: 'Capa 2 · Staging (referencia)'
+}
+
+Table rpt.stg_erp__proveedores [headercolor: #9E9E9E] {
+  proveedor_id int [pk]
+  Note: 'Capa 2 · Staging (referencia)'
+}
+
 Ref: ap.facturas.proveedor_id > ap.proveedores.proveedor_id
 Ref: ap.movimientos_bancarios.cuenta_id > ap.cuentas_bancarias.cuenta_id
 Ref: ap.pagos.factura_id > ap.facturas.factura_id
 Ref: ap.pagos.movimiento_id - ap.movimientos_bancarios.movimiento_id
+Ref: rpt.stg_erp__proveedores.proveedor_id - ap.proveedores.proveedor_id
+Ref: rpt.stg_erp__cuentas_bancarias.cuenta_id - ap.cuentas_bancarias.cuenta_id
+Ref: rpt.stg_erp__facturas.factura_id - ap.facturas.factura_id
+Ref: rpt.stg_erp__movimientos.movimiento_id - ap.movimientos_bancarios.movimiento_id
+Ref: rpt.stg_erp__pagos.pago_id - ap.pagos.pago_id
+Ref: rpt.int_cruce_conciliacion.puntaje > rpt.criterios_cruce.puntaje
+Ref: rpt.rpt_conciliacion.palabra_gasto > rpt.palabras_gasto_bancario.palabra
 
 TableGroup conciliacion_pagos__01_fuentes [color: #1E88E5, note: '1 · Fuentes'] {
   ap.proveedores
@@ -108,4 +150,14 @@ TableGroup conciliacion_pagos__01_fuentes [color: #1E88E5, note: '1 · Fuentes']
   ap.pagos
   rpt.criterios_cruce
   rpt.palabras_gasto_bancario
+}
+
+TableGroup conciliacion_pagos__01_fuentes__otras_capas [color: #9E9E9E, note: 'Otras capas (referencia)'] {
+  rpt.int_cruce_conciliacion
+  rpt.rpt_conciliacion
+  rpt.stg_erp__cuentas_bancarias
+  rpt.stg_erp__facturas
+  rpt.stg_erp__movimientos
+  rpt.stg_erp__pagos
+  rpt.stg_erp__proveedores
 }

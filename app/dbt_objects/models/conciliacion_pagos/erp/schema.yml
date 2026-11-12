@@ -95,6 +95,13 @@ models:
       - name: resultado
         description: "Readable result, English unless report_language: es."
         data_tests: [not_null]
+      - name: palabra_gasto
+        description: "Bank-charge word that made an outgoing movement a BANK_CHARGE (null on every other row)."
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('palabras_gasto_bancario')
+                field: palabra
   - name: rpt_resumen_conciliacion
     description: "Count and amounts per result."
     columns:
@@ -111,6 +118,13 @@ models:
       - unique_combination:
           arguments:
             columns: [ruc, moneda]
+    columns:
+      - name: ruc
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('stg_erp__proveedores')
+                field: ruc
   - name: rpt_facturas_para_conciliar
     description: "Ignite Autopilot's 'invoices' source: what the ERP says is owed."
     columns:

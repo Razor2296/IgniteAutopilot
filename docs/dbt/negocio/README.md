@@ -42,10 +42,14 @@ en el linaje del README de cada caso.
 ## Agregar un caso nuevo
 
 1. Crear `app/dbt_objects/models/<caso>/...` (y sus `seeds`, `macros`, `tests`, `sql`) como indica el skill `autopilot-core`.
-2. Crear `docs/dbt/negocio/<caso>/` con `00_caso_completo.dbml`, `01_fuentes.dbml` … `04_reportes.dbml` y `README.md`
-   (copiar los de `conciliacion_pagos` como plantilla y mantener los colores).
-3. Agregar la fila del caso en la tabla de arriba.
-4. Validar: `npx -p @dbml/cli dbml2sql docs/dbt/negocio/<caso>/00_caso_completo.dbml --postgres`.
+2. Crear `docs/dbt/negocio/<caso>/00_caso_completo.dbml` (copiar el de `conciliacion_pagos` como plantilla: colores por
+   capa y un `TableGroup <caso>__<capa>` por capa) y su `README.md`. **Toda tabla debe tener al menos una relación.**
+3. Generar los archivos por capa (no se editan a mano):
+   `python scripts/docs/generate_negocio_layers.py <caso>`. Cada capa trae sus tablas completas y, en gris, las tablas de
+   otras capas con las que se relaciona (solo esas columnas), así ninguna entidad queda suelta.
+4. Agregar la fila del caso en la tabla de arriba.
+5. Validar: `npx -p @dbml/cli dbml2sql docs/dbt/negocio/<caso>/00_caso_completo.dbml --postgres`.
 
-El test `core/test_repo_layout.py` falla si un modelo, seed o fuente del caso no aparece en el modelo completo y en
-exactamente una capa.
+Los tests de `core/test_repo_layout.py` fallan si un modelo, seed o fuente del caso no está en el modelo completo y en
+exactamente una capa, si una tabla de cualquier DBML no tiene relaciones, o si los archivos por capa no coinciden con lo
+que genera el script.

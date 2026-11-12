@@ -199,6 +199,7 @@ Table rpt.rpt_conciliacion [headercolor: #43A047] {
   dias_hasta_pago int
   dias_vencida int
   saldo_pendiente decimal(18,2)
+  palabra_gasto nvarchar(100) [note: 'Palabra que convirtió el egreso en gasto bancario (BANK_CHARGE); nula en las demás filas']
   factura_id int [unique, note: 'PK de las filas de factura (nulo en egresos sin factura)']
   movimiento_id int [unique, note: 'Cada egreso aparece una vez']
   Note: 'El reporte de conciliación: cada factura y cada egreso sin factura.'
@@ -283,6 +284,8 @@ Ref: rpt.stg_erp__pagos.movimiento_id - rpt.stg_erp__movimientos.movimiento_id
 Ref: rpt.int_cruce_conciliacion.factura_id - rpt.stg_erp__facturas.factura_id
 Ref: rpt.int_cruce_conciliacion.movimiento_id - rpt.stg_erp__movimientos.movimiento_id
 Ref: rpt.int_cruce_conciliacion.puntaje > rpt.criterios_cruce.puntaje
+Ref: rpt.rpt_conciliacion.palabra_gasto > rpt.palabras_gasto_bancario.palabra
+Ref: rpt.rpt_antiguedad_saldos.ruc > rpt.stg_erp__proveedores.ruc
 Ref: rpt.rpt_conciliacion.factura_id - rpt.stg_erp__facturas.factura_id
 Ref: rpt.rpt_conciliacion.movimiento_id - rpt.stg_erp__movimientos.movimiento_id
 Ref: rpt.rpt_conciliacion.resultado_codigo > rpt.rpt_resumen_conciliacion.resultado_codigo

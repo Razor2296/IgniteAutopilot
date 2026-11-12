@@ -17,6 +17,7 @@ with facturas as (
         case when c.movimiento_id is null and f.fecha_vencimiento < cast(getdate() as date)
              then datediff(day, f.fecha_vencimiento, cast(getdate() as date)) end as dias_vencida,
         case when c.movimiento_id is null or c.fecha_futura = 1 then f.total else 0 end as saldo_pendiente,
+        cast(null as nvarchar(100)) as palabra_gasto,
         f.factura_id,
         c.movimiento_id
     from {{ ref('stg_erp__facturas') }} f
@@ -25,10 +26,20 @@ with facturas as (
     left join {{ ref('stg_erp__movimientos') }} m on m.movimiento_id = c.movimiento_id
 ),
 
+egresos_sin_factura as (
+    -- palabra_gasto: the (longest) bank-charge word found in the description; it makes the movement a bank charge.
+    select m.*,
+           (select top 1 g.palabra from {{ ref('palabras_gasto_bancario') }} g
+            where upper(m.descripcion) like '%' + g.palabra + '%'
+            order by len(g.palabra) desc, g.palabra) as palabra_gasto
+    from {{ ref('stg_erp__movimientos') }} m
+    where m.tipo = 'egreso'
+      and not exists (select 1 from {{ ref('int_cruce_conciliacion') }} c where c.movimiento_id = m.movimiento_id)
+),
+
 sin_factura as (
     select
-        case when exists (select 1 from {{ ref('palabras_gasto_bancario') }} g where upper(m.descripcion) like '%' + g.palabra + '%')
-             then 'BANK_CHARGE' else 'UNIDENTIFIED' end as resultado_codigo,
+        case when m.palabra_gasto is not null then 'BANK_CHARGE' else 'UNIDENTIFIED' end as resultado_codigo,
         cast(null as nvarchar(200)) as criterio,
         cast(null as char(11)) as ruc, cast(null as nvarchar(200)) as proveedor, cast(null as nvarchar(20)) as factura,
         cast(null as date) as fecha_emision, cast(null as date) as fecha_vencimiento, cast(null as char(3)) as moneda,
@@ -36,11 +47,10 @@ sin_factura as (
         cast(null as nvarchar(20)) as estado_erp,
         m.fecha, m.monto, m.referencia, m.descripcion, m.banco, m.numero_cuenta,
         cast(null as int) as dias_hasta_pago, cast(null as int) as dias_vencida, cast(0 as decimal(18, 2)) as saldo_pendiente,
+        m.palabra_gasto,
         cast(null as int) as factura_id,
         m.movimiento_id
-    from {{ ref('stg_erp__movimientos') }} m
-    where m.tipo = 'egreso'
-      and not exists (select 1 from {{ ref('int_cruce_conciliacion') }} c where c.movimiento_id = m.movimiento_id)
+    from egresos_sin_factura m
 ),
 
 filas as (
@@ -70,6 +80,7 @@ select
     ruc, proveedor, factura, fecha_emision, fecha_vencimiento, moneda, subtotal, igv, total, estado_erp,
     fecha_pago_banco, monto_banco, referencia_banco, detalle_banco, banco, numero_cuenta,
     dias_hasta_pago, dias_vencida, saldo_pendiente,
+    palabra_gasto,
     factura_id,
     movimiento_id
 from filas

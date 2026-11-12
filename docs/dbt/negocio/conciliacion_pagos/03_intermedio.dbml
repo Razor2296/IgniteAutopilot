@@ -1,12 +1,12 @@
 // Ignite · dbt · NEGOCIO · caso conciliacion_pagos · 3 · Intermedio
-// Vistas int_*: la lógica del caso (aquí, el cruce factura ↔ egreso).
-// Colores por capa (iguales en todos los casos): fuentes #1E88E5 · seeds #8E24AA · staging #00897B · intermedio #FB8C00 · reportes #43A047.
-// Fuente de verdad: app/dbt_objects (models/conciliacion_pagos, seeds/conciliacion_pagos, sources.yml, schema.yml) y sql/conciliacion_pagos/01_*.sql.
-// Ver en https://dbdiagram.io (pegar el archivo). El linaje entre capas está en README.md de esta carpeta.
+// Vistas int_*: la lógica del caso.
+// GENERADO desde 00_caso_completo.dbml con scripts/docs/generate_negocio_layers.py: no editar a mano.
+// En gris (#9E9E9E) las tablas de otras capas con las que esta capa se relaciona (solo esas columnas).
+// Ver en https://dbdiagram.io (pegar el archivo).
 
 Project conciliacion_pagos_03_intermedio {
   database_type: 'SQL Server'
-  Note: 'Conciliación de pagos — 3 · Intermedio: Vistas int_*: la lógica del caso (aquí, el cruce factura ↔ egreso).'
+  Note: 'Conciliación de pagos — 3 · Intermedio: Vistas int_*: la lógica del caso.'
 }
 
 Table rpt.int_cruce_conciliacion [headercolor: #FB8C00] {
@@ -21,6 +21,31 @@ Table rpt.int_cruce_conciliacion [headercolor: #FB8C00] {
   '''
 }
 
+Table rpt.criterios_cruce [headercolor: #9E9E9E] {
+  puntaje int [pk, note: '3 pago vinculado en el ERP · 2 monto + n° de factura · 1 monto + proveedor']
+  Note: 'Capa 1 · Fuentes (referencia)'
+}
+
+Table rpt.stg_erp__facturas [headercolor: #9E9E9E] {
+  factura_id int [pk]
+  Note: 'Capa 2 · Staging (referencia)'
+}
+
+Table rpt.stg_erp__movimientos [headercolor: #9E9E9E] {
+  movimiento_id int [pk]
+  Note: 'Capa 2 · Staging (referencia)'
+}
+
+Ref: rpt.int_cruce_conciliacion.factura_id - rpt.stg_erp__facturas.factura_id
+Ref: rpt.int_cruce_conciliacion.movimiento_id - rpt.stg_erp__movimientos.movimiento_id
+Ref: rpt.int_cruce_conciliacion.puntaje > rpt.criterios_cruce.puntaje
+
 TableGroup conciliacion_pagos__03_intermedio [color: #FB8C00, note: '3 · Intermedio'] {
   rpt.int_cruce_conciliacion
+}
+
+TableGroup conciliacion_pagos__03_intermedio__otras_capas [color: #9E9E9E, note: 'Otras capas (referencia)'] {
+  rpt.criterios_cruce
+  rpt.stg_erp__facturas
+  rpt.stg_erp__movimientos
 }

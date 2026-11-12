@@ -71,6 +71,27 @@ sources:
         description: "Fuentes del usuario contra las que se concilia (ERP, banco)."
       - name: reconciliation_runs
         description: "Cada conciliación ejecutada."
+      - name: run_sources
+        description: "Qué fuentes del usuario usó cada conciliación (tabla puente corrida ↔ fuente)."
+        data_tests:
+          - unique_combination:
+              arguments:
+                columns: [run_id, source_id]
+        columns:
+          - name: run_id
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('ignite_flow', 'reconciliation_runs')
+                    field: id
+          - name: source_id
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('ignite_flow', 'reconciliation_sources')
+                    field: id
       - name: reconciliation_matches
         description: "Resultado de cada factura / pago en una conciliación."
         columns:

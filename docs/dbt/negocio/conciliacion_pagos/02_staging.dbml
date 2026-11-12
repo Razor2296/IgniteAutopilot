@@ -1,12 +1,12 @@
 // Ignite · dbt · NEGOCIO · caso conciliacion_pagos · 2 · Staging
-// Vistas stg_erp__*: una por tabla del ERP, limpias y con nombres estándar.
-// Colores por capa (iguales en todos los casos): fuentes #1E88E5 · seeds #8E24AA · staging #00897B · intermedio #FB8C00 · reportes #43A047.
-// Fuente de verdad: app/dbt_objects (models/conciliacion_pagos, seeds/conciliacion_pagos, sources.yml, schema.yml) y sql/conciliacion_pagos/01_*.sql.
-// Ver en https://dbdiagram.io (pegar el archivo). El linaje entre capas está en README.md de esta carpeta.
+// Vistas stg_*: una por tabla fuente, limpias y con nombres estándar.
+// GENERADO desde 00_caso_completo.dbml con scripts/docs/generate_negocio_layers.py: no editar a mano.
+// En gris (#9E9E9E) las tablas de otras capas con las que esta capa se relaciona (solo esas columnas).
+// Ver en https://dbdiagram.io (pegar el archivo).
 
 Project conciliacion_pagos_02_staging {
   database_type: 'SQL Server'
-  Note: 'Conciliación de pagos — 2 · Staging: Vistas stg_erp__*: una por tabla del ERP, limpias y con nombres estándar.'
+  Note: 'Conciliación de pagos — 2 · Staging: Vistas stg_*: una por tabla fuente, limpias y con nombres estándar.'
 }
 
 Table rpt.stg_erp__proveedores [headercolor: #00897B] {
@@ -77,10 +77,74 @@ Table rpt.stg_erp__pagos [headercolor: #00897B] {
   }
 }
 
+Table ap.cuentas_bancarias [headercolor: #9E9E9E] {
+  cuenta_id int [pk, increment]
+  Note: 'Capa 1 · Fuentes (referencia)'
+}
+
+Table ap.facturas [headercolor: #9E9E9E] {
+  factura_id int [pk, increment]
+  Note: 'Capa 1 · Fuentes (referencia)'
+}
+
+Table ap.movimientos_bancarios [headercolor: #9E9E9E] {
+  movimiento_id int [pk, increment]
+  Note: 'Capa 1 · Fuentes (referencia)'
+}
+
+Table ap.pagos [headercolor: #9E9E9E] {
+  pago_id int [pk, increment]
+  Note: 'Capa 1 · Fuentes (referencia)'
+}
+
+Table ap.proveedores [headercolor: #9E9E9E] {
+  proveedor_id int [pk, increment]
+  Note: 'Capa 1 · Fuentes (referencia)'
+}
+
+Table rpt.int_cruce_conciliacion [headercolor: #9E9E9E] {
+  factura_id int [pk, note: 'Uno a uno con el movimiento']
+  movimiento_id int [unique, not null]
+  Note: 'Capa 3 · Intermedio (referencia)'
+}
+
+Table rpt.rpt_antiguedad_saldos [headercolor: #9E9E9E] {
+  ruc char(11)
+  Note: 'Capa 4 · Reportes (referencia)'
+}
+
+Table rpt.rpt_conciliacion [headercolor: #9E9E9E] {
+  factura_id int [unique, note: 'PK de las filas de factura (nulo en egresos sin factura)']
+  movimiento_id int [unique, note: 'Cada egreso aparece una vez']
+  Note: 'Capa 4 · Reportes (referencia)'
+}
+
+Table rpt.rpt_facturas_para_conciliar [headercolor: #9E9E9E] {
+  factura_id int [pk, note: 'Última columna: Autopilot busca las columnas por nombre']
+  Note: 'Capa 4 · Reportes (referencia)'
+}
+
+Table rpt.rpt_movimientos_para_conciliar [headercolor: #9E9E9E] {
+  movimiento_id int [pk]
+  Note: 'Capa 4 · Reportes (referencia)'
+}
+
+Ref: rpt.stg_erp__proveedores.proveedor_id - ap.proveedores.proveedor_id
+Ref: rpt.stg_erp__cuentas_bancarias.cuenta_id - ap.cuentas_bancarias.cuenta_id
+Ref: rpt.stg_erp__facturas.factura_id - ap.facturas.factura_id
+Ref: rpt.stg_erp__movimientos.movimiento_id - ap.movimientos_bancarios.movimiento_id
+Ref: rpt.stg_erp__pagos.pago_id - ap.pagos.pago_id
 Ref: rpt.stg_erp__facturas.proveedor_id > rpt.stg_erp__proveedores.proveedor_id
 Ref: rpt.stg_erp__movimientos.cuenta_id > rpt.stg_erp__cuentas_bancarias.cuenta_id
 Ref: rpt.stg_erp__pagos.factura_id > rpt.stg_erp__facturas.factura_id
 Ref: rpt.stg_erp__pagos.movimiento_id - rpt.stg_erp__movimientos.movimiento_id
+Ref: rpt.int_cruce_conciliacion.factura_id - rpt.stg_erp__facturas.factura_id
+Ref: rpt.int_cruce_conciliacion.movimiento_id - rpt.stg_erp__movimientos.movimiento_id
+Ref: rpt.rpt_antiguedad_saldos.ruc > rpt.stg_erp__proveedores.ruc
+Ref: rpt.rpt_conciliacion.factura_id - rpt.stg_erp__facturas.factura_id
+Ref: rpt.rpt_conciliacion.movimiento_id - rpt.stg_erp__movimientos.movimiento_id
+Ref: rpt.rpt_facturas_para_conciliar.factura_id - rpt.stg_erp__facturas.factura_id
+Ref: rpt.rpt_movimientos_para_conciliar.movimiento_id - rpt.stg_erp__movimientos.movimiento_id
 
 TableGroup conciliacion_pagos__02_staging [color: #00897B, note: '2 · Staging'] {
   rpt.stg_erp__proveedores
@@ -88,4 +152,17 @@ TableGroup conciliacion_pagos__02_staging [color: #00897B, note: '2 · Staging']
   rpt.stg_erp__facturas
   rpt.stg_erp__movimientos
   rpt.stg_erp__pagos
+}
+
+TableGroup conciliacion_pagos__02_staging__otras_capas [color: #9E9E9E, note: 'Otras capas (referencia)'] {
+  ap.cuentas_bancarias
+  ap.facturas
+  ap.movimientos_bancarios
+  ap.pagos
+  ap.proveedores
+  rpt.int_cruce_conciliacion
+  rpt.rpt_antiguedad_saldos
+  rpt.rpt_conciliacion
+  rpt.rpt_facturas_para_conciliar
+  rpt.rpt_movimientos_para_conciliar
 }
