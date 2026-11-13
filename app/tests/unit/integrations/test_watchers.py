@@ -19,17 +19,45 @@ def test_diff_snapshots_detects_new_and_modified():
     assert diff_snapshots(before, after) == (["c"], ["b"])
 
 
-def test_format_extraction_lists_fields():
-    """An Ignite API row becomes a readable notification with its fields."""
-    row = {
-        "id": "x", "file_name": "factura.pdf", "file_type": "application/pdf", "media_type": "document",
-        "file_size_bytes": 20480, "template_used": "invoice", "llm_provider": "gemini", "model_used": "flash",
-        "duration_seconds": 3.2, "total_tokens": 900,
-        "extracted_info": {"fields": {"total": {"value": "120.00"}, "ruc": "20123"}},
+def _ignite_row(extracted_info: object) -> dict:
+    """One `ignite.extractions` row as the watcher query returns it."""
+    return {
+        "id": "x", "file_name": "factura.pdf", "file_type": "application/pdf", "media_type": "doc",
+        "file_size_bytes": 20480, "template_used": "Invoice_Standard", "llm_provider": "gemini", "model_used": "flash",
+        "duration_seconds": 3.2, "total_tokens": 900, "extracted_info": extracted_info,
     }
-    record = format_extraction(row)
+
+
+def test_format_extraction_lists_fields():
+    """The shape Ignite API stores ({row_1: {Field: {value, confidence, ...}}}) lists every field."""
+    info = {"row_1": {"Importe_Total": {"code": "005", "value": "120.00", "confidence": 98}, "RUC": {"value": "20123"}}}
+    record = format_extraction(_ignite_row(info))
     assert record.title == "Ignite API procesó factura.pdf"
-    assert "total: 120.00" in record.detail and "ruc: 20123" in record.detail
+    assert "Importe_Total: 120.00" in record.detail and "RUC: 20123" in record.detail
+    assert "Fila" not in record.detail
+
+
+def test_format_extraction_multi_row_labels_each_row():
+    """Table extractions get one header per row."""
+    info = {"row_2": {"Monto": {"value": "20"}}, "row_1": {"Monto": {"value": "10"}}}
+    detail = format_extraction(_ignite_row(info)).detail
+    assert detail.index("Fila 1:") < detail.index("Monto: 10") < detail.index("Fila 2:") < detail.index("Monto: 20")
+
+
+def test_format_extraction_caps_fields_and_values(monkeypatch):
+    """The field count and value length follow modules.json; no dangling row header after the cap."""
+    monkeypatch.setattr(watchers, "IGNITE_FIELDS_MAX", 2)
+    monkeypatch.setattr(watchers, "IGNITE_VALUE_MAX_CHARS", 5)
+    info = {"row_1": {"A": {"value": "1234567890"}, "B": {"value": "b"}}, "row_2": {"C": {"value": "c"}}}
+    detail = format_extraction(_ignite_row(info)).detail
+    assert "A: 12345" in detail and "1234567890" not in detail and "B: b" in detail
+    assert "C: c" not in detail and "Fila 2:" not in detail
+
+
+def test_format_extraction_without_fields():
+    """An empty extraction still notifies, without the fields section."""
+    detail = format_extraction(_ignite_row({})).detail
+    assert "Campos extraídos" not in detail and "Invoice_Standard" in detail
 
 
 class _FakeActivity:

@@ -77,6 +77,8 @@
   },
   "watchers": {
     "ignite_batch_limit": 50,
+    "ignite_fields_max": 12,
+    "ignite_value_max_chars": 120,
     "folder_scan_max_files": 20000,
     "folder_report_max": 25,
     "health_alert_cooldown_seconds": 21600,

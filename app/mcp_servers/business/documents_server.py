@@ -34,6 +34,7 @@ from mcp.types import ToolAnnotations
 from openpyxl.styles import Font
 from psycopg import sql
 
+from backend.core.ignite_rows import normalize_rows
 from backend.core.module_config import config_json, module_value
 from backend.core.settings import get_settings
 from backend.tools import memory
@@ -255,7 +256,7 @@ async def extract_rows(path: Path, template: str) -> tuple[list[dict[str, Any]],
     """Extract rows with Ignite API; photos Ignite API cannot template fall back to Gemini. Returns (rows, via)."""
     try:
         response = await ignite_client.extract(path, template)
-        rows = ignite_client.normalize_rows(response.get("extracted_info"))
+        rows = normalize_rows(response.get("extracted_info"))
         if rows:
             return rows, "ignite"
         logger.warning("Ignite API returned no rows for %s", path.name)
@@ -941,7 +942,7 @@ async def adopt_external(conn: Any) -> tuple[list[str], bool]:
     lines, payment_docs = [], False
     for row in rows:
         kind = TEMPLATE_KINDS.get(row.get("template_used") or "", "otro")
-        extracted = ignite_client.normalize_rows(row.get("extracted_info"))
+        extracted = normalize_rows(row.get("extracted_info"))
         document_id, _ = await asyncio.to_thread(flow_store.upsert_document, conn, {
             "sha256": f"ignite:{row['id']}", "file_name": row.get("file_name") or "documento", "mime_type": row.get("file_type") or "",
             "size_bytes": row.get("file_size_bytes") or 0, "origin": "ignite_api", "product": "api", "batch_id": batch_id, "status": "received",
