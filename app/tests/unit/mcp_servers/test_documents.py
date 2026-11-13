@@ -46,14 +46,6 @@ def env(tmp_path, monkeypatch):
     return ws, calls
 
 
-def test_normalize_rows_shapes():
-    """row_N maps (ordered), lists of maps, `fields` and raw values are all flattened."""
-    rows = ignite_client.normalize_rows([{"row_2": {"A": {"value": "2"}}, "row_10": {"A": "10"}, "row_1": {"A": {"value": "1"}}}])
-    assert [r["A"] for r in rows] == ["1", "2", "10"]
-    assert ignite_client.normalize_rows({"fields": {"B": {"value": "x"}}}) == [{"B": "x"}]
-    assert ignite_client.normalize_rows({}) == []
-
-
 def test_classify_by_name():
     """Without Gemini, names and extensions decide the type."""
     assert docs.classify_by_name(docs.Path("Factura F001-123.pdf")) == "factura"

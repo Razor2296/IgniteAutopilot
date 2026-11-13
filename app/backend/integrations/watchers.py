@@ -19,6 +19,7 @@ import psycopg
 
 from backend.core.activity import ActivityLog
 from backend.core.i18n import tr
+from backend.core.ignite_rows import normalize_rows
 from backend.core.logging_setup import get_logger
 from backend.core.module_config import module_value
 from backend.core.paths import data_dir
@@ -32,6 +33,12 @@ logger = get_logger("watchers")
 
 IGNITE_BATCH_LIMIT = module_value("watchers", "ignite_batch_limit")
 """Max new extractions processed per poll."""
+
+IGNITE_FIELDS_MAX = module_value("watchers", "ignite_fields_max")
+"""Max extracted fields listed in one Ignite API notification (across all rows)."""
+
+IGNITE_VALUE_MAX_CHARS = module_value("watchers", "ignite_value_max_chars")
+"""Longest field value shown in an Ignite API notification."""
 
 FOLDER_SCAN_MAX_FILES = module_value("watchers", "folder_scan_max_files")
 """Safety cap on files scanned per folder per cycle."""
@@ -82,15 +89,27 @@ class WatchState:
             logger.error("Cannot save watch state: %s", exc)
 
 
+def extraction_lines(extracted_info: Any) -> list[str]:
+    """`• field: value` lines of an Ignite extraction ({row_1: {...}}), with a header per row when there are several."""
+    rows = normalize_rows(extracted_info)
+    lines: list[str] = []
+    shown = 0
+    for number, fields in enumerate(rows, start=1):
+        if shown >= IGNITE_FIELDS_MAX:
+            break
+        if len(rows) > 1:
+            lines.append(tr("ignite_row", number=number))
+        for key, value in fields.items():
+            if shown >= IGNITE_FIELDS_MAX:
+                break
+            lines.append(f"  • {key}: {str(value)[:IGNITE_VALUE_MAX_CHARS]}")
+            shown += 1
+    return lines
+
+
 def format_extraction(row: dict[str, Any]) -> ActivityRecord:
     """Turn one `ignite.extractions` row into a notification record."""
-    info = row.get("extracted_info") or {}
-    fields = info.get("fields") if isinstance(info, dict) else None
-    lines = []
-    if isinstance(fields, dict):
-        for key, value in list(fields.items())[:12]:
-            shown = value.get("value") if isinstance(value, dict) else value
-            lines.append(f"  • {key}: {str(shown)[:120]}")
+    lines = extraction_lines(row.get("extracted_info"))
     size_kb = (row.get("file_size_bytes") or 0) / 1024
     detail = tr(
         "ignite_detail", name=row.get("file_name") or tr("ignite_unnamed"), kind=row.get("file_type") or row.get("media_type"),
