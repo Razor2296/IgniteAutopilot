@@ -1,4 +1,4 @@
-"""Model providers for the agent loop: Anthropic (Claude), Azure OpenAI, Google Gemini, xAI Grok and DeepSeek.
+"""Model providers for the agent loop: Anthropic, Azure OpenAI, Google Gemini, xAI, DeepSeek, Kimi, MAI and Zhipu.
 
 The thread history is stored in Anthropic's block format (text / tool_use / tool_result).
 Each brain converts that history to its provider's format, calls the model with the MCP
@@ -30,11 +30,14 @@ from backend.core.settings import (
 
 logger = get_logger("brains")
 
-PROVIDERS = ("anthropic", "openai", "gemini", "grok", "deepseek")
+PROVIDERS = ("anthropic", "openai", "gemini", "grok", "deepseek", "kimi", "msft", "zhipu")
 """Supported provider prefixes in model ids (`provider:model`)."""
 
 COMPATIBLE_PROVIDERS = module_value("brains", "compatible_providers")
 """OpenAI-compatible providers (same as Ignite Chat): base-URL env var, default URL, secret env name, display name."""
+
+COMPATIBLE_PROVIDER_OPTIONS = module_value("brains", "compatible_provider_options")
+"""Provider-specific OpenAI-compatible API settings (headers, token key and optional GLM thinking)."""
 
 GEMINI_URL = module_value("brains", "gemini_url")
 """Gemini generateContent endpoint (key in header)."""
@@ -338,6 +341,16 @@ class CompatibleBrain:
         self.name = name
         self.base_url = (os.getenv(url_env, "").strip() or default_url).rstrip("/")
         self.secret = secret
+        self.options = COMPATIBLE_PROVIDER_OPTIONS.get(provider, {})
+
+    def _base_url_for_model(self, model: str) -> str:
+        """Return a model-specific endpoint when the provider defines one in configuration."""
+        prefix = str(self.options.get("coding_model_prefix") or "")
+        endpoint_env = str(self.options.get("coding_base_url_env") or "")
+        default = str(self.options.get("coding_base_url_default") or "")
+        if prefix and endpoint_env and model.startswith(prefix):
+            return (os.getenv(endpoint_env, "").strip() or default).rstrip("/")
+        return self.base_url
 
     async def step(self, model: str, system: str, tools: list[dict], messages: list[dict], max_tokens: int) -> BrainReply:
         """Run one turn."""
@@ -346,14 +359,19 @@ class CompatibleBrain:
             raise BrainError(tr("brain_not_configured", name=self.name, key_name=self.secret.replace("_", "-")))
         body: dict[str, Any] = {
             "model": model,
-            "messages": to_openai(system, messages, echo_reasoning=self.provider == "deepseek"),
-            "max_tokens": max_tokens,
+            "messages": to_openai(system, messages, echo_reasoning=bool(self.options.get("echo_reasoning"))),
         }
+        body[str(self.options.get("token_parameter") or "max_tokens")] = max_tokens
+        if self.options.get("extra_body"):
+            body.update(self.options["extra_body"])
+        if str(self.options.get("coding_model_prefix") or "") and model.startswith(str(self.options["coding_model_prefix"])):
+            body.update(self.options.get("coding_extra_body") or {})
         if tools:
             body["tools"] = [{"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["input_schema"]}} for t in tools]
+        headers = {str(self.options.get("auth_header") or "Authorization"): key if self.options.get("auth_header") == "api-key" else f"Bearer {key}"}
         try:
             async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SECONDS) as client:
-                response = await client.post(f"{self.base_url}/chat/completions", json=body, headers={"Authorization": f"Bearer {key}"})
+                response = await client.post(f"{self._base_url_for_model(model)}/chat/completions", json=body, headers=headers)
             response.raise_for_status()
             message = response.json()["choices"][0]["message"]
         except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:

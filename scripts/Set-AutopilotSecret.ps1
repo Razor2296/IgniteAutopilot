@@ -17,7 +17,8 @@ param(
     [ValidateSet(
         'STEAM-API-KEY',
         'APPLE-MUSIC-TEAM-ID', 'APPLE-MUSIC-KEY-ID', 'APPLE-MUSIC-PRIVATE-KEY',
-        'SPOTIFY-CLIENT-ID', 'AUTOPILOT-SMTP-PASSWORD'
+        'SPOTIFY-CLIENT-ID', 'AUTOPILOT-SMTP-PASSWORD',
+        'KIMI-API-KEY', 'MSFT-API-KEY', 'ZHIPU-API-KEY'
     )]
     [string]$Name,
 

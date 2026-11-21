@@ -45,7 +45,10 @@
       "APPLE_MUSIC_PRIVATE_KEY": "APPLE-MUSIC-PRIVATE-KEY",
       "STEAM_API_KEY": "STEAM-API-KEY",
       "GROK_API_KEY": "GROK-API-KEY",
-      "DEEPSEEK_API_KEY": "DEEPSEEK-API-KEY"
+      "DEEPSEEK_API_KEY": "DEEPSEEK-API-KEY",
+      "KIMI_API_KEY": "KIMI-API-KEY",
+      "MSFT_API_KEY": "MSFT-API-KEY",
+      "ZHIPU_API_KEY": "ZHIPU-API-KEY"
     }
   },
   "setup_check": {
@@ -57,7 +60,10 @@
       "openai": "Azure OpenAI",
       "gemini": "Gemini",
       "grok": "Grok",
-      "deepseek": "DeepSeek"
+      "deepseek": "DeepSeek",
+      "kimi": "Kimi",
+      "msft": "Microsoft Foundry",
+      "zhipu": "Zhipu"
     },
     "winget_azure_cli": [
       "install",
@@ -117,7 +123,45 @@
         "https://api.deepseek.com",
         "DEEPSEEK_API_KEY",
         "DeepSeek"
+      ],
+      "kimi": [
+        "AUTOPILOT_KIMI_BASE_URL",
+        "https://api.moonshot.ai/v1",
+        "KIMI_API_KEY",
+        "Kimi"
+      ],
+      "msft": [
+        "AUTOPILOT_MSFT_BASE_URL",
+        "https://foundryignitesiueastus2.services.ai.azure.com/mai/v1",
+        "MSFT_API_KEY",
+        "Microsoft Foundry"
+      ],
+      "zhipu": [
+        "AUTOPILOT_ZHIPU_BASE_URL",
+        "https://api.z.ai/api/paas/v4",
+        "ZHIPU_API_KEY",
+        "Zhipu"
       ]
+    },
+    "compatible_provider_options": {
+      "deepseek": {
+        "echo_reasoning": true
+      },
+      "msft": {
+        "auth_header": "api-key",
+        "token_parameter": "max_completion_tokens"
+      },
+      "zhipu": {
+        "coding_model_prefix": "glm-5.3",
+        "coding_base_url_env": "AUTOPILOT_ZHIPU_CODING_BASE_URL",
+        "coding_base_url_default": "https://api.z.ai/api/coding/paas/v4",
+        "coding_extra_body": {
+          "thinking": {
+            "type": "enabled"
+          },
+          "reasoning_effort": "low"
+        }
+      }
     },
     "gemini_url": "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
     "model_labels": {
@@ -135,7 +179,15 @@
       "grok-4.7": "Grok 4.7",
       "grok-4.6": "Grok 4.6",
       "deepseek-flash": "DeepSeek V4.1 Flash",
-      "deepseek-v4-pro": "DeepSeek V4 Pro"
+      "deepseek-v4-pro": "DeepSeek V4 Pro",
+      "kimi-k3.1-pro": "Kimi K3.1 Pro",
+      "kimi-k3.1-pro-highspeed": "Kimi K3.1 Pro Highspeed",
+      "kimi-k3": "Kimi K3",
+      "MAI-Thinking-1": "Microsoft MAI Thinking 1",
+      "glm-5.3-flashx": "GLM 5.3 FlashX",
+      "glm-5.3-flash": "GLM 5.3 Flash",
+      "glm-5.3": "GLM 5.3",
+      "glm-4.5-flash": "GLM 4.5 Flash"
     },
     "gemini_unsupported_schema_keys": [
       "$defs",

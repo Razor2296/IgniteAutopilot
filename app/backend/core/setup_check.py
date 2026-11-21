@@ -14,13 +14,24 @@ from typing import Any
 from backend.core.i18n import tr
 from backend.core.logging_setup import get_logger
 from backend.core.module_config import module_value
-from backend.core.settings import NO_WINDOW, az_path, get_secret, get_settings
+from backend.core.settings import (
+    AZURE_OPENAI_KEY_ENV,
+    GEMINI_KEY_ENV,
+    KIMI_KEY_ENV,
+    MSFT_KEY_ENV,
+    NO_WINDOW,
+    ZHIPU_KEY_ENV,
+    az_path,
+    get_secret,
+    get_settings,
+)
 
 logger = get_logger("setup")
 
 PROVIDER_SECRETS = {
-    "anthropic": "ANTHROPIC_API_KEY", "openai": "AZURE_OPENAI_API_KEY", "gemini": "GEMINI_API_KEY",
+    "anthropic": "ANTHROPIC_API_KEY", "openai": AZURE_OPENAI_KEY_ENV, "gemini": GEMINI_KEY_ENV,
     "grok": "GROK_API_KEY", "deepseek": "DEEPSEEK_API_KEY",
+    "kimi": KIMI_KEY_ENV, "msft": MSFT_KEY_ENV, "zhipu": ZHIPU_KEY_ENV,
 }
 """Secret that enables each model provider."""
 

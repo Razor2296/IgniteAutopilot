@@ -34,6 +34,15 @@ ANTHROPIC_KEY_ENV = "ANTHROPIC_API_KEY"
 GEMINI_KEY_ENV = "GEMINI_API_KEY"
 """Secret: Gemini API key for embeddings, voice notes and documents (Key Vault GEMINI-API-KEY)."""
 
+KIMI_KEY_ENV = "KIMI_API_KEY"
+"""Secret: Moonshot Kimi API key (Key Vault KIMI-API-KEY)."""
+
+MSFT_KEY_ENV = "MSFT_API_KEY"
+"""Secret: Microsoft Foundry MAI API key (Key Vault MSFT-API-KEY)."""
+
+ZHIPU_KEY_ENV = "ZHIPU_API_KEY"
+"""Secret: Zhipu GLM API key (Key Vault ZHIPU-API-KEY)."""
+
 AZURE_OPENAI_ENDPOINT_ENV = "AZURE_OPENAI_ENDPOINT"
 """Secret: Azure OpenAI (Foundry) endpoint (Key Vault AZURE-OPENAI-ENDPOINT)."""
 

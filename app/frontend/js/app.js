@@ -85,7 +85,8 @@
     // ---------- Provider icons + user avatar (same assets as Ignite Chat) ----------
     const PROVIDER_ICONS = {
         anthropic: 'assets/anthropic-color.svg', openai: 'assets/openai-color.svg', gemini: 'assets/gemini-color.svg',
-        grok: 'assets/grok-color.svg', deepseek: 'assets/deepseek-color.svg',
+        grok: 'assets/grok-color.svg', deepseek: 'assets/deepseek-color.svg', kimi: 'assets/kimi-color.svg',
+        msft: 'assets/msft-color.svg', zhipu: 'assets/zhipu-color.svg',
     };
     const AVATAR_KEY = 'autopilot.avatar';
     const AVATAR_SIZE = 256;
@@ -153,7 +154,7 @@
         if (!state.threadId) setHeaderAvatar(current && current.id);
         const menu = $('#model-menu');
         menu.replaceChildren();
-        const groups = { anthropic: 'Anthropic', openai: 'OpenAI (Azure)', gemini: 'Google Gemini', grok: 'xAI Grok', deepseek: 'DeepSeek' };
+        const groups = { anthropic: 'Anthropic', openai: 'OpenAI (Azure)', gemini: 'Google Gemini', grok: 'xAI Grok', deepseek: 'DeepSeek', kimi: 'Kimi', msft: 'Microsoft Foundry', zhipu: 'Zhipu' };
         for (const [provider, title] of Object.entries(groups)) {
             const models = ((state.status && state.status.models) || []).filter((m) => m.provider === provider);
             if (!models.length) continue;

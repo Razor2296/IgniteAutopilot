@@ -1,4 +1,4 @@
-"""xAI Grok and DeepSeek brains (OpenAI-compatible): request shape, tool calls, reasoning echo, errors (no network)."""
+"""OpenAI-compatible brains: request shape, tool calls, configuration routing and errors (no network)."""
 
 import json
 import logging
@@ -30,15 +30,21 @@ def capture(monkeypatch):
     monkeypatch.setattr(brains.httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw))
     monkeypatch.setenv("GROK_API_KEY", "xai-test")
     monkeypatch.setenv("DEEPSEEK_API_KEY", "ds-test")
+    monkeypatch.setenv("KIMI_API_KEY", "kimi-test")
+    monkeypatch.setenv("MSFT_API_KEY", "msft-test")
+    monkeypatch.setenv("ZHIPU_API_KEY", "zhipu-test")
     brains.get_secret.cache_clear()
     yield seen, reply
     brains.get_secret.cache_clear()
 
 
 def test_parse_model_accepts_new_providers():
-    """grok: and deepseek: prefixes are valid model ids."""
+    """Compatible provider prefixes are valid model ids."""
     assert brains.parse_model("grok:grok-4.7") == ("grok", "grok-4.7")
     assert brains.parse_model("deepseek:deepseek-v4-pro") == ("deepseek", "deepseek-v4-pro")
+    assert brains.parse_model("kimi:kimi-k3.1-pro") == ("kimi", "kimi-k3.1-pro")
+    assert brains.parse_model("msft:MAI-Thinking-1") == ("msft", "MAI-Thinking-1")
+    assert brains.parse_model("zhipu:glm-5.3-flashx") == ("zhipu", "glm-5.3-flashx")
     assert isinstance(brains.brain_for("grok"), brains.CompatibleBrain)
 
 
@@ -72,6 +78,33 @@ async def test_deepseek_echoes_reasoning_in_tool_turns(capture):
     assert sent[2]["reasoning_content"] == "pienso en sus juegos" and sent[3]["role"] == "tool"
     assert "reasoning_content" not in brains.to_openai("sys", history)[2]
     assert "_reasoning" not in json.dumps(brains.to_anthropic(history))
+
+
+@pytest.mark.asyncio
+async def test_kimi_msft_and_zhipu_use_their_configured_contracts(capture):
+    """Kimi, MAI and GLM use their configured endpoint, authentication and token contracts."""
+    seen, _ = capture
+    await brains.brain_for("kimi").step("kimi-k3.1-pro", "sys", TOOLS, [{"role": "user", "content": "hola"}], 1000)
+    kimi = seen[-1]
+    assert str(kimi.url) == "https://api.moonshot.ai/v1/chat/completions"
+    assert kimi.headers["Authorization"] == "Bearer kimi-test"
+
+    await brains.brain_for("msft").step("MAI-Thinking-1", "sys", TOOLS, [{"role": "user", "content": "hola"}], 1000)
+    msft = seen[-1]
+    msft_body = json.loads(msft.content)
+    assert str(msft.url).endswith("/mai/v1/chat/completions")
+    assert msft.headers["api-key"] == "msft-test"
+    assert msft_body["max_completion_tokens"] == 1000 and "max_tokens" not in msft_body
+
+    await brains.brain_for("zhipu").step("glm-5.3-flashx", "sys", TOOLS, [{"role": "user", "content": "hola"}], 1000)
+    zhipu = seen[-1]
+    zhipu_body = json.loads(zhipu.content)
+    assert str(zhipu.url) == "https://api.z.ai/api/coding/paas/v4/chat/completions"
+    assert zhipu.headers["Authorization"] == "Bearer zhipu-test"
+    assert zhipu_body["thinking"] == {"type": "enabled"} and zhipu_body["reasoning_effort"] == "low"
+
+    await brains.brain_for("zhipu").step("glm-4.5-flash", "sys", TOOLS, [{"role": "user", "content": "hola"}], 1000)
+    assert str(seen[-1].url) == "https://api.z.ai/api/paas/v4/chat/completions"
 
 
 @pytest.mark.asyncio
