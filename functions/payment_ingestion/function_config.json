@@ -1,0 +1,7 @@
+{
+  "template_kinds": {
+    "Invoice_Standard": "factura",
+    "Bank_Statement": "estado_cuenta",
+    "Payment_Receipt": "comprobante_pago"
+  }
+}

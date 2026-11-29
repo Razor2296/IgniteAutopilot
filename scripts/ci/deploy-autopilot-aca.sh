@@ -24,6 +24,7 @@ KV_BASE="https://${KEY_VAULT_NAME}.vault.azure.net/secrets"
 echo "Deploying ${IMAGE}"
 
 az account set --subscription "${AZURE_SUBSCRIPTION_ID}"
+IDENTITY_CLIENT_ID="$(az identity show --ids "${IDENTITY_ID}" --query clientId -o tsv)"
 
 # "ENV_NAME:KV-SECRET-NAME" — required first, then optional (bound only when present in Key Vault).
 REQUIRED=("AUTOPILOT_ENGINE_TOKEN:AUTOPILOT-ENGINE-TOKEN")
@@ -74,6 +75,10 @@ ENV_VARS=(
   "AUTOPILOT_NOTIFY_WATCHERS=false"
   "AUTOPILOT_RUNTIME_MODE=local"
   "AUTOPILOT_EXPOSE_MCP_SERVERS=documents"
+  "AZURE_CLIENT_ID=${IDENTITY_CLIENT_ID}"
+  "AUTOPILOT_BLOB_INGESTION_ENABLED=${AUTOPILOT_BLOB_INGESTION_ENABLED:-false}"
+  "AUTOPILOT_BLOB_ACCOUNT_URL=${AUTOPILOT_BLOB_ACCOUNT_URL:-}"
+  "AUTOPILOT_BLOB_RAW_CONTAINER=${AUTOPILOT_BLOB_RAW_CONTAINER:-raw-documents}"
   "${SECRET_ENVS[@]}"
 )
 SUFFIX="g$(echo "${GITHUB_SHA}" | cut -c1-7)"

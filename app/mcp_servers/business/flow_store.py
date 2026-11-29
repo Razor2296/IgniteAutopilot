@@ -110,7 +110,8 @@ def stalled_documents(conn: psycopg.Connection, minutes: int, limit: int) -> lis
     """Email attachments still 'received' after `minutes` (their extraction was interrupted) that have a local copy to retry."""
     return conn.execute(
         """select id, file_name, local_path from ignite_flow.documents
-           where status = 'received' and origin = 'email' and local_path <> '' and updated_at < now() - make_interval(mins => %s)
+           where status = 'received' and origin = 'email' and blob_name = '' and local_path <> ''
+             and updated_at < now() - make_interval(mins => %s)
            order by created_at limit %s""",
         (minutes, limit),
     ).fetchall()
@@ -198,6 +199,15 @@ def set_document_status(conn: psycopg.Connection, document_id: str, status: str,
     """Move a document along its lifecycle."""
     conn.execute(
         "update ignite_flow.documents set status = %s, reject_reason = %s, updated_at = now() where id = %s", (status, reason, document_id),
+    )
+
+
+def set_blob_metadata(conn: psycopg.Connection, document_id: str, container: str, blob_name: str, blob_url: str) -> None:
+    """Record the raw Blob object reference and storage service metadata for one document."""
+    conn.execute(
+        """update ignite_flow.documents set blob_container=%s, blob_name=%s, blob_url=%s,
+             service_metadata = service_metadata || %s, updated_at=now() where id=%s""",
+        (container, blob_name, blob_url, Jsonb({"storage": {"provider": "azure_blob", "container": container, "blob_name": blob_name}}), document_id),
     )
 
 

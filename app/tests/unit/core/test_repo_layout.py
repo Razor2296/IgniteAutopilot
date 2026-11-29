@@ -15,6 +15,7 @@ TOP_LEVEL = {
     "app": "the product: code, configuration, frontend, dbt project and tests",
     "packaging": "Windows installer (PyInstaller + Inno Setup)",
     "scripts": "secrets, cloud setup and CI helpers",
+    "functions": "independently deployed Azure Functions projects",
     ".github": "CI and deploy workflows",
     ".agents": "project skills",
     "docs": "architecture in Mermaid and the dbt data model in DBML (negocio / operacion)",

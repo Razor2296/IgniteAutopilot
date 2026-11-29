@@ -140,6 +140,7 @@ Merging to `main` builds the Linux image (`Dockerfile`) and deploys the **headle
 | `app/dbt_objects/` | business use cases as code (dbt project `ignite_dbt`), one folder per use case in `models/`, `macros/`, `seeds/`, `tests/` and `sql/` (shared macros in `macros/comunes`); first use case `conciliacion_pagos`: ERP base SQL, models for SQL Server (`erp`) and Neon (`neon`), keys and stored procedures |
 | `packaging/` | Windows installer (PyInstaller + Inno Setup) |
 | `scripts/` | Key Vault secrets, cloud setup, CI helpers |
+| `functions/` | Independently deployed Azure Functions projects (currently Gmail payment ingestion) |
 | `.github/` | CI, installer and deploy workflows |
 | `.agents/skills/` | project skills |
 

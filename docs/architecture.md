@@ -6,6 +6,7 @@ registrada y lo que cambia algo importante pide tu aprobación.
 
 > Los diagramas son Mermaid: se ven en GitHub, en la vista previa de Markdown del editor y en https://mermaid.live.
 > Fuente de verdad: el código en `app/` y los skills `.agents/skills/autopilot-core` y `autopilot-coding`.
+> El flujo event-driven de pagos (Gmail → Blob → Event Grid → Function → Ignite API/Neon) se detalla en [payment-event-flow.md](payment-event-flow.md).
 
 ## 🎨 Leyenda de colores (igual en todos los diagramas)
 

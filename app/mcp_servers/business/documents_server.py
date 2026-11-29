@@ -878,6 +878,20 @@ async def intake_messages(conn: Any, ledger: dict[str, Any], fresh: list[Any], b
                 known = flow_line(attachment.name, stored["doc_kind"], stored).split(": ", 1)[1] if stored else ""
                 lines.append(f"↺ {attachment.name}: already processed" + (f" ({known})" if known else ""))
                 continue
+            if get_settings().blob_ingestion_enabled:
+                try:
+                    await asyncio.to_thread(payment_inbox.upload_attachment, attachment.path, attachment, document_id)
+                    await asyncio.to_thread(
+                        flow_store.set_blob_metadata, conn, document_id, get_settings().blob_raw_container,
+                        attachment.blob_name, attachment.blob_url,
+                    )
+                except (OSError, RuntimeError, ValueError) as exc:
+                    logger.warning("Blob intake of %s failed: %s", attachment.name, exc)
+                    await asyncio.to_thread(flow_store.set_document_status, conn, document_id, "failed")
+                    lines.append(f"✖ {attachment.name}: no se pudo guardar en Blob Storage ({exc})")
+                    continue
+                lines.append(f"☁ {attachment.name}: validado y guardado en Blob Storage; extracción en cola de eventos")
+                continue
             try:
                 kind, fields = await flow_extract(conn, attachment.path, document_id, ledger)
             except ToolError as exc:

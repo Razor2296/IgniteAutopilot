@@ -174,6 +174,9 @@ class Settings(BaseModel):
     flow_stale_batch_minutes: int = Field(description="An open payment-flow batch older than this is closed (interrupted pass).")
     flow_retry_after_minutes: int = Field(description="An email attachment still 'received' this long is extracted again.")
     flow_retry_batch: int = Field(description="Interrupted attachments retried per payment-flow pass.")
+    blob_ingestion_enabled: bool = Field(description="Upload validated Gmail payment attachments to Blob Storage for Event Grid processing.")
+    blob_account_url: str = Field(description="Blob Storage account endpoint used by the payment intake.")
+    blob_raw_container: str = Field(description="Blob container for validated raw payment documents.")
     flow_reads_local_sources: bool = Field(
         description="This node can read the PC's reconciliation sources (local SQL Server, files); the cloud node cannot and leaves "
                     "the reconciliation to the desktop.")
@@ -237,6 +240,9 @@ def get_settings() -> Settings:
         flow_stale_batch_minutes=_env_int("AUTOPILOT_FLOW_STALE_BATCH_MINUTES", 30),
         flow_retry_after_minutes=_env_int("AUTOPILOT_FLOW_RETRY_AFTER_MINUTES", 10),
         flow_retry_batch=_env_int("AUTOPILOT_FLOW_RETRY_BATCH", 5),
+        blob_ingestion_enabled=_env_bool("AUTOPILOT_BLOB_INGESTION_ENABLED", False),
+        blob_account_url=os.getenv("AUTOPILOT_BLOB_ACCOUNT_URL", "").strip().rstrip("/"),
+        blob_raw_container=os.getenv("AUTOPILOT_BLOB_RAW_CONTAINER", "").strip(),
         flow_reads_local_sources=_env_bool("AUTOPILOT_FLOW_READS_LOCAL_SOURCES", True),
         runtime_mode=_env_choice("AUTOPILOT_RUNTIME_MODE", ("local", "remote"), "local"),
         cloud_url=os.getenv("AUTOPILOT_CLOUD_URL", "").strip().rstrip("/"),

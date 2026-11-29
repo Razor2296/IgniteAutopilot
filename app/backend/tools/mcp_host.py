@@ -81,10 +81,21 @@ HTTP_CONNECT_TIMEOUT_SECONDS = module_value("mcp_host", "http_connect_timeout_se
 
 
 def expand(value: str) -> str:
-    """Expand `{python}`, `{app}`, `{data}`, `{cloud}` (AUTOPILOT_CLOUD_URL) and `{secret:ENV_NAME}` placeholders."""
+    """Expand runtime paths, Key Vault secrets, and explicitly requested parent environment values."""
     value = value.replace("{python}", sys.executable).replace("{app}", str(APP_DIR)).replace("{data}", str(data_dir()))
     value = value.replace("{cloud}", get_settings().cloud_url)
-    return re.sub(r"\{secret:([A-Z0-9_]+)\}", lambda m: get_secret(m.group(1)), value)
+    value = re.sub(r"\{secret:([A-Z0-9_]+)\}", lambda m: get_secret(m.group(1)), value)
+
+    def parent_env(match: re.Match[str]) -> str:
+        """Resolve an environment value explicitly named by this server's registry entry."""
+        name = match.group(1)
+        resolved = os.getenv(name)
+        if resolved is None:
+            logger.warning("Optional parent environment value %s is unavailable for this MCP server", name)
+            return ""
+        return resolved
+
+    return re.sub(r"\{env:([A-Z0-9_]+)\}", parent_env, value)
 
 
 def with_plain_summary(schema: dict[str, Any]) -> dict[str, Any]:
