@@ -33,6 +33,7 @@ Two databases, each folder enabled only on its own target (one dbt run talks to 
 - `models/conciliacion_pagos/neon` — Autopilot's flow (`ignite_flow.*`) and Ignite API's RAG (`ignite.extractions`) → `rpt_flow_documentos`, `rpt_flow_cruce_erp` (latest reconciliation), `rpt_flow_lotes` (per batch).
 - `macros/conciliacion_pagos/crear_llaves_erp.sql` — natural keys of the ERP tables, idempotent. `crear_procedimientos_erp.sql` — the stored procedures (upsert by natural key): `ap.usp_registrar_proveedor`, `usp_registrar_factura`, `usp_registrar_facturas_lote` (JSON), `usp_registrar_movimiento`, `usp_registrar_pago`, `usp_anular_factura`, `usp_conciliar`.
 - `seeds/conciliacion_pagos/` — cross criteria and their score (English and Spanish), bank-charge words.
+- `seeds/conciliacion_pagos/neon/` — synthetic E2E invoices and payments in the isolated Neon schema `autopilot_e2e`; `registrar_fuentes_e2e_neon` registers them in Autopilot's source catalog and the test asserts all three invoice/payment pairs.
 - Tests: primary key (unique / not_null) on every model, natural keys (`unique_combination`), relationships and accepted values, plus `tests/conciliacion_pagos/erp` (reconciled invoices match the bank amount; the report covers every invoice and unused movement).
 - `sql/conciliacion_pagos/02_ejemplo_nuevas_facturas.sql` — new invoices arrive (JSON batch, one with an invalid RUC), bank movements (one repeated), preview and apply the reconciliation; safe to run twice.
 - `sql/conciliacion_pagos/03_consultas_reporte.sql` — ready-to-run queries straight to the report.
@@ -52,6 +53,8 @@ sqlcmd -S . -E -C -I -i sql\conciliacion_pagos\02_ejemplo_nuevas_facturas.sql  #
 .\run_dbt.ps1 -Language es                                                    # report values in Spanish (English by default)
 .\run_dbt.ps1 -Command "docs generate"; .\run_dbt.ps1 -Target erp -Command "docs serve"   # lineage graph
 ```
+
+For the isolated synthetic reconciliation records, follow [`docs/e2e-payment-flow.md`](../../docs/e2e-payment-flow.md); the E2E seed command uses target `neon` only and writes to `autopilot_e2e`.
 
 SQL Server connects through shared memory (`lpc:localhost`, Windows authentication), so TCP/IP does not need to be enabled. Neon's connection is read from Key Vault `kvigniteautopilot` (`AUTOPILOT-DATABASE-URL`, signed-in Azure CLI) into the process environment only; no secret is stored in the project.
 

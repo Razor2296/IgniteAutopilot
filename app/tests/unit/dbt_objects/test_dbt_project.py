@@ -56,7 +56,7 @@ def test_project_layout():
     assert sorted(p.name for p in SHARED_MACROS.glob("*.sql")) == ["generate_schema_name.sql", "report_language.sql", "unique_combination.sql"]
     for item in ("01_crear_base_y_datos.sql", "02_ejemplo_nuevas_facturas.sql", "03_consultas_reporte.sql"):
         assert (SQL / item).is_file(), item
-    assert sorted(p.name for p in MACROS.glob("*.sql")) == ["crear_llaves_erp.sql", "crear_procedimientos_erp.sql"]
+    assert sorted(p.name for p in MACROS.glob("*.sql")) == ["crear_llaves_erp.sql", "crear_procedimientos_erp.sql", "registrar_fuentes_e2e_neon.sql"]
     assert sorted(p.name for p in SEEDS.glob("*.csv")) == ["criterios_cruce.csv", "palabras_gasto_bancario.csv"]
     assert sorted(p.name for p in MODELS.iterdir() if p.is_dir()) == ["erp", "neon"]
     ignored = (DBT / ".gitignore").read_text(encoding="utf-8")
@@ -77,7 +77,8 @@ def test_each_model_folder_builds_only_on_its_target(folder):
     """models/conciliacion_pagos/erp only on target erp and .../neon only on target neon (models, sources and tests)."""
     project = (DBT / "dbt_project.yml").read_text(encoding="utf-8")
     enabled = re.findall(rf"{folder}:\n\s+\+enabled: \"\{{\{{ target\.name == '{TARGET_FOLDERS[folder]}' \}}\}}\"", project)
-    assert len(enabled) == 3, f"{folder} must be enabled per target for models, sources and data_tests"
+    expected_targets = 4 if folder == "neon" else 3
+    assert len(enabled) == expected_targets, f"{folder} target-specific config count changed"
 
 
 @pytest.mark.parametrize("folder", sorted(TARGET_FOLDERS))
@@ -107,6 +108,20 @@ def test_autopilot_sources_and_report_models_exist():
                   "erp/marts/rpt_resumen_conciliacion.sql", "erp/marts/rpt_facturas_por_vencer.sql", "erp/marts/rpt_antiguedad_saldos.sql",
                   "neon/marts/rpt_flow_cruce_erp.sql", "neon/marts/rpt_flow_documentos.sql", "neon/marts/rpt_flow_lotes.sql"):
         assert (MODELS / model).is_file(), model
+
+
+def test_e2e_neon_seeds_are_isolated_and_reconciliation_ready():
+    """Synthetic E2E rows are loaded only to a dedicated Neon schema and can be registered as Autopilot sources."""
+    project = (DBT / "dbt_project.yml").read_text(encoding="utf-8")
+    seeds = DBT / "seeds" / "conciliacion_pagos" / "neon"
+    assert "+schema: autopilot_e2e" in project
+    assert "+enabled: \"{{ target.name == 'neon' }}\"" in project
+    assert sorted(path.name for path in seeds.glob("*.csv")) == ["e2e_facturas.csv", "e2e_pagos.csv"]
+    assert (DBT / "tests" / "conciliacion_pagos" / "neon" / "e2e_source_pairs.sql").is_file()
+    macro = (MACROS / "registrar_fuentes_e2e_neon.sql").read_text(encoding="utf-8")
+    assert "target.name != 'neon'" in macro and "autopilot_e2e." in macro
+    assert "'neon:autopilot_e2e.e2e_facturas'" in macro and "'neon:autopilot_e2e.e2e_pagos'" in macro
+    assert "'{{ role }}', false)" in macro and "enabled = false" in macro
 
 
 def test_erp_base_has_five_related_tables_and_leaves_views_to_dbt():

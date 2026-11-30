@@ -12,10 +12,11 @@ flowchart LR
     function --> ignite["Ignite API extraction"]
     ignite --> neon
     function -->|service, event, attempt metadata| neon
-    neon --> dbt["dbt reconciliation"]
-    dbt --> foundry["Foundry review agent<br/>suggestions only; approval required"]
-    foundry --> chat["Ignite Chat<br/>human review"]
-    chat -->|approved reconciliation| neon
+    neon --> reconcile["Autopilot deterministic reconciliation"]
+    reconcile -->|review candidates only| foundry["Foundry reconciliation agent"]
+    foundry -->|validated advisory| reconcile
+    reconcile -->|run + advisory metadata| neon
+    neon --> chat["Ignite Chat<br/>read-only human review"]
 
     classDef source fill:#FFF8E1,stroke:#F9A825,color:#5D4037
     classDef compute fill:#E3F2FD,stroke:#1E88E5,color:#0D47A1
@@ -28,8 +29,8 @@ flowchart LR
     class blob,neon,dlq data
 ```
 
-The repository changes implement the Gmail-to-Blob-to-Event-Grid-to-Function path and record its operational metadata
-in Neon. The Foundry review-agent contract is designed in [foundry-reconciliation-agent.md](foundry-reconciliation-agent.md),
-but its live call is not connected: automatic review blocked sending extracted financial fields and candidate evidence
-to a Foundry destination that has not been explicitly approved. The existing deterministic reconciliation remains the
-source of truth until that destination and payload are approved.
+The repository implements the Gmail-to-Blob-to-Event-Grid-to-Function path and records operational metadata in Neon.
+Autopilot sends only deterministic `review` candidates to the dedicated saved agent described in
+[foundry-reconciliation-agent.md](foundry-reconciliation-agent.md). Its validated advisory and service metadata are
+stored in Neon; Ignite Chat reads the result but does not write it. Deterministic reconciliation remains the source of
+truth, and a human still decides whether to act on the recommendation.
