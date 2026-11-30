@@ -76,6 +76,9 @@ REMOTE_CONNECT_TIMEOUT_SECONDS = module_value("mcp_host", "remote_connect_timeou
 REMOTE_RETRY_SECONDS = module_value("mcp_host", "remote_retry_seconds")
 """Wait before trying again to connect a remote MCP server that did not answer."""
 
+REMOTE_RECONNECT_RETRY_SECONDS = module_value("mcp_host", "remote_reconnect_retry_seconds")
+"""Short retry delay after a live HTTP session fails, without polling an idle scale-to-zero service."""
+
 HTTP_CONNECT_TIMEOUT_SECONDS = module_value("mcp_host", "http_connect_timeout_seconds")
 """Connect timeout of a remote (HTTP) MCP server; reads may last as long as the server's tool timeout."""
 
@@ -170,6 +173,8 @@ class _Connection:
         self.tools: list[ToolInfo] = []
         self.raw_tools: list[Tool] = []
         self.error = ""
+        self.reconnect_requested = asyncio.Event()
+        self.ready = asyncio.Event()
 
 
 class MCPHost:
@@ -260,6 +265,7 @@ class MCPHost:
 
     async def _close(self, conn: _Connection) -> None:
         """Close one server's session and transport, logging (not raising) errors."""
+        conn.ready.clear()
         try:
             await conn.stack.aclose()
         except Exception as exc:  # shutdown of a broken transport may raise anything
@@ -269,6 +275,7 @@ class MCPHost:
     async def _hold_remote(self, conn: _Connection) -> None:
         """Own one remote server's session in this task (anyio scopes must close where they opened): connect,
         retrying while the cloud node wakes up, and keep the session until `stop()`."""
+        reconnecting = False
         while not self._stopping.is_set():
             conn.stack = AsyncExitStack()
             try:
@@ -276,23 +283,33 @@ class MCPHost:
                     await self._open(conn)
             except Exception as exc:  # a sleeping or unreachable cloud node must not stop the engine
                 conn.error = f"{type(exc).__name__}: {exc}"[:300]
-                logger.warning("Remote MCP server %s not connected (retry in %ss): %s", conn.server_id, REMOTE_RETRY_SECONDS, conn.error)
                 await self._close(conn)
+                retry_seconds = REMOTE_RECONNECT_RETRY_SECONDS if reconnecting else REMOTE_RETRY_SECONDS
+                reconnecting = False
+                logger.warning("Remote MCP server %s not connected (retry in %ss): %s", conn.server_id, retry_seconds, conn.error)
                 try:
-                    async with asyncio.timeout(REMOTE_RETRY_SECONDS):
+                    async with asyncio.timeout(retry_seconds):
                         await self._stopping.wait()
                 except TimeoutError:
                     logger.debug("Retrying remote MCP server %s", conn.server_id)
                 continue
             conn.error = ""
+            conn.ready.set()
             self._reindex()
-            await self._stopping.wait()
+            await conn.reconnect_requested.wait()
+            conn.reconnect_requested.clear()
             await self._close(conn)
-            return
+            self._reindex()
+            if self._stopping.is_set():
+                return
+            reconnecting = True
 
     async def stop(self) -> None:
         """Close remote sessions in their own tasks, then every local session in reverse start order."""
         self._stopping.set()
+        for conn in self.connections.values():
+            if conn.config.get("transport") == "http":
+                conn.reconnect_requested.set()
         if self._remote_tasks:
             await asyncio.gather(*self._remote_tasks, return_exceptions=True)
         for conn in reversed(list(self.connections.values())):
@@ -346,10 +363,42 @@ class MCPHost:
             logger.warning("Unknown tool requested: %s", qualified_name)
             return f"Unknown tool {qualified_name}", True
         conn, tool = entry
+        session = conn.session
         timeout = tool_timeout(conn.config)
         try:
-            result = await asyncio.wait_for(conn.session.call_tool(tool.name, arguments), timeout=timeout)
-        except asyncio.TimeoutError:
+            async with asyncio.timeout(timeout):
+                for attempt in range(2):
+                    try:
+                        result = await session.call_tool(tool.name, arguments)
+                        break
+                    except TimeoutError:
+                        if conn.config.get("transport") == "http" and conn.session is session:
+                            conn.ready.clear()
+                            conn.reconnect_requested.set()
+                        raise
+                    except Exception as exc:  # a failed HTTP session must be reopened by its owner task
+                        if conn.config.get("transport") != "http":
+                            logger.error("Tool %s failed: %s", qualified_name, exc)
+                            return f"Tool {qualified_name} failed: {type(exc).__name__}: {exc}", True
+                        retry_tools = conn.config.get("retry_tools") or []
+                        retry_safe = tool.name in retry_tools
+                        logger.warning("Remote MCP call %s lost its session; reconnect requested", qualified_name)
+                        if conn.session is session:
+                            conn.ready.clear()
+                            conn.reconnect_requested.set()
+                        if not retry_safe or attempt:
+                            return f"Tool {qualified_name} failed: {type(exc).__name__}: {exc}", True
+                        if conn.session is session:
+                            try:
+                                async with asyncio.timeout(REMOTE_CONNECT_TIMEOUT_SECONDS + REMOTE_RECONNECT_RETRY_SECONDS):
+                                    await conn.ready.wait()
+                            except TimeoutError:
+                                logger.error("Remote MCP reconnect timed out for %s", qualified_name)
+                                return f"Tool {qualified_name} failed: remote MCP reconnect timed out", True
+                        if conn.session is None:
+                            return f"Tool {qualified_name} failed: remote MCP did not reconnect", True
+                        session = conn.session
+        except TimeoutError:
             logger.error("Tool %s timed out after %ss", qualified_name, timeout)
             return f"Tool {qualified_name} timed out after {timeout}s", True
         except Exception as exc:  # MCP/transport errors are reported back to Claude

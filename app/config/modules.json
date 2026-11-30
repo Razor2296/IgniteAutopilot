@@ -204,6 +204,7 @@
     "connect_timeout_seconds": 45,
     "remote_connect_timeout_seconds": 180,
     "remote_retry_seconds": 300,
+    "remote_reconnect_retry_seconds": 15,
     "http_connect_timeout_seconds": 30,
     "plain_summary_schema": {
       "type": "string",
