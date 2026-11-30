@@ -1,13 +1,16 @@
 # Payment flow E2E POC
 
-This runbook exercises a synthetic invoice and payment receipt from Gmail through Blob Storage, Event Grid, the Azure
-Function, Ignite API and Neon, then reconciles the extracted documents on the Autopilot desktop. It does not send
-messages or deploy resources; an operator performs those actions after checking the target mailbox and subscription.
+This runbook exercises synthetic invoice/payment documents from Gmail through Blob Storage, Event Grid, the Azure
+Function, Ignite API and Neon, then verifies both a deterministic match and a Foundry advisory for human review on the
+Autopilot desktop. It does not send messages or deploy resources; an operator performs those actions after checking
+the target mailbox and subscription.
 
 ## What must be ready
 
-1. The Autopilot PR is merged to `main`; the ACA deployment for that commit is healthy. ACA remains scale `0–1`.
-   The desktop's scheduled routine wakes the cloud node; the desktop also offers an on-demand run.
+1. The Autopilot and Ignite Chat PRs are merged to `main`. The Autopilot ACA deployment for that commit is healthy;
+   ACA remains scale `0–1`. Run updated Autopilot and Ignite Chat desktop code (the current source checkouts at `main`,
+   or newly built installers). The desktop reconciliation and Chat display are local; updating ACA alone does not
+   update either desktop app.
 2. The ACA deployment has `AUTOPILOT_BLOB_INGESTION_ENABLED=true` and the correct
    `AUTOPILOT_BLOB_ACCOUNT_URL`. These are GitHub Actions variables consumed by `.github/workflows/deploy-aca.yml`;
    changing them requires a subsequent deployment. The private `raw-documents` container is the default.
@@ -44,26 +47,67 @@ messages or deploy resources; an operator performs those actions after checking 
    reconciliation sources available. Use the six configured desktop-local windows from
    `AUTOPILOT_RECONCILE_TIMES`: **03:00, 08:00, 12:00, 16:00, 19:00 and 00:00 PC time**. Keep the PC and Autopilot
    running through the selected window; this schedule is not a Function timer.
+7. The existing Prompt agent `ignite-orchestrator-agent` is available in Foundry project `juliancuray-7914` with its
+   current model deployment. The reconciliation instruction and bounded case payload are sent for each review request
+   by Autopilot; no new agent is created. The Azure CLI user signed in on the desktop
+   can invoke that agent (Foundry Agent Consumer on the agent scope).
+8. Set `AUTOPILOT_FOUNDRY_REVIEW_ENABLED=true` in the local Autopilot user `.env` before starting Autopilot. The
+   versioned default stays `false`; restart the engine so the local MCP documents server loads the override. This
+   scheduled reconciliation calls Foundry locally, using the signed-in desktop identity.
 
 ## Synthetic documents
 
-Attach both files in `docs/e2e/fixtures/` to one new email sent to the dedicated test mailbox:
+Attach these four files in `docs/e2e/fixtures/` to one new email sent to the dedicated test mailbox:
 
 - `FACTURA_E2E-FAC-2026-001.txt` — synthetic invoice for **S/ 1,180.00**.
 - `COMPROBANTE_E2E-FAC-2026-001.txt` — synthetic payment for the same amount and invoice reference.
+- `E2E_LOCAL_FOUNDRY_REVIEW_FACTURA_FAC-2026-004.txt` — local-only synthetic invoice for **S/ 500.00**.
+- `E2E_LOCAL_FOUNDRY_REVIEW_COMPROBANTE_FAC-2026-004.txt` — local-only synthetic payment for **S/ 480.00** with the invoice reference.
+
+The `E2E_LOCAL_*.txt` files are intentionally ignored by Git. Keep them on the E2E operator's machine and do not add
+them to the PR. The FAC-2026-004 mismatch is deliberate: it should produce a deterministic `review` pair and invoke
+Foundry, while FAC-2026-001 remains a deterministic match.
 
 Use a subject such as `E2E factura y comprobante FAC-2026-001`. The attachment names, subject and content contain
 payment keywords accepted by the inbox filter. Send the email only after the mailbox baseline step below.
 
+### Synthetic reconciliation sources
+
+The active ERP and bank sources do not contain these test invoice numbers. For a positive end-to-end reconciliation,
+load the dbt seeds into Neon’s dedicated `autopilot_e2e` schema. They contain only synthetic records for FAC-2026-001
+through FAC-2026-004; do not use them as production sources:
+
+- `app/dbt_objects/seeds/conciliacion_pagos/neon/e2e_facturas.csv` — invoice registry (`role="invoices"`).
+- `app/dbt_objects/seeds/conciliacion_pagos/neon/e2e_pagos.csv` — outgoing bank payments (`role="payments"`).
+
+With the Neon credentials available through the existing Azure Key Vault flow, run:
+
+```powershell
+cd app/dbt_objects
+.\run_dbt.ps1 -Target neon -Command "seed --select e2e_facturas e2e_pagos"
+.\run_dbt.ps1 -Target neon -Command "test --select e2e_source_pairs"
+.\run_dbt.ps1 -Target neon -Command "run-operation registrar_fuentes_e2e_neon"
+```
+
+The dbt operation registers `neon:autopilot_e2e.e2e_facturas` as invoices and
+`neon:autopilot_e2e.e2e_pagos` as payments in `ignite_flow.reconciliation_sources`, **disabled**; it can be rerun safely.
+Before the E2E run, call `documents__register_reconciliation_source` with `kind="database"`, each exact Neon location,
+its label and role to enable them. Autopilot should read four invoices and four payments. The fourth pair is set up
+so FAC-2026-004 totals S/ 500.00 and its referenced payment is S/ 480.00; its deterministic score is in the review
+band. After the test, call
+`documents__unregister_reconciliation_source` for each location; disabling preserves run/source audit history. The
+synthetic bank rows allow deterministic matches even when an extracted receipt has no readable amount.
+
 ## Run sequence
 
-1. **Merge and wait for deployment.** Merge the reviewed PR to `main`; wait for the Autopilot ACA deploy workflow to
-   finish successfully and confirm the deployed `/health` endpoint before submitting test mail. The Function and
-   Event Grid subscription must already be published/configured separately (prerequisite 3).
+1. **Merge and prepare both clients.** Merge the reviewed Autopilot and Ignite Chat PRs to `main`; wait for the
+   Autopilot ACA deploy workflow to finish successfully and confirm the deployed `/health` endpoint. Run or install
+   the updated Autopilot and Ignite Chat desktop code before submitting test mail. The Function and Event Grid
+   subscription must already be published/configured separately (prerequisite 3).
 2. **Prime the Gmail cursor.** At the first scheduled window after deployment, let Autopilot run one inbox pass before
    sending the test email. On its first run, the inbox stores the latest Gmail UID and deliberately skips historical
    mail. Check that this pass did not ingest old messages.
-3. **Submit the synthetic email.** Send the new message with both attachments to the test mailbox after the cursor
+3. **Submit the synthetic email.** Send the new message with all four attachments to the test mailbox after the cursor
    has been initialized.
 4. **Wait for the next schedule window.** Keep the PC and Autopilot running until the next of the six configured
    windows (03:00, 08:00, 12:00, 16:00, 19:00, 00:00 PC time). This invokes the cloud `payments__process_payment_inbox`
@@ -75,8 +119,10 @@ payment keywords accepted by the inbox filter. Send the email only after the mai
    for delivery and extraction status. A completed run records every evaluated document, including unmatched and
    unusable documents; the report shows the match, review, pending, unidentified and missing-data outcomes. If a
    delivery fails or the bounded wait expires, fix that cause and invoke reconciliation once for the same batch; the
-   SHA-256/message idempotency prevents duplicate extraction.
-7. **Repeat once for idempotency.** Re-run inbox processing without changing the email. It should not create a second
+   SHA-256/message idempotency prevents duplicate extraction. Confirm FAC-2026-001 is matched, FAC-2026-004 is in
+   `review`, its extraction has `foundry_status='completed'`, and Ignite Chat can read the advisory from Neon. The
+   Foundry recommendation must not change the deterministic `review` outcome.
+6. **Repeat once for idempotency.** Re-run inbox processing without changing the email. It should not create a second
    extraction for the same message/attachment SHA-256. Compare `times_received`, event `attempt`, and extraction row
    counts. Do not send repeated copies unless specifically testing duplicate-file behavior.
 
@@ -96,8 +142,9 @@ pairs first; only after those pass should the POC increase concurrency.
 
 ## POC boundaries
 
-- The Foundry review-agent call is not connected to a live destination, so this run tests deterministic reconciliation
-  and human review of its report only.
+- Foundry is enabled only in the local Autopilot user's environment for this run. The versioned default remains
+  disabled; the run checks the agent without changing that default or granting Foundry access to Neon.
+- The synthetic Neon seed tables are test-only and intentionally separate from the active SQL Server ERP/bank sources.
 - Application Insights resources are provisioned for the Function, but Autopilot engine telemetry is not yet wired
   there. Use Neon stage timings plus the respective service logs for this POC.
 - The Function's five-minute recovery timer is independent of the desktop's six scheduled reconciliation runs.

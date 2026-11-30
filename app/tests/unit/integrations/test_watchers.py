@@ -151,7 +151,7 @@ class _StepHost:
     def __init__(self, answers: dict, risk: Risk = Risk.WRITE, missing: tuple = ()) -> None:
         """Keep the scripted answers."""
         self.answers = {name: list(items) for name, items in answers.items()}
-        self.risk, self.missing, self.calls = risk, missing, []
+        self.risk, self.missing, self.calls, self.arguments = risk, missing, [], []
         self.registry = {"servers": {}}
 
     def tool(self, name):
@@ -161,6 +161,7 @@ class _StepHost:
     async def call(self, name, arguments):
         """Pop the next scripted answer."""
         self.calls.append(name)
+        self.arguments.append(dict(arguments))
         return self.answers[name].pop(0)
 
 
@@ -171,13 +172,15 @@ async def test_scheduled_routine_runs_steps_in_order_once_per_slot_and_catches_u
     monkeypatch.setattr(watchers, "SCHEDULE_RETRY_SECONDS", 0)
     now = [datetime(2026, 11, 11, 8, 30)]
     monkeypatch.setattr(watchers, "datetime", type("D", (datetime,), {"now": classmethod(lambda cls, tz=None: now[0])}))
-    host = _StepHost({"payments__process_payment_inbox": [("Tool timed out after 220s", True), ("Payment flow:\n✉ factura", False)],
+    batch = "70aaad8c-ff7b-45ce-830c-929660a85581"
+    host = _StepHost({"payments__process_payment_inbox": [("Tool timed out after 220s", True), (f"Payment flow:\n✉ factura\nAUTOPILOT_BATCH_ID={batch}", False)],
                       "documents__reconcile_flow": [("Reconciliation: 5 matched", False), ("Reconciliation: 6 matched", False)]})
     activity, state = _FakeActivity(), WatchState(tmp_path / "state.json")
     spec = {"at": ["03:00", "08:00", "12:00"], "steps": ["payments__process_payment_inbox", "documents__reconcile_flow"], "title": "Conciliación"}
     routine = watchers.ScheduledRoutine(activity, host, state, "payment_reconciliation", spec)
     assert await routine.poll_once() == 1, "the 08:00 slot (missed or just reached) runs at the first check"
     assert host.calls == ["payments__process_payment_inbox", "payments__process_payment_inbox", "documents__reconcile_flow"]
+    assert host.arguments[-1] == {"batch_id": batch}
     assert "✉ factura" in activity.records[0].detail and "5 matched" in activity.records[0].detail
     now[0] = datetime(2026, 11, 11, 11, 59)
     assert await routine.poll_once() == 0, "08:00 already ran"

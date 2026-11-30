@@ -38,7 +38,7 @@ from backend.core.ignite_rows import normalize_rows
 from backend.core.module_config import config_json, module_value
 from backend.core.settings import get_settings
 from backend.tools import memory
-from mcp_servers.business import database_server, flow_store, ignite_client, payment_inbox, reconciliation, usage, vision
+from mcp_servers.business import database_server, flow_store, foundry_reconciliation, ignite_client, payment_inbox, reconciliation, usage, vision
 from mcp_servers.shared.common import confine, server_data_dir, setup_server_logging
 
 REPORTS_DIR_ENV = "AUTOPILOT_DOCUMENTS_REPORTS"
@@ -848,13 +848,14 @@ async def intake_email(conn: Any, ledger: dict[str, Any]) -> tuple[list[str], bo
     key = f"{get_settings().smtp_user}/{payment_inbox.mailbox()}"
     state = await asyncio.to_thread(flow_store.load_mailbox_state, conn, key) or _load("payment_inbox.json", "mailbox")["mailbox"]
     messages = await asyncio.to_thread(payment_inbox.fetch_new, state)
-    await asyncio.to_thread(flow_store.save_mailbox_state, conn, key, state)
-    fresh = [m for m in messages if not await asyncio.to_thread(flow_store.message_seen, conn, m.message_id)]
-    if not fresh:
+    if not messages:
+        await asyncio.to_thread(flow_store.save_mailbox_state, conn, key, state)
         return [], False, None
     batch_id = await asyncio.to_thread(flow_store.start_batch, conn, "email", "autopilot", f"Gmail {datetime.now():%d/%m %H:%M}")
     try:
-        lines, payment_docs = await intake_messages(conn, ledger, fresh, batch_id)
+        # Replay messages until every attachment is durably handled. SHA-256 makes a replay idempotent.
+        lines, payment_docs = await intake_messages(conn, ledger, messages, batch_id)
+        await asyncio.to_thread(flow_store.save_mailbox_state, conn, key, state)
     finally:
         save_ledger(ledger)
         await asyncio.to_thread(flow_store.close_batch, conn, batch_id, "processed")
@@ -863,7 +864,7 @@ async def intake_email(conn: Any, ledger: dict[str, Any]) -> tuple[list[str], bo
 
 async def intake_messages(conn: Any, ledger: dict[str, Any], fresh: list[Any], batch_id: str) -> tuple[list[str], bool]:
     """Record each new message, reject what does not belong in the flow and extract the accepted attachments."""
-    lines, payment_docs = [], False
+    lines, payment_docs, failures = [], False, []
     folder = payment_inbox.intake_folder()
     for message in fresh:
         record = {"message_id": message.message_id, "mailbox": payment_inbox.mailbox(), "uid": message.uid, "sender": message.sender,
@@ -900,6 +901,7 @@ async def intake_messages(conn: Any, ledger: dict[str, Any], fresh: list[Any], b
                     logger.warning("Blob intake of %s failed: %s", attachment.name, exc)
                     await asyncio.to_thread(flow_store.set_document_status, conn, document_id, "failed")
                     lines.append(f"✖ {attachment.name}: no se pudo guardar en Blob Storage ({exc})")
+                    failures.append(attachment.name)
                     continue
                 lines.append(f"☁ {attachment.name}: validado y guardado en Blob Storage; extracción en cola de eventos")
                 continue
@@ -909,12 +911,16 @@ async def intake_messages(conn: Any, ledger: dict[str, Any], fresh: list[Any], b
                 logger.warning("Extraction of %s failed: %s", attachment.name, exc)
                 await asyncio.to_thread(flow_store.set_document_status, conn, document_id, "failed")
                 lines.append(f"✖ {attachment.name}: Ignite API could not extract it ({exc})")
+                failures.append(attachment.name)
                 continue
             if kind in flow_store.PAYMENT_KINDS:
                 payment_docs = True
                 lines.append(flow_line(attachment.name, kind, fields))
             else:
+                await asyncio.to_thread(flow_store.set_document_status, conn, document_id, "rejected", "not_payment")
                 lines.append(f"✖ {attachment.name}: {REJECT_LABELS['not_payment']} ({kind})")
+    if failures:
+        raise ToolError(f"Payment intake incomplete for {len(failures)} attachment(s); the mailbox cursor was not advanced so the same message can be retried.")
     return lines, payment_docs
 
 
@@ -922,12 +928,28 @@ async def retry_stalled(conn: Any, ledger: dict[str, Any]) -> tuple[list[str], b
     """Extract again the email attachments an interrupted pass left 'received'. Returns (lines, new payment docs)."""
     settings = get_settings()
     rows = await asyncio.to_thread(flow_store.stalled_documents, conn, settings.flow_retry_after_minutes, settings.flow_retry_batch)
-    lines, payment_docs = [], False
+    lines, payment_docs, failures = [], False, []
     for row in rows:
         document_id, path = str(row["id"]), Path(row["local_path"])
         if not path.is_file():
             await asyncio.to_thread(flow_store.set_document_status, conn, document_id, "failed")
             lines.append(f"✖ {row['file_name']}: the local copy is gone, could not retry")
+            failures.append(row["file_name"])
+            continue
+        if settings.blob_ingestion_enabled:
+            attachment = payment_inbox.Attachment(row["file_name"], row["mime_type"], b"", path=path, sha256=row["sha256"])
+            try:
+                await asyncio.to_thread(payment_inbox.upload_attachment, path, attachment, document_id)
+                await asyncio.to_thread(flow_store.set_blob_metadata, conn, document_id, settings.blob_raw_container,
+                                        attachment.blob_name, attachment.blob_url)
+                await asyncio.to_thread(flow_store.set_document_status, conn, document_id, "received")
+            except (OSError, RuntimeError, ValueError) as exc:
+                logger.warning("Blob retry of %s failed: %s", row["file_name"], exc)
+                await asyncio.to_thread(flow_store.set_document_status, conn, document_id, "failed")
+                lines.append(f"✖ {row['file_name']}: Blob Storage retry failed ({exc})")
+                failures.append(row["file_name"])
+                continue
+            lines.append(f"☁ {row['file_name']}: uploaded for Event Grid extraction (retry)")
             continue
         try:
             kind, fields = await flow_extract(conn, path, document_id, ledger)
@@ -935,14 +957,18 @@ async def retry_stalled(conn: Any, ledger: dict[str, Any]) -> tuple[list[str], b
             logger.warning("Retry of %s failed: %s", row["file_name"], exc)
             await asyncio.to_thread(flow_store.set_document_status, conn, document_id, "failed")
             lines.append(f"✖ {row['file_name']}: Ignite API could not extract it on retry ({exc})")
+            failures.append(row["file_name"])
             continue
         if kind in flow_store.PAYMENT_KINDS:
             payment_docs = True
             lines.append(flow_line(row["file_name"], kind, fields) + " (retry of an interrupted pass)")
         else:
+            await asyncio.to_thread(flow_store.set_document_status, conn, document_id, "rejected", "not_payment")
             lines.append(f"✖ {row['file_name']}: {REJECT_LABELS['not_payment']} ({kind})")
     if rows:
         save_ledger(ledger)
+    if failures:
+        raise ToolError(f"Payment intake retry incomplete for {len(failures)} attachment(s); reconciliation is blocked until they are recovered.")
     return lines, payment_docs
 
 
@@ -1012,7 +1038,7 @@ async def wait_for_blob_extractions(conn: Any, batch_id: str | None) -> dict[str
         pending = await asyncio.to_thread(flow_store.pending_blob_documents, conn, batch_id)
         if not pending:
             return {"state": "completed", "documents": []}
-        terminal = [doc for doc in pending if doc["status"] == "failed" or doc.get("event_status") == "dead_lettered"]
+        terminal = [doc for doc in pending if doc.get("event_status") == "dead_lettered"]
         if terminal:
             return {"state": "failed", "documents": terminal}
         remaining = deadline - asyncio.get_running_loop().time()
@@ -1117,6 +1143,14 @@ async def _reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, 
             "batch_id": batch_id, "status": "waiting", "summary": summary[:4000],
         }, [str(source["id"]) for source in sources], [])
         return summary
+    incomplete = await asyncio.to_thread(flow_store.incomplete_batch_documents, conn, batch_id)
+    if incomplete:
+        files = ", ".join(doc["file_name"] for doc in incomplete[:8])
+        summary = f"Reconciliation waiting: {len(incomplete)} accepted document(s) are not fully extracted ({files}). The batch was not partially reconciled."
+        await asyncio.to_thread(flow_store.save_run, conn, {
+            "batch_id": batch_id, "status": "waiting", "summary": summary[:4000],
+        }, [str(source["id"]) for source in sources], [])
+        return summary
     documents = await asyncio.to_thread(flow_store.reconcilable_documents, conn, batch_id)
     labels: dict[str, str] = {}
     invoices, payments = [], []
@@ -1181,13 +1215,21 @@ async def _reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, 
         }, sorted({str(source["id"]) for source in sources}), unusable_outcomes(unusable))
         return summary
     has_invoice_source = any(source.get("role") == "invoices" for source in sources)
-    validated, not_registered = reconciliation.validate_invoices(invoices, registered) if has_invoice_source else ([], [])
-    if has_invoice_source:
+    batch_has_invoices = bool(invoices)
+    validated, not_registered = reconciliation.validate_invoices(invoices, registered) if has_invoice_source and batch_has_invoices else ([], [])
+    if has_invoice_source and batch_has_invoices:
         for pair in validated:
             labels[pair["registered"].source] = labels.get(pair["extracted"].source, "")
+        # A batch containing extracted invoices may reconcile only those invoices validated by the ERP.
+        invoices = [pair["registered"] for pair in validated]
+    elif has_invoice_source:
         invoices = registered
-    payments = reconciliation.dedupe_payments(source_payments + payments)
-    if not invoices or not payments:
+    if batch_has_invoices and has_invoice_source and not invoices:
+        # A test or supplier invoice outside the ERP must never be matched to an unrelated live invoice.
+        payments = reconciliation.dedupe_payments(payments)
+    else:
+        payments = reconciliation.dedupe_payments(source_payments + payments)
+    if (not invoices and not not_registered and not unusable) or (not payments and not not_registered and not unusable):
         missing = [text[key] for key, absent in (("missing_invoices", not invoices), ("missing_payments", not payments)) if absent]
         summary = text["waiting"].format(missing=" and ".join(missing))
         if unusable:
@@ -1223,6 +1265,19 @@ async def _reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, 
          "invoice_document_id": labels.get(pair["extracted"].source) or None} for pair in validated
     ] + [{"outcome": "not_in_registry", **invoice_refs(i)} for i in not_registered] + unusable_outcomes(unusable)
     summary = summarize(result, report, (validated, not_registered) if registered else None, language)
+    review_cases = foundry_reconciliation.build_cases(result["review"], labels)
+    if review_cases:
+        try:
+            await asyncio.to_thread(flow_store.save_service_resource, conn, foundry_reconciliation.service_metadata())
+        except (psycopg.Error, RuntimeError) as exc:
+            logger.warning("Foundry service metadata could not be persisted (%s)", type(exc).__name__)
+        foundry_result = await asyncio.to_thread(foundry_reconciliation.review_candidates, review_cases)
+        by_document = foundry_reconciliation.results_by_document(review_cases, foundry_result)
+        try:
+            updated = await asyncio.to_thread(flow_store.save_foundry_recommendations, conn, by_document)
+            logger.info("Foundry reconciliation advisory status=%s persisted=%d", foundry_result.get("status"), updated)
+        except (psycopg.Error, RuntimeError) as exc:
+            logger.warning("Foundry advisory could not be persisted; deterministic reconciliation remains complete (%s)", type(exc).__name__)
     await asyncio.to_thread(flow_store.save_run, conn, {
         "batch_id": batch_id, "status": "done", "matched": len(result["matched"]), "review": len(result["review"]), "pending": len(result["pending"]),
         "unidentified": len(result["unidentified"]), "report_path": str(report), "summary": summary[:4000],
@@ -1320,20 +1375,25 @@ async def _flow_pass_body(conn: Any) -> str:
     if closed:
         logger.info("Closed %d batch(es) left open by an interrupted pass", closed)
     try:
-        email_lines, email_payments, batch_id = await intake_email(conn, ledger)
+        email_lines, _email_payments, batch_id = await intake_email(conn, ledger)
     except (RuntimeError, OSError, imaplib.IMAP4.error) as exc:
-        logger.warning("Payment inbox not read: %s", exc)
-        email_lines, email_payments, batch_id = [f"Mailbox not read: {exc}"], False, None
+        logger.exception("Payment inbox could not be read")
+        raise ToolError(f"Gmail intake failed ({type(exc).__name__}); reconciliation was not started.") from exc
     lines += email_lines
-    retry_lines, retry_payments = await retry_stalled(conn, ledger)
+    retry_lines, _retry_payments = await retry_stalled(conn, ledger)
     lines += retry_lines
     linked = await asyncio.to_thread(flow_store.link_pending_extractions, conn)
-    adopted_lines, adopted_payments = await adopt_external(conn)
+    adopted_lines, _adopted_payments = await adopt_external(conn)
     lines += adopted_lines
-    if email_payments or retry_payments or adopted_payments:
-        lines.append("\n" + await reconcile_in_flow(conn, batch_id, ledger))
+    active_batch_id = await asyncio.to_thread(flow_store.pending_batch_id, conn, batch_id)
+    if not active_batch_id:
+        active_batch_id = await asyncio.to_thread(flow_store.pending_batch_id, conn)
+    if active_batch_id:
+        lines.append("\n" + await reconcile_in_flow(conn, active_batch_id, ledger))
     if linked:
         logger.info("Linked %d flow extraction(s) to Ignite API's RAG", linked)
+    if active_batch_id:
+        lines.append(f"AUTOPILOT_BATCH_ID={active_batch_id}")
     return "Payment flow:\n" + "\n".join(lines) if lines else ""
 
 
@@ -1353,7 +1413,10 @@ async def reconcile_flow(batch_id: str = "", allow_future_payments: bool = False
                     if not taken:
                         holder = await asyncio.to_thread(flow_store.lease_holder, conn, FLOW_LEASE)
                         raise ToolError(f"A payment-flow pass is running on {holder}; try again in a few minutes.")
-                    return await reconcile_in_flow(conn, batch_id or None, load_ledger(), allow_future_payments, language)
+                    target_batch = await asyncio.to_thread(flow_store.pending_batch_id, conn, batch_id or None)
+                    if not target_batch:
+                        return "There are no payment documents waiting for reconciliation."
+                    return await reconcile_in_flow(conn, target_batch, load_ledger(), allow_future_payments, language)
             finally:
                 conn.close()
     except ToolError:
@@ -1377,7 +1440,10 @@ async def reconcile_pending() -> str:
             async with flow_lease(conn) as taken:
                 if not taken:
                     return ""
-                text = await reconcile_in_flow(conn, None, load_ledger())
+                batch_id = await asyncio.to_thread(flow_store.pending_batch_id, conn)
+                if not batch_id:
+                    return ""
+                text = await reconcile_in_flow(conn, batch_id, load_ledger())
         finally:
             conn.close()
     if text == _last_pending["text"]:
@@ -1429,6 +1495,21 @@ async def register_reconciliation_source(kind: str, location: str, label: str = 
         conn.close()
     found = f"{len(invoices)} factura(s)" if role == "invoices" else f"{len(payments)} pago(s)"
     return f"Fuente de conciliación registrada ({kind}, {role}): {location} [{source_id[:8]}] — leí {found}."
+
+
+@server.tool(annotations=REVERSIBLE_WRITE)
+async def unregister_reconciliation_source(location: str) -> str:
+    """Disable a registered reconciliation source by its exact location, preserving run history and allowing later re-registration."""
+    if location.lower().startswith(("sqlserver:", "neon:", "sqlite:")):
+        normalized = location
+    else:
+        normalized = str(confine(location))
+    conn = await asyncio.to_thread(open_flow)
+    try:
+        disabled = await asyncio.to_thread(flow_store.disable_source, conn, normalized)
+    finally:
+        conn.close()
+    return "Reconciliation source disabled." if disabled else "No active reconciliation source has that exact location."
 
 
 @server.tool(annotations=READ)

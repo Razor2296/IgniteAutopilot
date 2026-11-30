@@ -1,0 +1,5 @@
+numero_factura,fecha_emision,proveedor,ruc,moneda,total
+FAC-2026-001,2026-11-01,Proveedor Demostración S.A.C.,00000000000,PEN,1180.00
+FAC-2026-002,2026-11-15,Servicios Andinos de Prueba S.A.C.,00000000000,PEN,2360.00
+FAC-2026-003,2026-11-20,Tecnología Demo Perú S.A.C.,00000000000,PEN,885.00
+FAC-2026-004,2026-11-25,Servicios de Revisión E2E S.A.C.,00000000000,PEN,500.00

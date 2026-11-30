@@ -1,0 +1,22 @@
+version: 2
+
+seeds:
+  - name: e2e_facturas
+    description: "Synthetic E2E invoice registry isolated from production business tables."
+    columns:
+      - name: numero_factura
+        data_tests: [unique, not_null]
+      - name: total
+        data_tests: [not_null]
+  - name: e2e_pagos
+    description: "Synthetic E2E outgoing bank movements isolated from production business tables."
+    columns:
+      - name: referencia
+        data_tests: [unique, not_null]
+      - name: monto
+        data_tests: [not_null]
+      - name: direccion
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [egreso]

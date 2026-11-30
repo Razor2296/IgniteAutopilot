@@ -107,10 +107,10 @@ def close_stale_batches(conn: psycopg.Connection, minutes: int) -> int:
 
 
 def stalled_documents(conn: psycopg.Connection, minutes: int, limit: int) -> list[dict[str, Any]]:
-    """Email attachments still 'received' after `minutes` (their extraction was interrupted) that have a local copy to retry."""
+    """Email attachments still pending after `minutes` that have a local copy to retry."""
     return conn.execute(
-        """select id, file_name, local_path from ignite_flow.documents
-           where status = 'received' and origin = 'email' and blob_name = '' and local_path <> ''
+        """select id, file_name, local_path, sha256, mime_type from ignite_flow.documents
+           where status in ('received', 'failed') and origin = 'email' and blob_name = '' and local_path <> ''
              and updated_at < now() - make_interval(mins => %s)
            order by created_at limit %s""",
         (minutes, limit),
@@ -162,8 +162,9 @@ def upsert_document(conn: psycopg.Connection, data: dict[str, Any]) -> tuple[str
     if existing:
         conn.execute(
             """update ignite_flow.documents set batch_id = coalesce(batch_id, %s), message_id = coalesce(message_id, %s),
+                   local_path = coalesce(nullif(%s, ''), local_path), mime_type = coalesce(nullif(%s, ''), mime_type),
                    times_received = times_received + 1, last_received_at = now(), updated_at = now() where id = %s""",
-            (data.get("batch_id"), data.get("message_id"), existing["id"]),
+            (data.get("batch_id"), data.get("message_id"), data.get("local_path", ""), data.get("mime_type", ""), existing["id"]),
         )
         return str(existing["id"]), existing["status"]
     values = {"mime_type": "", "message_id": None, "batch_id": None, "local_path": "", "reject_reason": None, **data}
@@ -286,6 +287,36 @@ def reconcilable_documents(conn: psycopg.Connection, batch_id: str | None = None
     ).fetchall()
 
 
+def pending_batch_id(conn: psycopg.Connection, preferred: str | None = None) -> str | None:
+    """Return the requested batch when it still needs evaluation, otherwise the newest pending batch."""
+    if preferred:
+        requested = conn.execute(
+            """select b.id from ignite_flow.batches b where b.id = %s
+               and exists (select 1 from ignite_flow.documents d where d.batch_id=b.id
+                           and d.status in ('received', 'failed', 'extracted'))""",
+            (preferred,),
+        ).fetchone()
+        return str(requested["id"]) if requested else None
+    row = conn.execute(
+        """select b.id from ignite_flow.batches b
+           where exists (select 1 from ignite_flow.documents d where d.batch_id=b.id
+                         and d.status in ('received', 'failed', 'extracted'))
+           order by b.created_at desc limit 1"""
+    ).fetchone()
+    return str(row["id"]) if row else None
+
+
+def incomplete_batch_documents(conn: psycopg.Connection, batch_id: str | None) -> list[dict[str, Any]]:
+    """Return accepted documents in one batch whose extraction did not reach a terminal state."""
+    if not batch_id:
+        return []
+    return conn.execute(
+        """select id, file_name, status from ignite_flow.documents
+           where batch_id = %s and status in ('received', 'failed') order by created_at""",
+        (batch_id,),
+    ).fetchall()
+
+
 def pending_blob_documents(conn: psycopg.Connection, batch_id: str | None = None) -> list[dict[str, Any]]:
     """Blob uploads in this batch that have not reached a terminal extraction state."""
     return conn.execute(
@@ -311,6 +342,15 @@ def register_source(conn: psycopg.Connection, kind: str, location: str, label: s
         (kind, location, label, role),
     ).fetchone()
     return str(row["id"])
+
+
+def disable_source(conn: psycopg.Connection, location: str) -> bool:
+    """Disable a registered reconciliation source without deleting its audit history."""
+    row = conn.execute(
+        "update ignite_flow.reconciliation_sources set enabled = false where location = %s and enabled returning id",
+        (location,),
+    ).fetchone()
+    return row is not None
 
 
 def list_sources(conn: psycopg.Connection, enabled_only: bool = True) -> list[dict[str, Any]]:
@@ -348,6 +388,31 @@ def save_run(conn: psycopg.Connection, run: dict[str, Any], source_ids: list[str
         conn.execute("update ignite_flow.documents set status = 'reconciled', updated_at = now() where id = any(%s)",
                      (completed_document_ids,))
     return run_id
+
+
+def save_foundry_recommendations(conn: psycopg.Connection, recommendations: dict[str, dict[str, Any]]) -> int:
+    """Persist advisory-only Foundry results on their invoice extractions; returns affected rows."""
+    updated = 0
+    for document_id, payload in recommendations.items():
+        cursor = conn.execute(
+            """update ignite_flow.extractions
+               set foundry_recommendation = %s, foundry_status = %s, foundry_agent = %s
+               where document_id = %s""",
+            (Jsonb(payload), str(payload.get("status") or "error"), str(payload.get("agent") or ""), document_id),
+        )
+        updated += cursor.rowcount
+    return updated
+
+
+def save_service_resource(conn: psycopg.Connection, resource: dict[str, Any]) -> None:
+    """Upsert safe metadata for one external service in the shared Neon inventory."""
+    conn.execute(
+        """insert into ignite_flow.service_resources(service_name, resource_id, region, sku, configuration)
+           values (%(service_name)s, %(resource_id)s, %(region)s, %(sku)s, %(configuration)s)
+           on conflict(service_name) do update set resource_id=excluded.resource_id, region=excluded.region,
+             sku=excluded.sku, configuration=excluded.configuration, updated_at=now()""",
+        {**resource, "configuration": Jsonb(resource.get("configuration") or {})},
+    )
 
 
 def load_mailbox_state(conn: psycopg.Connection, mailbox: str) -> dict[str, Any]:

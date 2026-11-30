@@ -53,6 +53,24 @@ seeds:
     conciliacion_pagos:
       +enabled: "{{ target.name == 'erp' }}"
       +schema: rpt
+      neon:
+        +enabled: "{{ target.name == 'neon' }}"
+        +schema: autopilot_e2e
+        e2e_facturas:
+          +column_types:
+            numero_factura: varchar(32)
+            fecha_emision: date
+            proveedor: varchar(128)
+            ruc: varchar(11)
+            moneda: varchar(3)
+            total: numeric(12,2)
+        e2e_pagos:
+          +column_types:
+            fecha: date
+            monto: numeric(12,2)
+            descripcion: varchar(256)
+            referencia: varchar(64)
+            direccion: varchar(16)
 
 data_tests:
   ignite_dbt:

@@ -1,0 +1,239 @@
+"""Foundry-backed advisory review of uncertain payment reconciliation candidates."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+from datetime import datetime, timezone
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field, ValidationError
+
+try:
+    from azure.ai.projects import AIProjectClient
+    from azure.identity import DefaultAzureCredential
+except ImportError:  # The desktop unit-test environment may omit cloud SDKs.
+    AIProjectClient = None
+    DefaultAzureCredential = None
+
+from backend.core.module_config import config_text, module_value
+
+logger = logging.getLogger(__name__)
+
+PROJECT_ENDPOINT_ENV = "AUTOPILOT_FOUNDRY_PROJECT_ENDPOINT"
+"""Foundry project endpoint used by the saved reconciliation agent."""
+
+AGENT_NAME_ENV = "AUTOPILOT_FOUNDRY_RECONCILIATION_AGENT"
+"""Saved Foundry agent name dedicated to payment reconciliation review."""
+
+FOUNDRY_REVIEW_ENABLED_ENV = "AUTOPILOT_FOUNDRY_REVIEW_ENABLED"
+"""Explicit feature switch for calling the external reconciliation agent."""
+
+MAX_CASES = module_value("foundry_reconciliation", "max_cases")
+"""Maximum uncertain invoice/payment pairs sent in one model request."""
+
+MAX_EVIDENCE_ITEMS = module_value("foundry_reconciliation", "max_evidence_items")
+"""Maximum evidence or concern statements accepted from the agent or deterministic matcher."""
+
+MAX_FIELD_CHARS = module_value("foundry_reconciliation", "max_field_chars")
+"""Maximum characters retained in identifying business fields sent to the agent."""
+
+MAX_CASE_ID_CHARS = module_value("foundry_reconciliation", "max_case_id_chars")
+"""Maximum candidate id length accepted from the agent."""
+
+MAX_EXPLANATION_CHARS = module_value("foundry_reconciliation", "max_explanation_chars")
+"""Maximum explanation length accepted from the agent."""
+
+FOUNDRY_TIMEOUT_SECONDS = module_value("foundry_reconciliation", "timeout_seconds")
+"""Maximum duration for the saved Foundry agent call."""
+
+FOUNDRY_MAX_OUTPUT_TOKENS = module_value("foundry_reconciliation", "max_output_tokens")
+"""Maximum response size requested from the reconciliation agent."""
+
+SERVICE_NAME = module_value("foundry_reconciliation", "service_name")
+"""Neon service registry key for this Foundry integration."""
+
+SERVICE_SKU = module_value("foundry_reconciliation", "service_sku")
+"""Neon metadata label identifying the configured Foundry agent type."""
+
+AUTH_METHOD = module_value("foundry_reconciliation", "auth_method")
+"""Authentication mechanism used to connect to the Foundry project."""
+
+REQUEST_PROMPT = config_text("prompts/foundry_reconciliation_request.md")
+"""User message format sent to the configured existing Foundry agent."""
+
+
+class CandidateRecommendation(BaseModel):
+    """One agent advisory for a deterministic candidate pair."""
+
+    case_id: str = Field(min_length=1, max_length=MAX_CASE_ID_CHARS, description="Candidate identifier from the supplied cases.")
+    recommendation: Literal["suggested_match", "review", "no_match"] = Field(
+        description="Advisory label; never a final reconciliation decision."
+    )
+    confidence: float = Field(ge=0, le=1, description="Model confidence between zero and one.")
+    evidence: list[str] = Field(default_factory=list, max_length=MAX_EVIDENCE_ITEMS, description="Short evidence items grounded in supplied fields.")
+    concerns: list[str] = Field(default_factory=list, max_length=MAX_EVIDENCE_ITEMS, description="Missing or conflicting evidence requiring a person.")
+    explanation: str = Field(default="", max_length=MAX_EXPLANATION_CHARS, description="Concise rationale for a human reviewer.")
+
+
+class RecommendationResponse(BaseModel):
+    """Validated response returned by the saved reconciliation agent."""
+
+    recommendations: list[CandidateRecommendation] = Field(description="One advisory for each supplied candidate pair.")
+
+
+def build_cases(review_pairs: list[dict[str, Any]], labels: dict[str, str]) -> list[dict[str, Any]]:
+    """Build a bounded, privacy-minimized Foundry payload from deterministic review pairs."""
+    cases = []
+    for index, pair in enumerate(review_pairs[:MAX_CASES], start=1):
+        invoice = pair.get("invoice")
+        payment = pair.get("payment")
+        if invoice is None or payment is None:
+            continue
+        invoice_id = labels.get(str(invoice.source), "")
+        payment_id = labels.get(str(payment.source), "")
+        case_id = f"review-{index}"
+        invoice_number = (invoice.number or "").strip()
+        payment_reference = (payment.reference or "").strip()
+        cases.append({
+            "case_id": case_id,
+            "review_document_id": invoice_id or payment_id,
+            "invoice": {
+                "number": invoice.number[:MAX_FIELD_CHARS],
+                "amount": round(invoice.total, 2),
+                "currency": invoice.currency,
+                "date": invoice.issued.isoformat() if invoice.issued else "",
+                "counterparty": invoice.issuer[:MAX_FIELD_CHARS],
+            },
+            "payment": {
+                "amount": round(payment.amount, 2),
+                "date": payment.paid.isoformat() if payment.paid else "",
+                "reference_contains_invoice_number": bool(invoice_number and invoice_number.casefold() in payment_reference.casefold()),
+            },
+            "deterministic_score": int(pair.get("score", 0)),
+            "deterministic_reasons": [str(reason)[:MAX_FIELD_CHARS] for reason in pair.get("reasons", [])[:MAX_EVIDENCE_ITEMS]],
+        })
+    return cases
+
+
+def _parse_response(output_text: str, case_ids: set[str]) -> list[dict[str, Any]]:
+    """Parse and validate JSON output, rejecting recommendations for unknown cases."""
+    text = (output_text or "").strip()
+    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE)
+    parsed = RecommendationResponse.model_validate_json(text)
+    if any(item.case_id not in case_ids for item in parsed.recommendations):
+        raise ValueError("Foundry returned an unknown candidate identifier")
+    actual_ids = [item.case_id for item in parsed.recommendations]
+    if len(actual_ids) != len(set(actual_ids)) or set(actual_ids) != case_ids:
+        raise ValueError("Foundry did not return exactly one recommendation per candidate")
+    return [item.model_dump(mode="json") for item in parsed.recommendations]
+
+
+def _agent_cases(cases: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Remove local-only document identifiers before sending cases to Foundry."""
+    return [{key: value for key, value in case.items() if key != "review_document_id"} for case in cases]
+
+
+def service_metadata() -> dict[str, Any]:
+    """Return non-secret Foundry service metadata for Neon inventory."""
+    return {
+        "service_name": SERVICE_NAME,
+        "resource_id": "",
+        "region": "",
+        "sku": SERVICE_SKU,
+        "configuration": {
+            "project_endpoint": os.getenv(PROJECT_ENDPOINT_ENV, "").strip(),
+            "agent": os.getenv(AGENT_NAME_ENV, "").strip(),
+            "authentication": AUTH_METHOD,
+            "advisory_only": True,
+            "enabled": os.getenv(FOUNDRY_REVIEW_ENABLED_ENV, "false").strip().lower() in {"1", "true", "yes", "on"},
+        },
+    }
+
+
+def _review_enabled() -> bool:
+    """Return whether the owner explicitly enabled the external advisory call."""
+    return os.getenv(FOUNDRY_REVIEW_ENABLED_ENV, "false").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def review_candidates(cases: list[dict[str, Any]]) -> dict[str, Any]:
+    """Call the configured saved Foundry agent; return advisory metadata without affecting reconciliation."""
+    if not cases:
+        return {"status": "not_applicable", "recommendations": [], "agent": ""}
+    if not _review_enabled():
+        return {"status": "disabled", "recommendations": [], "agent": os.getenv(AGENT_NAME_ENV, "").strip()}
+    endpoint = os.getenv(PROJECT_ENDPOINT_ENV, "").strip()
+    agent_name = os.getenv(AGENT_NAME_ENV, "").strip()
+    if not endpoint or not agent_name:
+        return {"status": "not_configured", "recommendations": [], "agent": agent_name}
+    if AIProjectClient is None or DefaultAzureCredential is None:
+        logger.warning("Foundry reconciliation SDK is unavailable in this runtime")
+        return {"status": "error", "agent": agent_name, "recommendations": [], "error": "sdk_unavailable"}
+
+    credential = None
+    client = None
+    openai_client = None
+    conversation = None
+    try:
+        credential = DefaultAzureCredential()
+        client = AIProjectClient(endpoint=endpoint, credential=credential)
+        openai_client = client.get_openai_client()
+        conversation = openai_client.conversations.create()
+        request = REQUEST_PROMPT.replace("{{cases}}", json.dumps(_agent_cases(cases), ensure_ascii=False))
+        response = openai_client.responses.create(
+            input=request,
+            conversation=conversation.id,
+            timeout=FOUNDRY_TIMEOUT_SECONDS,
+            max_output_tokens=FOUNDRY_MAX_OUTPUT_TOKENS,
+            extra_body={"agent_reference": {"name": agent_name, "type": "agent_reference"}},
+        )
+        recommendations = _parse_response(response.output_text or "", {case["case_id"] for case in cases})
+        return {
+            "status": "completed",
+            "agent": agent_name,
+            "recommendations": recommendations,
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+        }
+    except (ValidationError, ValueError, OSError) as exc:
+        logger.warning("Foundry reconciliation response rejected (%s)", type(exc).__name__)
+        return {"status": "error", "agent": agent_name, "recommendations": [], "error": type(exc).__name__}
+    except Exception as exc:
+        logger.warning("Foundry reconciliation call failed (%s)", type(exc).__name__)
+        return {"status": "error", "agent": agent_name, "recommendations": [], "error": type(exc).__name__}
+    finally:
+        if conversation is not None and openai_client is not None:
+            try:
+                openai_client.conversations.delete(conversation_id=conversation.id)
+            except Exception as exc:
+                logger.warning("Foundry conversation cleanup failed (%s)", type(exc).__name__)
+        if client is not None:
+            try:
+                client.close()
+            except Exception as exc:
+                logger.warning("Foundry client cleanup failed (%s)", type(exc).__name__)
+        if credential is not None:
+            try:
+                credential.close()
+            except Exception as exc:
+                logger.warning("Foundry credential cleanup failed (%s)", type(exc).__name__)
+
+
+def results_by_document(cases: list[dict[str, Any]], result: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Group the advisory result by extracted invoice so it can be stored in Neon."""
+    recommendations = {item["case_id"]: item for item in result.get("recommendations", [])}
+    grouped: dict[str, dict[str, Any]] = {}
+    for case in cases:
+        document_id = str(case.get("review_document_id") or "")
+        if not document_id:
+            continue
+        grouped[document_id] = {
+            "status": result.get("status", "error"),
+            "agent": result.get("agent", ""),
+            "generated_at": result.get("generated_at", datetime.now(timezone.utc).isoformat()),
+            "recommendations": [recommendations[case["case_id"]]] if case.get("case_id") in recommendations else [],
+        }
+        if result.get("error"):
+            grouped[document_id]["error"] = str(result["error"])
+    return grouped

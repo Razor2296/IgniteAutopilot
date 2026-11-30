@@ -489,6 +489,18 @@
       "egreso": "outgoing"
     }
   },
+  "foundry_reconciliation": {
+    "max_cases": 20,
+    "max_evidence_items": 8,
+    "max_field_chars": 200,
+    "max_case_id_chars": 80,
+    "max_explanation_chars": 1200,
+    "timeout_seconds": 45,
+    "max_output_tokens": 1400,
+    "service_name": "foundry_reconciliation_agent",
+    "service_sku": "PromptAgent",
+    "auth_method": "DefaultAzureCredential"
+  },
   "flow_store": {
     "connect_timeout_seconds": 20,
     "link_window_minutes": 60,
