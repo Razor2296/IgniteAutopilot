@@ -1,0 +1,18 @@
+DOCUMENTO FICTICIO PARA PRUEBA E2E — NO ES UNA FACTURA REAL
+
+FACTURA ELECTRÓNICA
+Número: FAC-2026-001
+Fecha de emisión: 01/11/2026
+Emisor: Proveedor Demostración S.A.C.
+RUC del emisor: 00000000000
+Receptor: Cliente de Prueba S.A.C.
+Moneda: PEN
+
+Detalle: Servicio de prueba E2E
+Cantidad: 1
+Precio unitario: 1000.00
+Subtotal: 1000.00
+IGV: 180.00
+Importe total: 1180.00
+
+Todos los nombres, números y montos de este archivo son ficticios.

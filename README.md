@@ -126,7 +126,9 @@ OAuth tokens (Spotify, Apple Music, Steam) are stored per user with Windows DPAP
 
 Merging to `main` builds the Linux image (`Dockerfile`) and deploys the **headless engine** to Azure Container Apps (`ignite-autopilot`, same environment as Ignite API) and Google Cloud Run (`ignite-autopilot`, project `ignite-502301`, europe-west1). In the cloud it runs the agent loop with every model and the Linux connectors (Gmail, memory, documents through Ignite API), protected by the engine token (`AUTOPILOT-ENGINE-TOKEN`); the window and the Windows connectors stay on the PC.
 
-**Remote mode** (default, `AUTOPILOT_RUNTIME_MODE=remote` in `app/config/autopilot.env`): the installer stays light and the heavy payment-flow intake runs on the Container App (Gmail, ClamAV, Ignite API extraction into Neon), which scales to zero like the other Ignite apps (POC cost). The desktop reaches it as the MCP server `payments` (`app/config/mcp_servers.remote.json` → `/mcp/documents`, connected in the background while the node wakes up) and wakes it at the scheduled reconciliation times (`AUTOPILOT_RECONCILE_TIMES`: 03:00, 08:00, 12:00, 16:00, 19:00, 00:00 PC time; a time missed while the PC was off runs at the next start) or when you ask Autopilot to reconcile now and reconciles what arrives against the PC's own sources (local SQL Server, Excel) with the `reconcile_pending` watch. Set `AUTOPILOT_RUNTIME_MODE=local` in the user `.env` to run everything on the PC. Details and the one-time setup (`scripts/Setup-CloudDeploy.ps1`) are in [.github/CI.md](.github/CI.md).
+**Remote mode** (default, `AUTOPILOT_RUNTIME_MODE=remote` in `app/config/autopilot.env`): the installer stays light and the payment-flow intake runs on the Azure Container App (Gmail, ClamAV, Ignite API extraction into Neon). ACA scales 0–1 to keep POC cost low; the desktop's six scheduled reconciliation windows (`AUTOPILOT_RECONCILE_TIMES`: 03:00, 08:00, 12:00, 16:00, 19:00 and 00:00 PC time) wake it for intake. The desktop reaches it as the MCP server `payments` (`app/config/mcp_servers.remote.json` → `/mcp/documents`) and also supports on-demand reconciliation. Set `AUTOPILOT_RUNTIME_MODE=local` in the user `.env` to run everything on the PC. Details and the one-time setup (`scripts/Setup-CloudDeploy.ps1`) are in [.github/CI.md](.github/CI.md).
+
+The headless cloud node also serves its own agent as a Streamable HTTP MCP server at `/mcp/agent` with `start_task`, `list_tasks`, `get_task`, and `cancel_task`. Every task still uses Autopilot's approval gate; MCP clients cannot set `approve_for_me`. Requests use `X-Autopilot-Token`. Run state and event cursors are in memory and may be lost when a scale-to-zero instance restarts.
 
 ## Data on this PC
 
@@ -143,6 +145,9 @@ Merging to `main` builds the Linux image (`Dockerfile`) and deploys the **headle
 | `functions/` | Independently deployed Azure Functions projects (currently Gmail payment ingestion) |
 | `.github/` | CI, installer and deploy workflows |
 | `.agents/skills/` | project skills |
+
+The Gmail → Blob → Event Grid → Function → Ignite API → Neon POC runbook, synthetic files and stage-timing SQL are in
+[`docs/e2e-payment-flow.md`](docs/e2e-payment-flow.md).
 
 Virtual environments, installer builds, caches and test logs never live in this folder (OneDrive syncs it); they go to `%LOCALAPPDATA%\IgniteAutopilot` or are ignored by git.
 

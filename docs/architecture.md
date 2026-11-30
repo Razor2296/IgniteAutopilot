@@ -92,7 +92,7 @@ flowchart TB
         desktop["🖥️ desktop/<br/>launcher.py · autopilot.py (exe)"]:::ui
     end
     subgraph ENG["🧠 Motor"]
-        server["🚪 server/main.py<br/>API /api/* · gateway /mcp/*"]:::motor
+        server["🚪 server/main.py<br/>REST /api/* · MCP /mcp/agent · /mcp/<connector>"]:::motor
         processors["🤖 processors/<br/>agent · brains (5 proveedores)"]:::motor
         integrations["⏰ integrations/<br/>watchers · horarios · notifier"]:::motor
         tools["🔌 tools/<br/>mcp_host · mcp_gateway<br/>memory · guardrails"]:::motor

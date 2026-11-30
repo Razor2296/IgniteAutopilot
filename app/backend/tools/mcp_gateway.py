@@ -9,6 +9,7 @@ must finish and close their batches.
 
 import asyncio
 import hmac
+import json
 from collections.abc import Callable
 from contextlib import AsyncExitStack
 from typing import Any
@@ -36,10 +37,12 @@ def error_result(text: str) -> types.CallToolResult:
 class MCPGateway:
     """ASGI app that routes `/mcp/<server>` to one streamable-HTTP MCP server per exposed registry server."""
 
-    def __init__(self, host: MCPHost, server_ids: list[str], token: Callable[[], str]) -> None:
+    def __init__(self, host: MCPHost, server_ids: list[str], token: Callable[[], str],
+                 agent_handlers: dict[str, Callable[..., Any]] | None = None) -> None:
         """Bind the host and the servers to expose; `token` returns the engine token at request time."""
         self.host = host
         self.token = token
+        self.agent_handlers = agent_handlers or {}
         self.managers = {server_id: StreamableHTTPSessionManager(self._server(server_id), json_response=True, stateless=True)
                          for server_id in server_ids}
         self._stack = AsyncExitStack()
@@ -47,6 +50,9 @@ class MCPGateway:
 
     def _server(self, server_id: str) -> Server:
         """Low-level MCP server that mirrors one host connection."""
+
+        if server_id == "agent":
+            return self._agent_server()
 
         async def list_tools(_ctx: Any, _params: Any) -> types.ListToolsResult:
             """The connected server's own tool definitions."""
@@ -70,6 +76,64 @@ class MCPGateway:
                 return error_result(f"{server_id}/{params.name} failed on the cloud node: {type(exc).__name__}: {exc}")
 
         return Server(f"autopilot-cloud-{server_id}", on_list_tools=list_tools, on_call_tool=call_tool)
+
+    def _agent_server(self) -> Server:
+        """Create the first-party MCP surface for starting and supervising Autopilot runs."""
+
+        async def list_tools(_ctx: Any, _params: Any) -> types.ListToolsResult:
+            """Describe the guarded agent run tools."""
+            return types.ListToolsResult(tools=[
+                types.Tool(
+                    name="start_task",
+                    description="Start one user-requested Ignite Autopilot task. The agent's own approval policy remains enabled.",
+                    inputSchema={"type": "object", "properties": {
+                        "task": {"type": "string", "description": "The user's task instruction."},
+                        "project": {"type": "string", "description": "Optional workspace project name."},
+                        "thread_id": {"type": "string", "description": "Optional existing thread id."},
+                        "model": {"type": "string", "description": "Optional configured provider:model id."},
+                    }, "required": ["task"], "additionalProperties": False},
+                    annotations=types.ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True),
+                ),
+                types.Tool(
+                    name="list_tasks",
+                    description="List Autopilot tasks that are currently running or waiting for approval.",
+                    inputSchema={"type": "object", "properties": {}, "additionalProperties": False},
+                    annotations=types.ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False),
+                ),
+                types.Tool(
+                    name="get_task",
+                    description="Get an Autopilot task state and events after an optional event sequence cursor.",
+                    inputSchema={"type": "object", "properties": {
+                        "run_id": {"type": "string", "description": "Run id returned by start_task."},
+                        "after": {"type": "integer", "minimum": 0, "description": "Return events whose sequence is at or after this index."},
+                    }, "required": ["run_id"], "additionalProperties": False},
+                    annotations=types.ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False),
+                ),
+                types.Tool(
+                    name="cancel_task",
+                    description="Cancel a running Autopilot task and deny its pending approvals.",
+                    inputSchema={"type": "object", "properties": {
+                        "run_id": {"type": "string", "description": "Run id returned by start_task."},
+                    }, "required": ["run_id"], "additionalProperties": False},
+                    annotations=types.ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False),
+                ),
+            ])
+
+        async def call_tool(_ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
+            """Run one first-party tool callback and return a JSON text result."""
+            handler = self.agent_handlers.get(params.name)
+            if handler is None:
+                return error_result(f"Autopilot agent has no tool {params.name}")
+            try:
+                result = handler(dict(params.arguments or {}))
+                if hasattr(result, "__await__"):
+                    result = await result
+                return types.CallToolResult(content=[types.TextContent(type="text", text=json.dumps(result, ensure_ascii=False, default=str))])
+            except Exception as exc:
+                logger.error("Autopilot agent MCP tool %s failed: %s", params.name, exc, exc_info=True)
+                return error_result(f"Autopilot agent tool {params.name} failed: {type(exc).__name__}")
+
+        return Server("autopilot-agent", on_list_tools=list_tools, on_call_tool=call_tool)
 
     def _finished(self, task: asyncio.Task) -> None:
         """Forget a finished call and log a failure nobody awaited (its client had gone)."""
