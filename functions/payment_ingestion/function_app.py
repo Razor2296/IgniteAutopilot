@@ -7,17 +7,17 @@ import mimetypes
 import os
 import re
 import time
-from pathlib import Path
-from types import SimpleNamespace
-from urllib.parse import unquote, urlparse
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from types import SimpleNamespace
 
 import azure.functions as func
 import httpx
 import psycopg
 from azure.identity import DefaultAzureCredential
 from azure.storage.blob import BlobServiceClient
+from event_contract import should_start_document_processing, template_for_file_name, validate_blob_event
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
@@ -73,22 +73,17 @@ def _required(name: str) -> str:
 
 def _event_parts(event: func.EventGridEvent) -> tuple[str, str, str]:
     """Validate a BlobCreated event and return event id, blob name and container."""
-    if event.event_type != "Microsoft.Storage.BlobCreated":
-        raise ValueError("Unsupported Event Grid event type")
-    if str(event.topic or "").lower() != _required(EVENTGRID_TOPIC_ID_ENV).lower():
-        raise ValueError("Event topic does not match the configured Storage system topic")
     data = event.get_json()
-    url = str(data.get("url") or "")
-    account_url = _required(STORAGE_ACCOUNT_URL_ENV).rstrip("/")
-    parsed = urlparse(url)
-    if parsed.scheme != "https" or parsed.netloc.lower() != urlparse(account_url).netloc.lower():
-        raise ValueError("Event URL is outside the configured Blob Storage account")
-    segments = [unquote(segment) for segment in parsed.path.split("/") if segment]
-    if len(segments) < 2:
-        raise ValueError("Event URL does not contain a container and blob name")
-    container, blob_name = segments[0], "/".join(segments[1:])
-    if container != _required(RAW_CONTAINER_ENV):
-        raise ValueError("Event URL is outside the configured raw-document container")
+    if not isinstance(data, dict):
+        raise ValueError("Event data is not a JSON object")
+    container, blob_name = validate_blob_event(
+        str(event.event_type or ""),
+        str(event.topic or ""),
+        _required(STORAGE_RESOURCE_ID_ENV),
+        str(data.get("url") or ""),
+        _required(STORAGE_ACCOUNT_URL_ENV),
+        _required(RAW_CONTAINER_ENV),
+    )
     return event.id, blob_name, container
 
 
@@ -231,7 +226,10 @@ def _persist(event: func.EventGridEvent, blob_name: str, metadata: dict[str, str
     fields = _key_fields(doc_kind, rows, "")
     event_id = event.id
     with psycopg.connect(dsn, row_factory=dict_row) as conn:
-        prior = conn.execute("select status from ignite_flow.documents where id = %s and sha256 = %s", (document_id, sha256)).fetchone()
+        prior = conn.execute(
+            "select status from ignite_flow.documents where id = %s and sha256 = %s for update",
+            (document_id, sha256),
+        ).fetchone()
         if not prior:
             raise ValueError("Event does not match a registered Neon document")
         conn.execute(
@@ -263,7 +261,12 @@ def _persist(event: func.EventGridEvent, blob_name: str, metadata: dict[str, str
              token_data.get("prompt_tokens"), token_data.get("completion_tokens"), token_data.get("total_tokens"),
              int(float(meta.get("duration_seconds") or 0) * 1000)),
         )
-        conn.execute("update ignite_flow.event_deliveries set status='completed', completed_at=now(), error='' where event_id=%s", (event_id,))
+        conn.execute(
+            """update ignite_flow.event_deliveries
+               set status='completed', completed_at=coalesce(completed_at, now()), error=''
+               where document_id=%s and status in ('failed', 'processing')""",
+            (document_id,),
+        )
         conn.execute(
             """update ignite_flow.documents set eventgrid_event_id=%s, service_metadata=service_metadata || %s,
                  updated_at=now() where id=%s""",
@@ -289,20 +292,44 @@ def _persist(event: func.EventGridEvent, blob_name: str, metadata: dict[str, str
                    "plan": "FlexConsumption", "memory_mb": 2048, "event_source": str(getattr(event, "topic", "")),
                    "storage_account_url": _required(STORAGE_ACCOUNT_URL_ENV), "raw_container": _required(RAW_CONTAINER_ENV)})),
         )
-        conn.executemany(
-            """insert into ignite_flow.service_resources(service_name, resource_id, region, sku, configuration)
-               values (%s, %s, %s, %s, %s)
-               on conflict(service_name) do update set resource_id=excluded.resource_id, region=excluded.region,
-                 sku=excluded.sku, configuration=excluded.configuration, updated_at=now()""",
-            [
-                ("payment_blob_storage", os.getenv(STORAGE_RESOURCE_ID_ENV, ""), os.getenv(AZURE_REGION_ENV, ""),
-                 "StorageV2-Standard_LRS", Jsonb({"account_url": _required(STORAGE_ACCOUNT_URL_ENV), "raw_container": _required(RAW_CONTAINER_ENV), "public_access": False})),
-                ("payment_event_grid", os.getenv(EVENTGRID_TOPIC_ID_ENV, ""), os.getenv(AZURE_REGION_ENV, ""),
-                 "SystemTopic", Jsonb({"event_type": "Microsoft.Storage.BlobCreated", "dead_letter_container": "eventgrid-dead-letter"})),
-                ("payment_application_insights", os.getenv(APPINSIGHTS_RESOURCE_ID_ENV, ""), os.getenv(AZURE_REGION_ENV, ""),
-                 "web", Jsonb({"purpose": "payment_ingestion_function_telemetry"})),
-            ],
-        )
+        service_resources = [
+            (
+                "payment_blob_storage",
+                os.getenv(STORAGE_RESOURCE_ID_ENV, ""),
+                os.getenv(AZURE_REGION_ENV, ""),
+                "StorageV2-Standard_LRS",
+                Jsonb({
+                    "account_url": _required(STORAGE_ACCOUNT_URL_ENV),
+                    "raw_container": _required(RAW_CONTAINER_ENV),
+                    "public_access": False,
+                }),
+            ),
+            (
+                "payment_event_grid",
+                os.getenv(EVENTGRID_TOPIC_ID_ENV, ""),
+                os.getenv(AZURE_REGION_ENV, ""),
+                "SystemTopic",
+                Jsonb({
+                    "event_type": "Microsoft.Storage.BlobCreated",
+                    "dead_letter_container": "eventgrid-dead-letter",
+                }),
+            ),
+            (
+                "payment_application_insights",
+                os.getenv(APPINSIGHTS_RESOURCE_ID_ENV, ""),
+                os.getenv(AZURE_REGION_ENV, ""),
+                "web",
+                Jsonb({"purpose": "payment_ingestion_function_telemetry"}),
+            ),
+        ]
+        with conn.cursor() as cursor:
+            cursor.executemany(
+                """insert into ignite_flow.service_resources(service_name, resource_id, region, sku, configuration)
+                   values (%s, %s, %s, %s, %s)
+                   on conflict(service_name) do update set resource_id=excluded.resource_id, region=excluded.region,
+                     sku=excluded.sku, configuration=excluded.configuration, updated_at=now()""",
+                service_resources,
+            )
     return True
 
 
@@ -315,6 +342,20 @@ def _document_kind(template: str) -> str:
         logger.error("Function template configuration is unavailable: %s", exc)
         raise RuntimeError("Function template configuration is unavailable") from exc
     return str(mapping.get(template, "otro"))
+
+
+def _template_for_file_name(file_name: str) -> str:
+    """Resolve the Ignite API template from configured attachment-name hints."""
+    config_path = Path(__file__).with_name("function_config.json")
+    try:
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+        hints = config.get("template_hints", {})
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.error("Function template configuration is unavailable: %s", exc)
+        raise RuntimeError("Function template configuration is unavailable") from exc
+    if not isinstance(hints, dict):
+        raise RuntimeError("Function template hints are invalid")
+    return template_for_file_name(file_name, hints)
 
 
 def _event_completed(event_id: str) -> bool:
@@ -341,10 +382,17 @@ def _document_file_name(metadata: dict[str, str]) -> str:
 def _record_started(event: func.EventGridEvent, blob_name: str, metadata: dict[str, str]) -> bool:
     """Record a durable Event Grid delivery before expensive extraction begins."""
     document_id = metadata.get("document_id", "")
-    if not document_id:
-        raise ValueError("Blob metadata does not identify a Neon document")
+    sha256 = metadata.get("sha256", "")
+    if not document_id or len(sha256) != 64:
+        raise ValueError("Blob metadata does not identify a valid Neon document")
     with psycopg.connect(_required(DATABASE_URL_ENV), row_factory=dict_row) as conn:
-        return conn.execute(
+        document = conn.execute(
+            "select status from ignite_flow.documents where id=%s and sha256=%s for update",
+            (document_id, sha256),
+        ).fetchone()
+        if not document:
+            raise ValueError("Blob metadata does not match a registered Neon document")
+        started = conn.execute(
             """insert into ignite_flow.event_deliveries(event_id, document_id, blob_name, topic, subject, event_type, event_time, status)
                values (%s, %s, %s, %s, %s, %s, %s, 'processing')
                on conflict(event_id) do update set status='processing', attempt=ignite_flow.event_deliveries.attempt + 1,
@@ -354,7 +402,58 @@ def _record_started(event: func.EventGridEvent, blob_name: str, metadata: dict[s
                returning status""",
             (event.id, document_id, blob_name, str(getattr(event, "topic", "")), str(getattr(event, "subject", "")),
              str(getattr(event, "event_type", "")), getattr(event, "event_time", None), int(_required(EVENT_RETRY_SECONDS_ENV))),
+        ).fetchone()
+        if not started:
+            return False
+        sibling = conn.execute(
+            """select 1 from ignite_flow.event_deliveries
+               where document_id=%s and event_id<>%s and status in ('failed', 'processing')
+                 and attempt < %s limit 1""",
+            (document_id, event.id, int(_required(RECOVERY_MAX_ATTEMPTS_ENV))),
         ).fetchone() is not None
+        if not should_start_document_processing(str(document["status"]), sibling):
+            conn.execute(
+                """update ignite_flow.event_deliveries
+                   set status='completed', completed_at=coalesce(completed_at, now()), error=''
+                   where event_id=%s and status<>'completed'""",
+                (event.id,),
+            )
+            if document["status"] in {"extracted", "reconciled"}:
+                conn.execute(
+                    """update ignite_flow.event_deliveries
+                       set status='completed', completed_at=coalesce(completed_at, now()), error=''
+                       where document_id=%s and status in ('failed', 'processing')""",
+                    (document_id,),
+                )
+            return False
+        return True
+
+
+def _claim_recovery_document(event_id: str, metadata: dict[str, str]) -> bool:
+    """Skip recovery when this document is already extracted or another delivery owns it."""
+    document_id = metadata.get("document_id", "")
+    sha256 = metadata.get("sha256", "")
+    with psycopg.connect(_required(DATABASE_URL_ENV), row_factory=dict_row) as conn:
+        document = conn.execute(
+            "select status from ignite_flow.documents where id=%s and sha256=%s for update",
+            (document_id, sha256),
+        ).fetchone()
+        if not document:
+            raise ValueError("Blob metadata does not match a registered Neon document")
+        sibling = conn.execute(
+            """select 1 from ignite_flow.event_deliveries
+               where document_id=%s and event_id<>%s and status='processing' limit 1""",
+            (document_id, event_id),
+        ).fetchone() is not None
+        if should_start_document_processing(str(document["status"]), sibling):
+            return True
+        conn.execute(
+            """update ignite_flow.event_deliveries
+               set status='completed', completed_at=coalesce(completed_at, now()), error=''
+               where document_id=%s and status in ('failed', 'processing')""",
+            (document_id,),
+        )
+        return False
 
 
 def _record_failure(event_id: str, error: str) -> None:
@@ -371,17 +470,29 @@ def _claim_recovery_batch() -> list[dict]:
     maximum = int(_required(RECOVERY_MAX_ATTEMPTS_ENV))
     with psycopg.connect(_required(DATABASE_URL_ENV), row_factory=dict_row) as conn:
         rows = conn.execute(
-            """with due as (
-                   select event_id from ignite_flow.event_deliveries
+            """with candidates as (
+                   select distinct on (document_id) event_id, document_id
+                   from ignite_flow.event_deliveries
                    where status in ('failed', 'processing') and attempt < %s
                      and received_at < now() - (%s * interval '1 second')
-                   order by received_at limit 10 for update skip locked
+                   order by document_id, received_at, event_id
+               ), due as (
+                   select e.event_id from ignite_flow.event_deliveries e
+                   join candidates c on c.event_id=e.event_id
+                   order by e.received_at limit 10 for update of e skip locked
                )
                update ignite_flow.event_deliveries e set status='processing', attempt=e.attempt + 1, error='', received_at=now()
                from due where e.event_id=due.event_id
                returning e.event_id, e.document_id::text, e.blob_name, e.topic, e.subject, e.event_type, e.event_time""",
             (maximum, int(_required(EVENT_RETRY_SECONDS_ENV))),
         ).fetchall()
+        for row in rows:
+            conn.execute(
+                """update ignite_flow.event_deliveries
+                   set status='completed', completed_at=coalesce(completed_at, now()), error=''
+                   where document_id=%s and event_id<>%s and status in ('failed', 'processing')""",
+                (row["document_id"], row["event_id"]),
+            )
     return rows
 
 
@@ -412,7 +523,9 @@ def process_blob_created(event: func.EventGridEvent) -> None:
         if not _record_started(event, blob_name, metadata):
             logger.info("Blob event %s is already completed or being processed", event_id)
             return
-        result = _extract(content, _document_file_name(metadata), "auto")
+        file_name = _document_file_name(metadata)
+        template = _template_for_file_name(file_name)
+        result = _extract(content, file_name, template)
         completed = _persist(event, blob_name, metadata, result)
         logger.info("Blob event %s processed=%s bytes=%d", event_id, completed, len(content))
     except Exception as exc:
@@ -434,7 +547,11 @@ def recover_stalled_events(timer: func.TimerRequest) -> None:
             content, metadata = _download_blob(row["blob_name"], _required(RAW_CONTAINER_ENV))
             if hashlib.sha256(content).hexdigest() != metadata.get("sha256"):
                 raise ValueError("Blob content hash differs from its stored metadata")
-            result = _extract(content, _document_file_name(metadata), "auto")
+            if not _claim_recovery_document(row["event_id"], metadata):
+                continue
+            file_name = _document_file_name(metadata)
+            template = _template_for_file_name(file_name)
+            result = _extract(content, file_name, template)
             event_data = SimpleNamespace(
                 id=row["event_id"], topic=row["topic"], subject=row["subject"],
                 event_type=row["event_type"], event_time=row["event_time"],

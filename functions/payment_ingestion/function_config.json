@@ -3,5 +3,10 @@
     "Invoice_Standard": "factura",
     "Bank_Statement": "estado_cuenta",
     "Payment_Receipt": "comprobante_pago"
+  },
+  "template_hints": {
+    "Invoice_Standard": ["factura", "invoice", "boleta", "fact-", "f001", "rhe", "honorarios"],
+    "Payment_Receipt": ["comprobante", "voucher", "payment", "transferencia", "transfer", "pago", "deposito", "depósito"],
+    "Bank_Statement": ["estado_cuenta", "estado de cuenta", "extracto", "statement", "movimientos"]
   }
 }
