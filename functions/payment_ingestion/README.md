@@ -24,3 +24,9 @@ Provisioning and publishing are intentionally not run by this change. Deployment
 
 Local settings are supplied through Azure Functions Core Tools' ignored `local.settings.json`; never add secrets to it
 in the repository. The Function expects Key Vault references for the Neon URL and Ignite API key in Azure.
+
+The Function selects a concrete Ignite API template from configured filename hints; `mode=auto` is the processing-mode
+setting, not a template name. The isolated Event Grid and template-routing tests run locally without Azure credentials
+or Function Core Tools:
+`python -m pytest -q functions/payment_ingestion/tests` from the repository root. Blob Storage event `topic` values
+identify the Storage account resource; the Event Grid system topic resource ID remains separate service metadata.
