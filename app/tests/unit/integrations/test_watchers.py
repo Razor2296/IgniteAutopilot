@@ -188,13 +188,26 @@ async def test_scheduled_routine_runs_steps_in_order_once_per_slot_and_catches_u
 
 @pytest.mark.asyncio
 async def test_scheduled_step_reports_a_cloud_node_that_never_connected(tmp_path, monkeypatch):
-    """A step whose server is still not connected after every try is reported; the next step still runs."""
+    """A missing prerequisite is reported and dependent scheduled steps do not run."""
     monkeypatch.setattr(watchers, "SCHEDULE_RETRY_SECONDS", 0)
     host = _StepHost({"documents__reconcile_flow": [("Reconciliation: 1 matched", False)]}, missing=("payments__process_payment_inbox",))
     routine = watchers.ScheduledRoutine(_FakeActivity(), host, WatchState(tmp_path / "s.json"), "r",
                                         {"at": ["00:00"], "steps": ["payments__process_payment_inbox", "documents__reconcile_flow"]})
     assert await routine.poll_once() == 1
-    assert host.calls == ["documents__reconcile_flow"] and routine.activity.records[0].detail.startswith("✖ payments__process_payment_inbox")
+    assert host.calls == [] and routine.activity.records[0].detail.startswith("✖ payments__process_payment_inbox")
+
+
+@pytest.mark.asyncio
+async def test_scheduled_step_stops_dependents_after_retries_are_exhausted(tmp_path, monkeypatch):
+    """A failed intake is retried, then reconciliation is skipped to avoid running on stale inputs."""
+    monkeypatch.setattr(watchers, "SCHEDULE_RETRY_SECONDS", 0)
+    host = _StepHost({"payments__process_payment_inbox": [("Connection closed", True)] * 3,
+                      "documents__reconcile_flow": [("Reconciliation: 1 matched", False)]})
+    routine = watchers.ScheduledRoutine(_FakeActivity(), host, WatchState(tmp_path / "s.json"), "r",
+                                        {"at": ["00:00"], "steps": ["payments__process_payment_inbox", "documents__reconcile_flow"]})
+    assert await routine.poll_once() == 1
+    assert host.calls == ["payments__process_payment_inbox"] * 3
+    assert "Connection closed" in routine.activity.records[0].detail
 
 
 def test_schedule_times_come_from_settings():

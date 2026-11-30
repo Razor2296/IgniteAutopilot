@@ -384,24 +384,24 @@ class ScheduledRoutine:
             return None
         return slot
 
-    async def _run_step(self, step: str) -> str:
-        """Run one step with retries; returns its output line (errors are reported, never raised)."""
+    async def _run_step(self, step: str) -> tuple[str, bool]:
+        """Run one step with retries and report whether dependent steps may continue."""
         detail = ""
         for attempt in range(1, SCHEDULE_STEP_ATTEMPTS + 1):
             tool = self.host.tool(step)
             if tool is None:
                 detail = tr("watch_not_connected", tool=step)
             elif needs_approval(tool.risk, approve_for_me=False):
-                return tr("watch_needs_approval", tool=step, risk=tool.risk.value)
+                return tr("watch_needs_approval", tool=step, risk=tool.risk.value), False
             else:
                 text, is_error = await self.host.call(step, {})
                 if not is_error:
-                    return text if text.strip() and text != NO_OUTPUT else ""
+                    return (text if text.strip() and text != NO_OUTPUT else ""), True
                 detail = text[:300]
             logger.warning("Scheduled step %s failed (try %d/%d): %s", step, attempt, SCHEDULE_STEP_ATTEMPTS, detail)
             if attempt < SCHEDULE_STEP_ATTEMPTS:
                 await asyncio.sleep(SCHEDULE_RETRY_SECONDS)
-        return f"✖ {step}: {detail}"
+        return f"✖ {step}: {detail}", False
 
     async def poll_once(self) -> int:
         """Run every step when a scheduled time has come; record one activity with their outputs."""
@@ -410,7 +410,13 @@ class ScheduledRoutine:
         if slot is None:
             return 0
         logger.info("Scheduled routine %s runs for %s", self.key, f"{slot:%Y-%m-%d %H:%M}")
-        outputs = [await self._run_step(step) for step in self.steps]
+        outputs = []
+        for step in self.steps:
+            output, succeeded = await self._run_step(step)
+            outputs.append(output)
+            if not succeeded:
+                logger.error("Scheduled routine %s stopped after required step %s failed", self.key, step)
+                break
         self.state.data[self.key] = datetime.now().isoformat()
         self.state.save()
         detail = "\n\n".join(text for text in outputs if text) or tr("schedule_nothing_new")

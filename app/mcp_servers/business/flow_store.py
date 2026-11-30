@@ -286,6 +286,19 @@ def reconcilable_documents(conn: psycopg.Connection, batch_id: str | None = None
     ).fetchall()
 
 
+def pending_blob_documents(conn: psycopg.Connection, batch_id: str | None = None) -> list[dict[str, Any]]:
+    """Blob uploads in this batch that have not reached a terminal extraction state."""
+    return conn.execute(
+        """select d.id, d.file_name, d.status,
+                  (select e.status from ignite_flow.event_deliveries e where e.document_id=d.id order by e.received_at desc limit 1) as event_status
+           from ignite_flow.documents d
+           where d.blob_name <> '' and d.status in ('received', 'failed')
+             and (%(batch)s::uuid is null or d.batch_id = %(batch)s::uuid)
+           order by d.created_at""",
+        {"batch": batch_id},
+    ).fetchall()
+
+
 def register_source(conn: psycopg.Connection, kind: str, location: str, label: str, role: str = "payments") -> str:
     """Add (or re-enable) a reconciliation source owned by the user and return its id.
 
@@ -308,7 +321,8 @@ def list_sources(conn: psycopg.Connection, enabled_only: bool = True) -> list[di
     ).fetchall()
 
 
-def save_run(conn: psycopg.Connection, run: dict[str, Any], source_ids: list[str], matches: list[dict[str, Any]]) -> str:
+def save_run(conn: psycopg.Connection, run: dict[str, Any], source_ids: list[str], matches: list[dict[str, Any]],
+             completed_document_ids: list[str] | None = None) -> str:
     """Store a reconciliation run, the sources it used and every outcome row; returns the run id."""
     row = conn.execute(
         """insert into ignite_flow.reconciliation_runs
@@ -330,9 +344,9 @@ def save_run(conn: psycopg.Connection, run: dict[str, Any], source_ids: list[str
             {"invoice_document_id": None, "invoice_source_id": None, "payment_document_id": None, "payment_source_id": None, "score": 0,
              "invoice_number": "", "invoice_total": None, "payment_amount": None, "payment_reference": "", "reasons": "", **match, "run_id": run_id},
         )
-    matched_docs = [m[key] for m in matches if m["outcome"] == "matched" for key in ("invoice_document_id", "payment_document_id") if m.get(key)]
-    if matched_docs:
-        conn.execute("update ignite_flow.documents set status = 'reconciled', updated_at = now() where id = any(%s)", (matched_docs,))
+    if run.get("status", "done") == "done" and completed_document_ids:
+        conn.execute("update ignite_flow.documents set status = 'reconciled', updated_at = now() where id = any(%s)",
+                     (completed_document_ids,))
     return run_id
 
 

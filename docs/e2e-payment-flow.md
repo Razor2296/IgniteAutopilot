@@ -68,14 +68,14 @@ payment keywords accepted by the inbox filter. Send the email only after the mai
 4. **Wait for the next schedule window.** Keep the PC and Autopilot running until the next of the six configured
    windows (03:00, 08:00, 12:00, 16:00, 19:00, 00:00 PC time). This invokes the cloud `payments__process_payment_inbox`
    tool, wakes the ACA app if it has scaled to zero, validates the message and uploads accepted files to Blob Storage.
-5. **Wait for asynchronous extraction.** Event Grid and the Function run after Blob upload. Before judging the
-   reconciliation result, use the read-only `flow_status` tool and the SQL queries in
-   [`../app/dbt_objects/sql/conciliacion_pagos/payment-flow-observability.sql`](../app/dbt_objects/sql/conciliacion_pagos/payment-flow-observability.sql) to confirm both Event Grid deliveries
-   are `completed` and both documents are `extracted`. The schedule can reach its reconciliation step before the
-   asynchronous Function finishes; for this first E2E, run reconciliation again after those conditions are true.
-6. **Reconcile on the desktop.** Run `documents__reconcile_flow` (or invoke on-demand reconciliation again). Review
-   the Neon batch/run rows and the generated report. With successful extraction, the receipt should match the invoice
-   by amount, reference, counterparty and date; the report remains the authoritative result.
+5. **Wait and reconcile on the desktop.** The scheduled routine invokes `documents__reconcile_flow` after intake.
+   Reconciliation waits up to 10 minutes for pending Blob/Event Grid extractions, then records a `waiting` run rather
+   than reconciling a partial batch. Check `flow_status` and the SQL queries in
+   [`../app/dbt_objects/sql/conciliacion_pagos/payment-flow-observability.sql`](../app/dbt_objects/sql/conciliacion_pagos/payment-flow-observability.sql)
+   for delivery and extraction status. A completed run records every evaluated document, including unmatched and
+   unusable documents; the report shows the match, review, pending, unidentified and missing-data outcomes. If a
+   delivery fails or the bounded wait expires, fix that cause and invoke reconciliation once for the same batch; the
+   SHA-256/message idempotency prevents duplicate extraction.
 7. **Repeat once for idempotency.** Re-run inbox processing without changing the email. It should not create a second
    extraction for the same message/attachment SHA-256. Compare `times_received`, event `attempt`, and extraction row
    counts. Do not send repeated copies unless specifically testing duplicate-file behavior.
@@ -90,8 +90,9 @@ separate failure path and should be empty for this clean run.
 
 Investigate a delay in this order: desktop schedule/Autopilot logs → ACA `/health` and container logs → Blob object
 metadata → Event Grid delivery metrics/dead-letter container → Function invocation logs → Neon event/status rows →
-Ignite API job status/logs → desktop reconciliation source reads. Run 2–3 sequential sample pairs first; only after
-those pass should the POC increase concurrency.
+Ignite API job status/logs → desktop reconciliation source reads. The scheduled routine stops after a failed
+prerequisite, so it never reports downstream reconciliation as complete when intake failed. Run 2–3 sequential sample
+pairs first; only after those pass should the POC increase concurrency.
 
 ## POC boundaries
 

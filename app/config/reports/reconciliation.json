@@ -7,6 +7,7 @@
       "unidentified": "Unidentified payments",
       "bank_charges": "Bank charges",
       "no_charge": "No amount due",
+      "needs_data": "Needs data",
       "rules": "Criteria",
       "validation": "Validation"
     },
@@ -51,6 +52,7 @@
       "Detail",
       "File"
     ],
+    "needs_data_header": ["File", "Document type", "What is missing"],
     "no_charge_header": [
       "Invoice",
       "Issuer",
@@ -129,6 +131,7 @@
     "pending_line": "⏳ Pending: {number} · {issuer} · {total} {currency}",
     "bank_line": "🏦 Bank charge: {detail} · {amount} on {date}",
     "no_charge_line": "∅ No amount due: {number} · {issuer} · 0.00 {currency}",
+    "needs_data_line": "⚠ {count} document(s) need extracted data before they can participate in reconciliation.",
     "waiting": "Reconciliation on hold: missing {missing}.",
     "deferred": "Reconciliation waits for your PC: it crosses with {sources}, which only the desktop can read.",
     "missing_invoices": "invoices",
@@ -143,6 +146,7 @@
       "unidentified": "Pagos sin identificar",
       "bank_charges": "Gastos bancarios",
       "no_charge": "Sin importe",
+      "needs_data": "Falta información",
       "rules": "Criterios",
       "validation": "Validación"
     },
@@ -187,6 +191,7 @@
       "Detalle",
       "Archivo"
     ],
+    "needs_data_header": ["Archivo", "Tipo de documento", "Dato faltante"],
     "no_charge_header": [
       "Factura",
       "Emisor",
@@ -265,6 +270,7 @@
     "pending_line": "⏳ Pendiente: {number} · {issuer} · {total} {currency}",
     "bank_line": "🏦 Gasto bancario: {detail} · {amount} del {date}",
     "no_charge_line": "∅ Sin importe a pagar: {number} · {issuer} · 0.00 {currency}",
+    "needs_data_line": "⚠ {count} documento(s) necesitan datos extraídos antes de participar en la conciliación.",
     "waiting": "Conciliación en espera: faltan {missing}.",
     "deferred": "La conciliación espera a tu PC: cruza con {sources}, que solo el escritorio puede leer.",
     "missing_invoices": "facturas",

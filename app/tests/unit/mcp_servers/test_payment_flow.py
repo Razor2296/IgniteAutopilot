@@ -379,6 +379,7 @@ def test_the_cloud_node_leaves_local_sources_to_the_pc(monkeypatch):
     erp = {"id": "s1", "kind": "database", "location": "sqlserver:IgniteConciliacion.rpt.rpt_facturas_para_conciliar", "label": "", "role": "invoices"}
     neon = {"id": "s2", "kind": "database", "location": "neon:rpt_conciliacion.rpt_flow_documentos", "label": "", "role": "payments"}
     monkeypatch.setattr(flow_store, "list_sources", lambda conn: [erp, neon])
+    monkeypatch.setattr(flow_store, "pending_blob_documents", lambda conn, batch: [])
     monkeypatch.setattr(flow_store, "reconcilable_documents", lambda conn, batch: pytest.fail("the cloud must not reconcile without the ERP"))
     text = asyncio.run(documents_server.reconcile_in_flow(FakeConn(), None, {"documents": {}}))
     assert text.startswith("Reconciliation waits for your PC") and "rpt_facturas_para_conciliar" in text
@@ -386,6 +387,91 @@ def test_the_cloud_node_leaves_local_sources_to_the_pc(monkeypatch):
     monkeypatch.setenv("AUTOPILOT_FLOW_READS_LOCAL_SOURCES", "true")
     documents_server.get_settings.cache_clear()
     assert documents_server.unreachable_sources([erp]) == []
+
+
+def test_end_to_end_reconciliation_completes_batch_and_tracks_unusable_documents(tmp_path, monkeypatch):
+    """A batch-specific run waits for no remote work, matches available evidence, and records a receipt missing its amount."""
+    source = {"id": "source-1", "kind": "database", "location": "neon:payments.bank", "label": "Bank", "role": "payments"}
+    invoice_doc = {"id": "doc-invoice", "file_name": "invoice.txt", "doc_kind": "factura", "rows": [{
+        "Numero_Factura": "FAC-2026-001", "Fecha_Factura": "01/11/2026", "Emisor": "Demo SAC", "Importe_Total": "1180.00", "Moneda": "PEN",
+    }]}
+    receipt_doc = {"id": "doc-receipt", "file_name": "receipt.txt", "doc_kind": "comprobante_pago", "rows": [{
+        "Referencia_Pago": "PAGO-FAC-2026-001", "Monto_Total": "NO_ENCONTRADO",
+    }]}
+    payment = reconciliation.Payment(1180.0, reconciliation.parse_date("02/11/2026"), "FAC-2026-001 Demo SAC",
+                                     "PAGO-FAC-2026-001", "egreso", "Bank [source]")
+    monkeypatch.setattr(flow_store, "list_sources", lambda conn: [source])
+    monkeypatch.setattr(flow_store, "pending_blob_documents", lambda conn, batch: [])
+    monkeypatch.setattr(flow_store, "reconcilable_documents", lambda conn, batch: [invoice_doc, receipt_doc] if batch == "batch-1" else [])
+    monkeypatch.setattr(documents_server, "read_source", lambda source, ledger: ([], [payment]))
+    report = tmp_path / "reconciliation.xlsx"
+    monkeypatch.setattr(documents_server, "default_report", lambda language="": report)
+    runs, batches = [], []
+    monkeypatch.setattr(flow_store, "save_run", lambda conn, run, source_ids, matches, completed_document_ids=None:
+                        runs.append((run, source_ids, matches, completed_document_ids)))
+    monkeypatch.setattr(flow_store, "close_batch", lambda conn, batch_id, status: batches.append((batch_id, status)))
+
+    summary = asyncio.run(documents_server.reconcile_in_flow(FakeConn(), "batch-1", {"documents": {}}))
+
+    assert "1 matched" in summary
+    assert report.is_file()
+    run, source_ids, matches, completed_ids = runs[0]
+    assert run["batch_id"] == "batch-1" and run["status"] == "done"
+    assert source_ids == ["source-1"] and completed_ids == ["doc-invoice", "doc-receipt"]
+    assert {item["outcome"] for item in matches} >= {"matched", "unusable"}
+    assert any(item["outcome"] == "unusable" and "Monto_Total" in item["reasons"] for item in matches)
+    assert batches == [("batch-1", "reconciled")]
+
+
+def test_blob_event_wait_reports_pending_or_terminal_failure(monkeypatch):
+    """Event Grid documents stay out of reconciliation until extraction completes or the bounded wait expires."""
+    states = [[{"id": "d1", "file_name": "invoice.pdf", "status": "received", "event_status": "processing"}],
+              [{"id": "d1", "file_name": "invoice.pdf", "status": "received", "event_status": "dead_lettered"}]]
+    monkeypatch.setattr(flow_store, "pending_blob_documents", lambda conn, batch: states.pop(0))
+    monkeypatch.setattr(documents_server, "BLOB_EVENT_WAIT_SECONDS", 0)
+    timeout = asyncio.run(documents_server.wait_for_blob_extractions(FakeConn(), "batch-1"))
+    assert timeout["state"] == "timeout" and timeout["documents"][0]["file_name"] == "invoice.pdf"
+    failed = asyncio.run(documents_server.wait_for_blob_extractions(FakeConn(), "batch-1"))
+    assert failed["state"] == "failed"
+
+
+def test_reconciliation_does_not_silently_ignore_a_registered_source_error(monkeypatch):
+    """An unreadable source creates a visible waiting run instead of matching against incomplete data."""
+    source = {"id": "source-1", "kind": "database", "location": "sqlserver:ERP.ap.invoices", "label": "ERP", "role": "invoices"}
+    monkeypatch.setattr(flow_store, "list_sources", lambda conn: [source])
+    monkeypatch.setattr(flow_store, "pending_blob_documents", lambda conn, batch: [])
+    monkeypatch.setattr(flow_store, "reconcilable_documents", lambda conn, batch: [])
+
+    def unreadable(source, ledger):
+        """Simulate a source connector failure after its registry record was loaded."""
+        raise ValueError("source schema does not match")
+
+    monkeypatch.setattr(documents_server, "read_source", unreadable)
+    runs = []
+    monkeypatch.setattr(flow_store, "save_run", lambda conn, run, source_ids, matches, completed_document_ids=None:
+                        runs.append((run, source_ids)))
+    result = asyncio.run(documents_server.reconcile_in_flow(FakeConn(), "batch-1", {"documents": {}}))
+    assert result.startswith("Reconciliation on hold because registered sources could not be read")
+    assert runs[0][0]["status"] == "waiting" and runs[0][0]["batch_id"] == "batch-1"
+    assert runs[0][1] == ["source-1"]
+
+
+def test_waiting_run_persists_unusable_receipt_outcome(monkeypatch):
+    """A receipt with no amount remains visible in Neon even when there is not enough evidence to match anything."""
+    receipt = {"id": "doc-receipt", "file_name": "receipt.txt", "doc_kind": "comprobante_pago",
+               "rows": [{"Monto_Total": "NO_ENCONTRADO"}]}
+    monkeypatch.setattr(flow_store, "list_sources", lambda conn: [])
+    monkeypatch.setattr(flow_store, "pending_blob_documents", lambda conn, batch: [])
+    monkeypatch.setattr(flow_store, "reconcilable_documents", lambda conn, batch: [receipt])
+    runs = []
+    monkeypatch.setattr(flow_store, "save_run", lambda conn, run, source_ids, matches, completed_document_ids=None:
+                        runs.append((run, matches, completed_document_ids)))
+
+    summary = asyncio.run(documents_server.reconcile_in_flow(FakeConn(), "batch-1", {"documents": {}}))
+
+    assert "missing invoices" in summary and "Monto_Total" in runs[0][1][0]["reasons"]
+    assert runs[0][0]["status"] == "waiting" and runs[0][2] is None
+    assert runs[0][1][0]["outcome"] == "unusable"
 
 
 def test_reconcile_pending_runs_only_for_new_documents_and_reports_once(monkeypatch):
@@ -576,6 +662,7 @@ def test_shared_schema_relations():
         assert relation in ddl, relation
     assert "sha256         text not null unique" in ddl and "create or replace view ignite_flow.v_batch_summary" in ddl
     assert "create table if not exists ignite_flow.mailbox_state" in ddl and "create table if not exists ignite_flow.flow_leases" in ddl
+    assert "check (status in ('done', 'failed', 'waiting'))" in ddl and "'unusable'" in ddl
 
 
 def test_flow_runs_as_a_watcher_and_the_agent_knows_it():

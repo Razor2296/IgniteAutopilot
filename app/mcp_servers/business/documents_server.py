@@ -91,6 +91,12 @@ EXTERNAL_BATCH = module_value("documents_server", "external_batch")
 SOURCE_ROW_LIMIT = module_value("documents_server", "source_row_limit")
 """Rows read from a database reconciliation source."""
 
+BLOB_EVENT_WAIT_SECONDS = module_value("documents_server", "blob_event_wait_seconds")
+"""Maximum time a desktop reconciliation waits for asynchronous Blob/Event Grid extraction."""
+
+BLOB_EVENT_POLL_SECONDS = module_value("documents_server", "blob_event_poll_seconds")
+"""Interval between checks for asynchronous Blob/Event Grid extraction completion."""
+
 SQL_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,62}")
 """Plain SQL identifier (SQLite table names cannot be bound as parameters)."""
 
@@ -414,6 +420,9 @@ def write_report(result: dict[str, list[Any]], target: Path, validation: tuple[l
     if result.get("no_charge"):
         sheets[names["no_charge"]] = (text["no_charge_header"],
                                       [[i.number, i.issuer, _fmt_date(i.issued), i.total, i.currency, i.source] for i in result["no_charge"]])
+    if result.get("unusable"):
+        sheets[names["needs_data"]] = (text["needs_data_header"],
+                                        [[item["file_name"], item["doc_kind"], item["reason"]] for item in result["unusable"]])
     sheets[names["rules"]] = (text["rules_header"], text["rules"])
     if validation is not None:
         validated, missing = validation
@@ -477,6 +486,8 @@ def summarize(result: dict[str, list[Any]], report: Path, validation: tuple[list
         lines.append(text["bank_line"].format(detail=p.text or p.reference, amount=money(p.amount), date=_fmt_date(p.paid)))
     for i in result.get("no_charge", [])[:10]:
         lines.append(text["no_charge_line"].format(number=i.number or i.source, issuer=i.issuer, currency=i.currency))
+    if result.get("unusable"):
+        lines.append(text["needs_data_line"].format(count=len(result["unusable"])))
     return "\n".join(lines)
 
 
@@ -993,6 +1004,23 @@ def read_source(source: dict[str, Any], ledger_entries: list[dict[str, Any]]) ->
     return [], reconciliation.payments_from_table(rows, label)
 
 
+async def wait_for_blob_extractions(conn: Any, batch_id: str | None) -> dict[str, Any]:
+    """Wait for Event Grid documents to extract, or report timeout/failure without starting a partial reconciliation."""
+    wait_seconds = min(BLOB_EVENT_WAIT_SECONDS, max(0, get_settings().max_tool_timeout_seconds - FLOW_LEASE_MARGIN_SECONDS))
+    deadline = asyncio.get_running_loop().time() + wait_seconds
+    while True:
+        pending = await asyncio.to_thread(flow_store.pending_blob_documents, conn, batch_id)
+        if not pending:
+            return {"state": "completed", "documents": []}
+        terminal = [doc for doc in pending if doc["status"] == "failed" or doc.get("event_status") == "dead_lettered"]
+        if terminal:
+            return {"state": "failed", "documents": terminal}
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            return {"state": "timeout", "documents": pending}
+        await asyncio.sleep(min(BLOB_EVENT_POLL_SECONDS, remaining))
+
+
 def read_sqlserver_table(target: str) -> list[list[Any]]:
     """Rows (header first) of `<database>.<schema>.<table or view>` on the local SQL Server, read-only.
 
@@ -1048,6 +1076,28 @@ def read_database_table(location: str) -> list[list[Any]]:
 
 async def reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, Any], allow_future: bool = False,
                             language: str = "") -> str:
+    """Log unexpected failures with a reference and return a useful MCP error instead of the SDK's generic message."""
+    try:
+        return await _reconcile_in_flow(conn, batch_id, ledger, allow_future, language)
+    except ToolError:
+        raise
+    except Exception as exc:
+        error_id = uuid.uuid4().hex[:12]
+        logger.exception("Payment reconciliation pipeline failed (ref=%s, batch_id=%s)", error_id, batch_id or "all pending")
+        raise ToolError(f"Reconciliation failed (reference {error_id}); inspect Autopilot logs for the detailed exception.") from exc
+
+
+def unusable_outcomes(documents: list[dict[str, str]]) -> list[dict[str, Any]]:
+    """Build persisted outcomes for payment documents whose extracted fields cannot support matching."""
+    return [
+        {"outcome": "unusable", "invoice_document_id": item["document_id"] if item["doc_kind"] == "factura" else None,
+         "payment_document_id": item["document_id"] if item["doc_kind"] != "factura" else None, "reasons": item["reason"]}
+        for item in documents
+    ]
+
+
+async def _reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, Any], allow_future: bool = False,
+                             language: str = "") -> str:
     """Reconcile the flow's invoices against its payment documents and the user's sources; store run and matches in Neon.
     Payments dated after today go to review unless `allow_future`; the report and summary are English unless `language` is 'es'
     (match reasons are always stored in English)."""
@@ -1056,9 +1106,21 @@ async def reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, A
     unreachable = unreachable_sources(sources)
     if unreachable:
         return text["deferred"].format(sources=", ".join(unreachable))
-    documents = await asyncio.to_thread(flow_store.reconcilable_documents, conn, None)
+    blob_state = await wait_for_blob_extractions(conn, batch_id)
+    if blob_state["state"] != "completed":
+        files = ", ".join(doc["file_name"] for doc in blob_state["documents"][:8])
+        if blob_state["state"] == "failed":
+            summary = f"Reconciliation waiting: extraction failed for {files}. Check the Event Grid/Function delivery and retry the batch."
+        else:
+            summary = f"Reconciliation waiting: Blob/Event Grid extraction is still pending for {files}. The batch was not partially reconciled."
+        await asyncio.to_thread(flow_store.save_run, conn, {
+            "batch_id": batch_id, "status": "waiting", "summary": summary[:4000],
+        }, [str(source["id"]) for source in sources], [])
+        return summary
+    documents = await asyncio.to_thread(flow_store.reconcilable_documents, conn, batch_id)
     labels: dict[str, str] = {}
     invoices, payments = [], []
+    unusable: list[dict[str, str]] = []
     for doc in documents:
         label = f"{doc['file_name']} [{str(doc['id'])[:8]}]"
         labels[label] = str(doc["id"])
@@ -1067,38 +1129,76 @@ async def reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, A
             invoice = reconciliation.invoice_from_rows(rows, label)
             if invoice and invoice.amounts:
                 invoices.append(invoice)
+            else:
+                unusable.append({"document_id": str(doc["id"]), "file_name": doc["file_name"], "doc_kind": doc["doc_kind"],
+                                 "reason": "No readable invoice total was extracted."})
         elif doc["doc_kind"] == "estado_cuenta":
-            payments.extend(reconciliation.payments_from_statement(rows, label))
+            found = reconciliation.payments_from_statement(rows, label)
+            payments.extend(found)
+            if not found:
+                unusable.append({"document_id": str(doc["id"]), "file_name": doc["file_name"], "doc_kind": doc["doc_kind"],
+                                 "reason": "No payment movements with readable amounts were extracted."})
         elif doc["doc_kind"] == "comprobante_pago":
-            payments.extend(reconciliation.payments_from_receipt(rows, label))
+            found = reconciliation.payments_from_receipt(rows, label)
+            payments.extend(found)
+            if not found:
+                unusable.append({"document_id": str(doc["id"]), "file_name": doc["file_name"], "doc_kind": doc["doc_kind"],
+                                 "reason": "No readable Monto_Total was extracted from this receipt."})
         elif doc["doc_kind"] == "pagos_excel":
             try:
-                payments.extend(reconciliation.payments_from_table([r.get("_row", []) for r in rows], label))
+                found = reconciliation.payments_from_table([r.get("_row", []) for r in rows], label)
+                payments.extend(found)
+                if not found:
+                    unusable.append({"document_id": str(doc["id"]), "file_name": doc["file_name"], "doc_kind": doc["doc_kind"],
+                                     "reason": "No payment rows with readable amounts were extracted."})
             except ValueError as exc:
                 logger.info("Payment table %s skipped: %s", label, exc)
+                unusable.append({"document_id": str(doc["id"]), "file_name": doc["file_name"], "doc_kind": doc["doc_kind"],
+                                 "reason": str(exc)})
     source_ids: dict[str, str] = {}
     registered: list[reconciliation.Invoice] = []
     source_payments: list[reconciliation.Payment] = []
+    used_source_ids: set[str] = set()
+    source_errors: list[str] = []
     for source in sources:
         try:
             found_invoices, found_payments = await asyncio.to_thread(read_source, source, list(ledger["documents"].values()))
         except (ToolError, ValueError) as exc:
-            logger.warning("Source %s skipped: %s", source["location"], exc)
+            logger.exception("Reconciliation source %s could not be read", source["label"] or source["location"])
+            source_errors.append(f"{source['label'] or source['location']}: {type(exc).__name__}")
             continue
+        used_source_ids.add(str(source["id"]))
         for item in [*found_invoices, *found_payments]:
             source_ids[item.source] = str(source["id"])
         registered += found_invoices
         source_payments += found_payments
-    validated, not_registered = reconciliation.validate_invoices(invoices, registered) if registered else ([], [])
-    if registered:
+    if source_errors:
+        summary = "Reconciliation on hold because registered sources could not be read: " + "; ".join(source_errors[:8])
+        if unusable:
+            summary += "\n" + text["needs_data_line"].format(count=len(unusable))
+        await asyncio.to_thread(flow_store.save_run, conn, {
+            "batch_id": batch_id, "status": "waiting", "summary": summary[:4000],
+        }, sorted({str(source["id"]) for source in sources}), unusable_outcomes(unusable))
+        return summary
+    has_invoice_source = any(source.get("role") == "invoices" for source in sources)
+    validated, not_registered = reconciliation.validate_invoices(invoices, registered) if has_invoice_source else ([], [])
+    if has_invoice_source:
         for pair in validated:
             labels[pair["registered"].source] = labels.get(pair["extracted"].source, "")
-        invoices = registered + not_registered
+        invoices = registered
     payments = reconciliation.dedupe_payments(source_payments + payments)
     if not invoices or not payments:
-        return text["waiting"].format(missing=text["missing_invoices"] if not invoices else text["missing_payments"])
+        missing = [text[key] for key, absent in (("missing_invoices", not invoices), ("missing_payments", not payments)) if absent]
+        summary = text["waiting"].format(missing=" and ".join(missing))
+        if unusable:
+            summary += "\n" + text["needs_data_line"].format(count=len(unusable))
+        await asyncio.to_thread(flow_store.save_run, conn, {
+            "batch_id": batch_id, "status": "waiting", "summary": summary[:4000],
+        }, sorted(used_source_ids), unusable_outcomes(unusable))
+        return summary
     result = reconciliation.reconcile(invoices, payments, 0.01, 60, allow_future=allow_future,
                                       bank_charge_words=get_settings().bank_charge_keywords)
+    result["unusable"] = unusable
     report = write_report(result, default_report(language), (validated, not_registered) if registered else None, language)
 
     def invoice_refs(invoice: reconciliation.Invoice) -> dict[str, Any]:
@@ -1121,12 +1221,12 @@ async def reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, A
     ] + [
         {"outcome": "validated", "reasons": ", ".join(pair["reasons"]), **invoice_refs(pair["registered"]),
          "invoice_document_id": labels.get(pair["extracted"].source) or None} for pair in validated
-    ] + [{"outcome": "not_in_registry", **invoice_refs(i)} for i in not_registered]
+    ] + [{"outcome": "not_in_registry", **invoice_refs(i)} for i in not_registered] + unusable_outcomes(unusable)
     summary = summarize(result, report, (validated, not_registered) if registered else None, language)
     await asyncio.to_thread(flow_store.save_run, conn, {
-        "batch_id": batch_id, "matched": len(result["matched"]), "review": len(result["review"]), "pending": len(result["pending"]),
+        "batch_id": batch_id, "status": "done", "matched": len(result["matched"]), "review": len(result["review"]), "pending": len(result["pending"]),
         "unidentified": len(result["unidentified"]), "report_path": str(report), "summary": summary[:4000],
-    }, sorted(set(source_ids.values())), matches)
+    }, sorted(used_source_ids), matches, [str(doc["id"]) for doc in documents])
     if batch_id:
         await asyncio.to_thread(flow_store.close_batch, conn, batch_id, "reconciled")
     return summary
@@ -1245,16 +1345,23 @@ async def reconcile_flow(batch_id: str = "", allow_future_payments: bool = False
     when the user explicitly says those dates are right (e.g. scheduled transfers). The Excel report and the summary are
     in English; pass language='es' only when the user asks for the result in Spanish.
     """
-    async with _flow_lock:
-        conn = await asyncio.to_thread(open_flow)
-        try:
-            async with flow_lease(conn) as taken:
-                if not taken:
-                    holder = await asyncio.to_thread(flow_store.lease_holder, conn, FLOW_LEASE)
-                    raise ToolError(f"A payment-flow pass is running on {holder}; try again in a few minutes.")
-                return await reconcile_in_flow(conn, batch_id or None, load_ledger(), allow_future_payments, language)
-        finally:
-            conn.close()
+    try:
+        async with _flow_lock:
+            conn = await asyncio.to_thread(open_flow)
+            try:
+                async with flow_lease(conn) as taken:
+                    if not taken:
+                        holder = await asyncio.to_thread(flow_store.lease_holder, conn, FLOW_LEASE)
+                        raise ToolError(f"A payment-flow pass is running on {holder}; try again in a few minutes.")
+                    return await reconcile_in_flow(conn, batch_id or None, load_ledger(), allow_future_payments, language)
+            finally:
+                conn.close()
+    except ToolError:
+        raise
+    except Exception as exc:
+        error_id = uuid.uuid4().hex[:12]
+        logger.exception("reconcile_flow failed (ref=%s, batch_id=%s)", error_id, batch_id or "all pending")
+        raise ToolError(f"Reconciliation failed (reference {error_id}); inspect Autopilot logs for the detailed exception.") from exc
 
 
 @server.tool(annotations=REVERSIBLE_WRITE)

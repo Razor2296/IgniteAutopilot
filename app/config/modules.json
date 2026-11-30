@@ -294,6 +294,8 @@
     "inbox_batch": 5,
     "external_batch": 20,
     "source_row_limit": 5000,
+    "blob_event_wait_seconds": 600,
+    "blob_event_poll_seconds": 5,
     "flow_lease_margin_seconds": 300,
     "document_types": {
       "factura": [
