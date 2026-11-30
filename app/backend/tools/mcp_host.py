@@ -393,6 +393,7 @@ class MCPHost:
                                 async with asyncio.timeout(REMOTE_CONNECT_TIMEOUT_SECONDS + REMOTE_RECONNECT_RETRY_SECONDS):
                                     await conn.ready.wait()
                             except TimeoutError:
+                                logger.error("Remote MCP reconnect timed out for %s", qualified_name)
                                 return f"Tool {qualified_name} failed: remote MCP reconnect timed out", True
                         if conn.session is None:
                             return f"Tool {qualified_name} failed: remote MCP did not reconnect", True
