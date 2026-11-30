@@ -63,6 +63,7 @@ def test_remote_mode_moves_the_payment_intake_to_the_cloud(monkeypatch):
     assert payments["headers"]["X-Autopilot-Token"] == "{secret:AUTOPILOT_CLOUD_TOKEN}"
     assert settings.SECRET_ENV_TO_VAULT["AUTOPILOT_CLOUD_TOKEN"] == "AUTOPILOT-ENGINE-TOKEN"
     assert payments["tool_timeout_seconds"] < 240, "Container Apps ingress cuts requests at 240 s"
+    assert payments["retry_tools"] == ["process_payment_inbox"], "only the idempotent inbox pass may auto-retry after reconnect"
     assert "watch" not in payments, "the intake runs only at the scheduled times or on demand (owner decision 2026-11-11)"
     assert documents["exclude_tools"] == ["process_payment_inbox"]
     assert [w["tool"] for w in documents["watch"]] == ["process_inbox", "contracts_due"]

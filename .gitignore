@@ -11,3 +11,5 @@ dist/
 release/
 *.spec
 *.log
+docs/e2e/fixtures/DUPLICADO_*.txt
+docs/e2e/fixtures/E2E_LOCAL_*.txt

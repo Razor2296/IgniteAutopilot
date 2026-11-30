@@ -36,7 +36,8 @@
       "url": "{cloud}/mcp/documents",
       "headers": {"X-Autopilot-Token": "{secret:AUTOPILOT_CLOUD_TOKEN}"},
       "tools": ["process_payment_inbox"],
-      "tool_timeout_seconds": 220
+      "tool_timeout_seconds": 239,
+      "retry_tools": ["process_payment_inbox"]
     }
   },
   "schedules": {

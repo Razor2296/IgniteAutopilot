@@ -1,8 +1,12 @@
 """MCP host helpers: tool name qualification, result flattening and child env isolation."""
 
 import asyncio
+import json
 import logging
+from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 from backend.core.schemas import Risk, ToolInfo
 from backend.core.settings import get_settings
@@ -57,6 +61,67 @@ def test_remote_servers_connect_in_the_background_and_retry(monkeypatch):
 
     assert asyncio.run(scenario()) is True, "the engine starts before the cloud node answers"
     assert attempts.count("payments") == 3 and sorted(closed) == ["payments", "workspace"]
+
+
+@pytest.mark.asyncio
+async def test_remote_transport_failure_reconnects_and_retries_only_configured_idempotent_tool(monkeypatch):
+    """A stale payment session is reopened by its owner and the idempotent inbox call gets one retry."""
+    monkeypatch.setattr(mcp_host, "REMOTE_CONNECT_TIMEOUT_SECONDS", 1)
+    opened, calls = [], []
+
+    class StaleSession:
+        """Represent a persistent HTTP session closed by the cloud host."""
+
+        async def call_tool(self, name, arguments):
+            """Fail the first remote call without simulating execution."""
+            calls.append(name)
+            raise ConnectionError("Connection closed")
+
+    class LiveSession:
+        """Represent the replacement remote session."""
+
+        async def call_tool(self, name, arguments):
+            """Return a successful inbox result after reconnection."""
+            calls.append(name)
+            return SimpleNamespace(content=[SimpleNamespace(type="text", text="processed")], is_error=False)
+
+    async def fake_open(self, conn):
+        """Replace the failed session and publish its tool after each reconnect."""
+        opened.append(conn.server_id)
+        conn.session = StaleSession() if len(opened) == 1 else LiveSession()
+        conn.tools = [ToolInfo(server=conn.server_id, name="process_payment_inbox",
+                               qualified_name="payments__process_payment_inbox", risk=Risk.WRITE)]
+
+    async def fake_close(self, conn):
+        """Close the current fake session and clear readiness."""
+        conn.ready.clear()
+        conn.session = None
+
+    monkeypatch.setattr(mcp_host.MCPHost, "_open", fake_open)
+    monkeypatch.setattr(mcp_host.MCPHost, "_close", fake_close)
+    host = mcp_host.MCPHost({"servers": {"payments": {
+        "transport": "http", "url": "https://cloud.example/mcp/documents",
+        "tools": ["process_payment_inbox"], "retry_tools": ["process_payment_inbox"],
+    }}})
+
+    await host.start()
+    for _ in range(100):
+        if host.tool("payments__process_payment_inbox"):
+            break
+        await asyncio.sleep(0.01)
+    text, is_error = await host.call("payments__process_payment_inbox", {})
+    await host.stop()
+
+    assert (text, is_error) == ("processed", False)
+    assert opened == ["payments", "payments"] and calls == ["process_payment_inbox", "process_payment_inbox"]
+
+
+def test_remote_retry_allowlist_is_limited_to_idempotent_payment_inbox():
+    """The cloud registry retries only the inbox pass, whose Neon lease and hashes make repetition safe."""
+    config = json.loads((Path(__file__).parents[3] / "config" / "mcp_servers.remote.json").read_text(encoding="utf-8"))
+    payments = config["servers"]["payments"]
+    assert payments["retry_tools"] == ["process_payment_inbox"]
+    assert payments["tool_timeout_seconds"] < 240
 
 
 def test_cloud_placeholder_comes_from_settings(monkeypatch):
