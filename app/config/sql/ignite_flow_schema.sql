@@ -139,6 +139,11 @@ alter table ignite_flow.documents add column if not exists size_mb numeric(12, 3
     generated always as (round(size_bytes / 1048576.0, 3)) stored;
 alter table ignite_flow.documents add column if not exists times_received integer not null default 1;
 alter table ignite_flow.documents add column if not exists last_received_at timestamptz not null default now();
+alter table ignite_flow.documents add column if not exists blob_container text not null default '';
+alter table ignite_flow.documents add column if not exists blob_name text not null default '';
+alter table ignite_flow.documents add column if not exists blob_url text not null default '';
+alter table ignite_flow.documents add column if not exists eventgrid_event_id text not null default '';
+alter table ignite_flow.documents add column if not exists service_metadata jsonb not null default '{}'::jsonb;
 
 -- Processing statistics: one row per Ignite API / Gemini call made for a document (tokens in/out/total, the duration
 -- Autopilot measured and the one the service reported, the outcome).
@@ -166,6 +171,35 @@ create index if not exists documents_batch_idx on ignite_flow.documents (batch_i
 create index if not exists documents_status_idx on ignite_flow.documents (status, updated_at desc);
 create index if not exists messages_batch_idx on ignite_flow.inbound_messages (batch_id);
 create index if not exists matches_run_idx on ignite_flow.reconciliation_matches (run_id);
+
+create table if not exists ignite_flow.event_deliveries (
+    event_id text primary key,
+    document_id uuid not null references ignite_flow.documents(id) on delete cascade,
+    blob_name text not null,
+    topic text not null default '',
+    subject text not null default '',
+    event_type text not null default '',
+    event_time timestamptz,
+    status text not null check (status in ('processing', 'completed', 'failed', 'dead_lettered')),
+    attempt integer not null default 1,
+    error text not null default '',
+    received_at timestamptz not null default now(),
+    completed_at timestamptz
+);
+
+create table if not exists ignite_flow.service_resources (
+    service_name text primary key,
+    resource_id text not null default '',
+    region text not null default '',
+    sku text not null default '',
+    configuration jsonb not null default '{}'::jsonb,
+    updated_at timestamptz not null default now()
+);
+create index if not exists event_deliveries_recovery_idx on ignite_flow.event_deliveries (status, received_at);
+
+alter table ignite_flow.extractions add column if not exists foundry_recommendation jsonb not null default '{}'::jsonb;
+alter table ignite_flow.extractions add column if not exists foundry_status text not null default 'not_run';
+alter table ignite_flow.extractions add column if not exists foundry_agent text not null default '';
 
 do $$
 begin

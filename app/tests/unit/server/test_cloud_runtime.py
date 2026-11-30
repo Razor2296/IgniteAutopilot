@@ -16,6 +16,8 @@ from starlette.applications import Starlette
 from starlette.routing import Mount
 
 from backend.core import settings
+from backend.core.runs import RunStore
+from backend.core.schemas import EventType, RunState
 from backend.integrations import watchers
 from backend.tools.mcp_gateway import MCPGateway
 from server import main as server
@@ -87,15 +89,19 @@ def test_the_cloud_image_serves_the_intake_around_the_clock():
     """The image forces local mode for itself, exposes documents, scans with ClamAV; ACA scales to zero (POC cost) with 2 GiB."""
     root = APP_DIR.parent
     dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
-    assert "AUTOPILOT_RUNTIME_MODE=local" in dockerfile and "AUTOPILOT_EXPOSE_MCP_SERVERS=documents" in dockerfile
+    assert "AUTOPILOT_RUNTIME_MODE=local" in dockerfile and "AUTOPILOT_EXPOSE_MCP_SERVERS=documents;agent" in dockerfile
     assert "clamav" in dockerfile and "freshclam" in dockerfile
     aca = (root / "scripts" / "ci" / "deploy-autopilot-aca.sh").read_text(encoding="utf-8")
-    assert "--min-replicas 0" in aca and "--memory 2.0Gi" in aca and "AUTOPILOT_RUNTIME_MODE=local" in aca
-    assert "--min-replicas 1" not in aca, "owner decision 2026-11-10: no always-on replica for the POC"
+    assert "--min-replicas 0" in aca and "--max-replicas 1" in aca
+    assert "--min-replicas 1" not in aca and "--memory 2.0Gi" in aca
+    assert "AUTOPILOT_RUNTIME_MODE=local" in aca
     assert '"${RESOURCES[@]}" --set-env-vars' in aca, "updates apply the same scale settings"
     cloudrun = (root / "scripts" / "ci" / "deploy-autopilot-cloudrun.sh").read_text(encoding="utf-8")
     assert "AUTOPILOT_RUNTIME_MODE=local" in cloudrun
     assert "AUTOPILOT_MCP_WATCHES_ENABLED=false" in cloudrun, "Cloud Run throttles CPU between requests: a watcher there would sit on the lease"
+    assert "AUTOPILOT_EXPOSE_MCP_SERVERS=documents;agent" in cloudrun
+    aca = (root / "scripts" / "ci" / "deploy-autopilot-aca.sh").read_text(encoding="utf-8")
+    assert '"AUTOPILOT_EXPOSE_MCP_SERVERS=documents;agent"' in aca
 
 
 def test_watches_can_be_switched_off_per_node(monkeypatch):
@@ -152,6 +158,109 @@ def test_gateway_serves_the_cloud_tools_to_a_desktop_with_the_token():
     tools, result = asyncio.run(scenario())
     assert [t.name for t in tools] == ["process_payment_inbox"] and tools[0].annotations.destructive_hint is False
     assert result.content[0].text == "Payment flow:\n✉ accepted" and host.calls == [("documents", "process_payment_inbox", {})]
+
+
+def test_gateway_exposes_autopilot_agent_tools_with_policy_annotations():
+    """The agent MCP server starts and supervises runs without exposing an approval bypass."""
+    host = FakeHost()
+    calls = []
+
+    async def start_task(arguments):
+        """Return a sample run and record its requested task."""
+        calls.append(("start_task", arguments))
+        return {"run_id": "run_123456", "state": "running"}
+
+    async def list_tasks(arguments):
+        """Return the live task list."""
+        calls.append(("list_tasks", arguments))
+        return [{"run_id": "run_123456", "state": "running"}]
+
+    async def get_task(arguments):
+        """Return run events from the requested cursor."""
+        calls.append(("get_task", arguments))
+        return {"run_id": arguments["run_id"], "events": []}
+
+    async def cancel_task(arguments):
+        """Mark the requested run as cancelled."""
+        calls.append(("cancel_task", arguments))
+        return {"run_id": arguments["run_id"], "cancelled": True}
+
+    gateway = MCPGateway(host, ["agent"], lambda: "t" * 43, {
+        "start_task": start_task,
+        "list_tasks": list_tasks,
+        "get_task": get_task,
+        "cancel_task": cancel_task,
+    })
+    app = Starlette(routes=[Mount("/mcp", app=gateway)])
+
+    async def scenario():
+        """Discover all agent tools and invoke task lifecycle operations over MCP HTTP."""
+        await gateway.start()
+        try:
+            client = httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app),
+                                        headers={"X-Autopilot-Token": "t" * 43}, timeout=30)
+            async with client, streamable_http_client("http://cloud/mcp/agent", http_client=client) as (read, write), \
+                    ClientSession(read, write) as session:
+                await session.initialize()
+                tools = (await session.list_tools()).tools
+                results = [await session.call_tool("start_task", {"task": "resume a report"}),
+                           await session.call_tool("list_tasks", {}),
+                           await session.call_tool("get_task", {"run_id": "run_123456", "after": 2}),
+                           await session.call_tool("cancel_task", {"run_id": "run_123456"})]
+            return tools, results
+        finally:
+            await gateway.stop()
+
+    tools, results = asyncio.run(scenario())
+    by_name = {tool.name: tool for tool in tools}
+    assert set(by_name) == {"start_task", "list_tasks", "get_task", "cancel_task"}
+    assert by_name["start_task"].annotations.open_world_hint is True
+    assert by_name["cancel_task"].annotations.destructive_hint is True
+    assert "approve_for_me" not in by_name["start_task"].input_schema["properties"]
+    assert all(not result.is_error for result in results)
+    assert [name for name, _ in calls] == ["start_task", "list_tasks", "get_task", "cancel_task"]
+    assert calls[0][1] == {"task": "resume a report"}
+    assert calls[2][1] == {"run_id": "run_123456", "after": 2}
+
+
+def test_mcp_agent_start_cannot_auto_approve(monkeypatch):
+    """Every MCP-created run starts with the regular approval gate enabled."""
+    captured = {}
+
+    async def fake_start(request):
+        """Capture the validated RunRequest instead of starting an LLM task."""
+        captured["request"] = request
+        return {"run_id": "run_123456"}
+
+    monkeypatch.setattr(server, "start_run", fake_start)
+    result = asyncio.run(server._mcp_start_task({"task": "edit a file", "approve_for_me": True}))
+    assert result == {"run_id": "run_123456"}
+    assert captured["request"].approve_for_me is False
+
+
+def test_mcp_agent_lists_reads_and_cancels_live_runs(monkeypatch):
+    """Expose live run events and cancel pending approvals through the MCP callbacks."""
+    runs = RunStore()
+    monkeypatch.setattr(server.engine, "runs", runs, raising=False)
+    run = runs.create("thr_123456")
+    run.emit(EventType.STATUS, state="running")
+    run.emit(EventType.ASSISTANT_TEXT, text="working")
+    listed = asyncio.run(server._mcp_list_tasks({}))
+    snapshot = asyncio.run(server._mcp_get_task({"run_id": run.run_id, "after": 1}))
+    assert [item["run_id"] for item in listed] == [run.run_id]
+    assert [event["seq"] for event in snapshot["events"]] == [1]
+
+    async def cancel_with_approval():
+        """Cancel a task waiting on approval and verify the pending future is denied."""
+        approval = asyncio.get_running_loop().create_future()
+        run.approvals["call_123456"] = approval
+        run.state = RunState.WAITING_APPROVAL
+        result = await server._mcp_cancel_task({"run_id": run.run_id})
+        return result, approval
+
+    cancelled, approval = asyncio.run(cancel_with_approval())
+    assert cancelled["cancelled"] is True and run.cancelled is True
+    assert approval.result() is False
 
 
 def _module_imports(module: str) -> set[str]:

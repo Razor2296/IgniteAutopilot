@@ -27,7 +27,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     AUTOPILOT_IGNITE_WATCH_ENABLED=false \
     AUTOPILOT_NOTIFY_WATCHERS=false \
     AUTOPILOT_RUNTIME_MODE=local \
-    AUTOPILOT_EXPOSE_MCP_SERVERS=documents
+    AUTOPILOT_EXPOSE_MCP_SERVERS=documents;agent
 
 # ClamAV replaces Microsoft Defender for the payment-flow attachments; signatures are refreshed on every image build.
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates clamav \

@@ -23,7 +23,7 @@ from backend.core.i18n import set_language, tr
 from backend.core.logging_setup import configure_logging, get_logger
 from backend.core.paths import data_dir
 from backend.core.runs import RunStore, ThreadStore, is_safe_id, new_id
-from backend.core.schemas import ApprovalDecision, AttachRequest, LanguageRequest, RunRequest, TranscribeRequest, UploadRequest
+from backend.core.schemas import ApprovalDecision, AttachRequest, LanguageRequest, RunRequest, RunState, TranscribeRequest, UploadRequest
 from backend.core.settings import get_settings, load_mcp_registry
 from backend.core.setup_check import SetupError, az_login, install_azure_cli
 from backend.core.setup_check import check as setup_check
@@ -120,7 +120,15 @@ async def lifespan(_app: FastAPI):
     engine.watchers = WatcherManager(engine.activity, engine.host)
     exposed = get_settings().expose_mcp_servers
     if exposed:
-        engine.gateway = MCPGateway(engine.host, [name for name in exposed if name in engine.host.connections], lambda: engine.token)
+        agent_handlers = {
+            "start_task": _mcp_start_task,
+            "list_tasks": _mcp_list_tasks,
+            "get_task": _mcp_get_task,
+            "cancel_task": _mcp_cancel_task,
+        }
+        server_ids = [name for name in exposed if name == "agent" or name in engine.host.connections]
+        engine.gateway = MCPGateway(engine.host, server_ids, lambda: engine.token,
+                                    agent_handlers=agent_handlers if "agent" in server_ids else None)
         await engine.gateway.start()
     memory_task = asyncio.create_task(engine.memory.ensure_schema())
     engine.watchers.start()
@@ -230,6 +238,39 @@ async def start_run(request: RunRequest) -> dict:
     engine.tasks.add(task)
     task.add_done_callback(engine.tasks.discard)
     return run.summary().model_dump(mode="json")
+
+
+async def _mcp_start_task(arguments: dict[str, Any]) -> dict:
+    """Start a user-requested agent run while keeping explicit approvals mandatory."""
+    request = RunRequest(
+        text=str(arguments.get("task") or "").strip(), project=str(arguments.get("project") or ""),
+        thread_id=str(arguments.get("thread_id") or ""), model=str(arguments.get("model") or ""),
+        approve_for_me=False,
+    )
+    return await start_run(request)
+
+
+async def _mcp_list_tasks(_arguments: dict[str, Any]) -> list[dict]:
+    """List active or approval-blocked Autopilot runs."""
+    return [run.summary().model_dump(mode="json") for run in engine.runs.active()]
+
+
+async def _mcp_get_task(arguments: dict[str, Any]) -> dict:
+    """Return one live run and its events from the requested sequence cursor."""
+    run = _run_or_404(str(arguments.get("run_id") or ""))
+    after = max(0, int(arguments.get("after", 0)))
+    return {**run.summary().model_dump(mode="json"),
+            "events": [event.model_dump(mode="json") for event in run.events[after:]]}
+
+
+async def _mcp_cancel_task(arguments: dict[str, Any]) -> dict:
+    """Cancel one live run and deny any approval that is still pending."""
+    run = _run_or_404(str(arguments.get("run_id") or ""))
+    if run.state not in (RunState.RUNNING, RunState.WAITING_APPROVAL):
+        raise ValueError("task is already finished")
+    run.cancel()
+    logger.info("Run %s cancelled through the MCP agent surface", run.run_id)
+    return {"run_id": run.run_id, "state": run.state.value, "cancelled": True}
 
 # Endpoint to long-poll the events of a run from index `after`
 @app.get("/api/runs/{run_id}/events", dependencies=[Depends(require_token)])

@@ -26,6 +26,14 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 
+try:
+    from azure.identity import DefaultAzureCredential
+    from azure.storage.blob import BlobServiceClient, ContentSettings
+except ImportError:  # Local installs can keep using the existing disk-based path without Azure SDKs.
+    DefaultAzureCredential = None
+    BlobServiceClient = None
+    ContentSettings = None
+
 from PIL import Image, UnidentifiedImageError
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
@@ -94,6 +102,8 @@ class Attachment:
     path: Path | None = None
     sha256: str = ""
     reject_reason: str | None = None
+    blob_name: str = ""
+    blob_url: str = ""
 
 
 @dataclass
@@ -259,7 +269,8 @@ def store_attachment(folder: Path, inbound: InboundMessage, attachment: Attachme
         attachment.reject_reason = "unsupported"
         return
     folder.mkdir(parents=True, exist_ok=True)
-    target = folder / f"{inbound.uid}_{attachment.sha256[:8]}_{attachment.name}"
+    safe_name = Path(attachment.name.replace("\\", "/")).name or attachment.sha256
+    target = folder / f"{inbound.uid}_{attachment.sha256[:8]}_{safe_name}"
     try:
         target.write_bytes(attachment.data)
     except OSError as exc:
@@ -286,6 +297,35 @@ def _discard(path: Path) -> None:
 def intake_folder() -> Path:
     """`<data>/payment_inbox/<date>/` for today's accepted attachments."""
     return server_data_dir() / "payment_inbox" / datetime.now(timezone.utc).strftime("%Y%m%d")
+
+
+def upload_attachment(path: Path, attachment: Attachment, document_id: str) -> None:
+    """Upload a clean attachment to Blob Storage with the metadata required by Event Grid processing."""
+    settings = get_settings()
+    if not settings.blob_ingestion_enabled:
+        return
+    if DefaultAzureCredential is None or BlobServiceClient is None or ContentSettings is None:
+        raise RuntimeError("Azure Blob Storage support is not installed in this runtime")
+    if not settings.blob_account_url or not settings.blob_raw_container:
+        raise RuntimeError("Blob ingestion is enabled but the storage account or raw container is not configured")
+    attachment.blob_name = f"{attachment.sha256[:2]}/{attachment.sha256}"
+    try:
+        credential = DefaultAzureCredential()
+        service = BlobServiceClient(account_url=settings.blob_account_url, credential=credential)
+        try:
+            blob = service.get_blob_client(settings.blob_raw_container, attachment.blob_name)
+            blob.upload_blob(
+                path.read_bytes(), overwrite=True,
+                metadata={"document_id": document_id, "sha256": attachment.sha256},
+                content_settings=ContentSettings(content_type=attachment.mime_type or "application/octet-stream"),
+            )
+            attachment.blob_url = blob.url
+        finally:
+            service.close()
+            credential.close()
+    except Exception as exc:
+        logger.exception("Blob upload failed for document %s", document_id)
+        raise RuntimeError(f"Blob upload failed for document {document_id}") from exc
 
 
 def _imap() -> imaplib.IMAP4_SSL:

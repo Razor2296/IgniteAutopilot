@@ -1,0 +1,26 @@
+# Payment ingestion Function
+
+This Python v2 Azure Functions project consumes Blob Storage `BlobCreated` events. Gmail remains the source: Autopilot
+reads and validates each email and attachment, uploads clean attachments to the private `raw-documents` container,
+and Neon links the blob to the registered document by ID and SHA-256. Event Grid delivers the event to
+`process_blob_created`; the Function downloads and verifies the content, calls Ignite API, and stores extraction,
+delivery, and Azure service metadata in Neon. A five-minute timer retries stale event rows; Event Grid delivery
+failures also use retry policy and dead-letter storage.
+
+Each instance is configured for 2,048 MB on Flex Consumption. `scripts/azure/payment_ingestion/main.bicep` provisions
+Storage, the Function App, Flex plan, Application Insights, Key Vault references, managed-identity roles, and an Event
+Grid system topic. The subscription is separate in `event_subscription.bicep` so it can be created only after the
+Function package is published and its trigger exists.
+
+Provisioning and publishing are intentionally not run by this change. Deployment order when approved:
+
+1. Apply `main.bicep` in the existing Autopilot resource group; supply the existing cloud uploader identity principal ID.
+2. Publish this Function project to the created Function App.
+3. Apply `event_subscription.bicep`.
+4. Configure GitHub repository variables `AUTOPILOT_BLOB_INGESTION_ENABLED=true` and
+   `AUTOPILOT_BLOB_ACCOUNT_URL` with the emitted account URL. `AUTOPILOT_BLOB_RAW_CONTAINER` defaults to
+   `raw-documents`. The setting remains off in the workflow and repository defaults.
+5. Ensure Neon has applied the additive `app/config/sql/ignite_flow_schema.sql` changes before turning on ingestion.
+
+Local settings are supplied through Azure Functions Core Tools' ignored `local.settings.json`; never add secrets to it
+in the repository. The Function expects Key Vault references for the Neon URL and Ignite API key in Azure.

@@ -1,0 +1,14 @@
+DOCUMENTO FICTICIO PARA PRUEBA E2E — NO ES UN COMPROBANTE REAL
+
+COMPROBANTE DE PAGO
+Referencia de pago: PAGO-FAC-2026-001
+Concepto: Pago de factura FAC-2026-001
+Fecha de pago: 10/11/2026
+Monto total: 1180.00
+Moneda: PEN
+Estado de transacción: completada
+Pagador: Cliente de Prueba S.A.C.
+Beneficiario: Proveedor Demostración S.A.C.
+Método de pago: transferencia de prueba
+
+Todos los nombres, referencias y montos de este archivo son ficticios.
