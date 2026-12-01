@@ -104,6 +104,7 @@ async def test_reconcile_payments_sends_review_candidates_to_foundry_and_reports
     calls = []
 
     def fake_review(cases):
+        """Return a deterministic Foundry recommendation for the uncertain pair."""
         calls.extend(cases)
         return {"status": "completed", "agent": "test-reconciliation-agent", "recommendations": [{
             "case_id": "review-1", "recommendation": "review", "confidence": 0.9,

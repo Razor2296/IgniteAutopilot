@@ -121,7 +121,7 @@ def test_report_is_english_with_scores_and_criteria_and_spanish_on_request(tmp_p
     invoices = reconciliation.invoices_from_table(ERP_VIEW, "ERP")
     result = reconciliation.reconcile(invoices, reconciliation.payments_from_table(BANK_VIEW, "banco"), today=TODAY,
                                       bank_charge_words=get_settings().bank_charge_keywords)
-    book = openpyxl.load_workbook(documents_server.write_report(result, tmp_path / "en.xlsx"))
+    book = openpyxl.load_workbook(documents_server.write_report(result, tmp_path / "en.xlsx", language="en"))
     assert book.sheetnames == ["Matched", "Review", "Pending invoices", "Unidentified payments", "Bank charges", "Criteria"]
     header = [c.value for c in book["Matched"][1]]
     row = {header[i]: c.value for i, c in enumerate(book["Matched"][2])}

@@ -63,7 +63,11 @@ FLOW_DBT_SQL_DIR = APP_DIR / "dbt_objects" / "sql" / "conciliacion_pagos"
 """dbt-owned SQL resources required by the runtime Ignite Flow schema bootstrap."""
 
 TABLE_SCHEMA_SQL = (FLOW_DBT_SQL_DIR / "ignite_flow_schema.sql").read_text(encoding="utf-8")
+"""Table and column DDL loaded from the dbt-owned runtime schema file."""
+
 CONSTRAINTS_SQL = (FLOW_DBT_SQL_DIR / "ignite_flow_constraints.sql").read_text(encoding="utf-8")
+"""Primary, foreign, unique and check constraints loaded from the companion dbt SQL file."""
+
 SCHEMA_SQL = f"{TABLE_SCHEMA_SQL}\n{CONSTRAINTS_SQL}"
 """Apply table/column DDL first, then the separately maintained relational constraints."""
 

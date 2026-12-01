@@ -119,10 +119,18 @@ def build_cases(review_pairs: list[dict[str, Any]], labels: dict[str, str]) -> l
 
 
 def _parse_response(output_text: str, case_ids: set[str]) -> list[dict[str, Any]]:
-    """Parse and validate JSON output, rejecting recommendations for unknown cases."""
+    """Parse and validate JSON output, rejecting recommendations for unknown cases.
+
+    Raises:
+        ValueError: Foundry returned invalid JSON or recommendations that do not match the supplied candidates.
+    """
     text = (output_text or "").strip()
     text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE)
-    payload = json.loads(text)
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        logger.warning("Foundry reconciliation response was not valid JSON")
+        raise ValueError("Foundry returned invalid JSON") from exc
     recommendations = payload.get("recommendations") if isinstance(payload, dict) else None
     if isinstance(recommendations, list):
         for item in recommendations:

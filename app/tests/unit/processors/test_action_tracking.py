@@ -95,7 +95,7 @@ def test_plain_summary_is_asked_only_of_tools_that_may_wait_for_approval():
 
 @pytest.mark.asyncio
 async def test_every_tool_call_is_tracked_and_summarized(tmp_path):
-    """Each call produces an 'action' record (not embedded) and the run summary lists all of them."""
+    """Each call is tracked, but per-action emails stay disabled; the run summary carries the final result."""
     claude = FakeClaude([
         ([tool_use("c1", "steam__owned_games", {}), tool_use("c2", "steam__wishlist_add", {"appids": [1]})], "tool_use"),
         ([text("Listo")], "end_turn"),
@@ -107,7 +107,7 @@ async def test_every_tool_call_is_tracked_and_summarized(tmp_path):
     await runner.execute(run, RunRequest(text="armame una wishlist"))
     actions = [(r, email, remember) for r, email, remember in activity.entries if r.kind == "action"]
     assert [r.meta["tool"] for r, _, _ in actions] == ["owned_games", "wishlist_add"]
-    assert [email for _, email, _ in actions] == [False, True]
+    assert [email for _, email, _ in actions] == [False, False]
     assert all(remember is False for _, _, remember in actions)
     assert actions[1][0].meta["approval"] == "automática" and actions[1][0].meta["duration_ms"] >= 0
     summary = [r for r, _, _ in activity.entries if r.kind == "run"][0]
