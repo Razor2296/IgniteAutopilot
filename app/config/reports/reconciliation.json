@@ -9,7 +9,9 @@
       "no_charge": "No amount due",
       "needs_data": "Needs data",
       "rules": "Criteria",
-      "validation": "Validation"
+      "validation": "Validation",
+      "summary": "Executive summary",
+      "foundry": "Foundry review"
     },
     "matched": [
       "Invoice",
@@ -52,7 +54,11 @@
       "Detail",
       "File"
     ],
-    "needs_data_header": ["File", "Document type", "What is missing"],
+    "needs_data_header": [
+      "File",
+      "Document type",
+      "What is missing"
+    ],
     "no_charge_header": [
       "Invoice",
       "Issuer",
@@ -136,7 +142,30 @@
     "deferred": "Reconciliation waits for your PC: it crosses with {sources}, which only the desktop can read.",
     "missing_invoices": "invoices",
     "missing_payments": "payments (receipts, bank statements or a registered source)",
-    "file": "Reconciliation"
+    "file": "Reconciliation",
+    "summary_metric_headers": [
+      "Outcome",
+      "Count"
+    ],
+    "foundry_headers": [
+      "Invoice",
+      "Invoice total",
+      "Payment reference",
+      "Payment amount",
+      "Recommendation",
+      "Confidence",
+      "Evidence",
+      "Concerns",
+      "Explanation"
+    ],
+    "foundry_status_label": "Foundry status",
+    "foundry_status": {
+      "completed": "Foundry review completed with {agent}; this is advisory and does not change deterministic outcomes.",
+      "disabled": "Foundry review skipped: the feature is disabled.",
+      "not_configured": "Foundry review skipped: project or agent configuration is missing.",
+      "error": "Foundry review failed; deterministic results were preserved.",
+      "not_applicable": "No deterministic review candidates were found for Foundry."
+    }
   },
   "es": {
     "sheets": {
@@ -148,7 +177,9 @@
       "no_charge": "Sin importe",
       "needs_data": "Falta información",
       "rules": "Criterios",
-      "validation": "Validación"
+      "validation": "Validación",
+      "summary": "Resumen ejecutivo",
+      "foundry": "Revisión Foundry"
     },
     "matched": [
       "Factura",
@@ -191,7 +222,11 @@
       "Detalle",
       "Archivo"
     ],
-    "needs_data_header": ["Archivo", "Tipo de documento", "Dato faltante"],
+    "needs_data_header": [
+      "Archivo",
+      "Tipo de documento",
+      "Dato faltante"
+    ],
     "no_charge_header": [
       "Factura",
       "Emisor",
@@ -288,6 +323,29 @@
       "medium": "media",
       "incoming": "ingreso",
       "outgoing": "egreso"
+    },
+    "summary_metric_headers": [
+      "Resultado",
+      "Cantidad"
+    ],
+    "foundry_headers": [
+      "Factura",
+      "Total factura",
+      "Referencia de pago",
+      "Monto de pago",
+      "Recomendación",
+      "Confianza",
+      "Evidencia",
+      "Riesgos",
+      "Explicación"
+    ],
+    "foundry_status_label": "Estado de Foundry",
+    "foundry_status": {
+      "completed": "Revisión Foundry ejecutada con {agent}; es orientativa y no modifica el resultado determinista.",
+      "disabled": "Revisión Foundry omitida: la función está desactivada.",
+      "not_configured": "Revisión Foundry omitida: falta configurar el proyecto o el agente.",
+      "error": "Falló Foundry; se conservó el resultado determinista.",
+      "not_applicable": "No hubo casos deterministas para revisión en Foundry."
     }
   }
 }

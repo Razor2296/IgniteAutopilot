@@ -487,6 +487,31 @@
     "direction_words": {
       "ingreso": "incoming",
       "egreso": "outgoing"
+    },
+    "report_theme": {
+      "header_fill": "17365D",
+      "header_font": "FFFFFF",
+      "accent_fill": "D9EAF7",
+      "alternate_fill": "F3F6FA",
+      "border_color": "D6DFEA",
+      "summary_tab_color": "2F75B5",
+      "detail_tab_color": "70AD47",
+      "minimum_column_width": 12,
+      "maximum_column_width": 48,
+      "header_height": 34,
+      "body_height": 28,
+      "amount_format": "#,##0.00;[Red]-#,##0.00",
+      "date_format": "dd/mm/yyyy",
+      "amount_header_tokens": [
+        "total",
+        "amount",
+        "monto",
+        "importe"
+      ],
+      "date_header_tokens": [
+        "date",
+        "fecha"
+      ]
     }
   },
   "foundry_reconciliation": {
@@ -506,13 +531,55 @@
     "link_window_minutes": 60,
     "adopt_delay_minutes": 10,
     "media_categories": {
-      "image": [".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".heic"],
-      "video": [".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v"],
-      "audio": [".mp3", ".wav", ".m4a", ".ogg", ".opus", ".flac", ".aac"],
-      "pdf": [".pdf"],
-      "office": [".docx", ".doc", ".pptx", ".ppt"],
-      "spreadsheet": [".xlsx", ".xlsm", ".xls", ".csv"],
-      "text": [".txt", ".xml", ".json", ".md"]
+      "image": [
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".webp",
+        ".gif",
+        ".bmp",
+        ".tif",
+        ".tiff",
+        ".heic"
+      ],
+      "video": [
+        ".mp4",
+        ".mov",
+        ".avi",
+        ".mkv",
+        ".webm",
+        ".m4v"
+      ],
+      "audio": [
+        ".mp3",
+        ".wav",
+        ".m4a",
+        ".ogg",
+        ".opus",
+        ".flac",
+        ".aac"
+      ],
+      "pdf": [
+        ".pdf"
+      ],
+      "office": [
+        ".docx",
+        ".doc",
+        ".pptx",
+        ".ppt"
+      ],
+      "spreadsheet": [
+        ".xlsx",
+        ".xlsm",
+        ".xls",
+        ".csv"
+      ],
+      "text": [
+        ".txt",
+        ".xml",
+        ".json",
+        ".md"
+      ]
     },
     "media_category_other": "other"
   },

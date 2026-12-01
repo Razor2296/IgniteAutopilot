@@ -86,6 +86,14 @@ def test_notification_email_uses_the_template(monkeypatch):
     assert notifier.BRAND_NAME in body and "&lt;RAM&gt;" in body and "93%" in body
 
 
+def test_payment_flow_defaults_to_one_final_email_and_enabled_foundry():
+    """The local payment workflow mails only its final run summary and enables the approved advisory integration."""
+    config = (module_config.CONFIG_DIR / "autopilot.env").read_text(encoding="utf-8")
+    assert "AUTOPILOT_NOTIFY_ACTIVITY=true" in config
+    assert "AUTOPILOT_NOTIFY_ACTIONS=none" in config
+    assert "AUTOPILOT_FOUNDRY_REVIEW_ENABLED=true" in config
+
+
 def test_mailbox_and_subject_prefix_come_from_autopilot_env(monkeypatch):
     """The folder and the subject prefix are settings (autopilot.env), shared by the email tools and the payment intake."""
     assert payment_inbox.mailbox() == get_settings().imap_mailbox == "INBOX"

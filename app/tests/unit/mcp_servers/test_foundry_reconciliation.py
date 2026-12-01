@@ -83,6 +83,20 @@ def test_parse_response_requires_exact_candidate_ids_and_recommendation_values()
         foundry_reconciliation._parse_response('{"recommendations":[]}', {"review-1"})
 
 
+def test_parse_response_bounds_long_evidence_and_explanation_without_dropping_case():
+    """A chatty agent is safely bounded to the configured output limits while retaining its valid case result."""
+    response = {"recommendations": [{
+        "case_id": "review-1", "recommendation": "review", "confidence": 0.7,
+        "evidence": [f"Evidence item {index}" for index in range(foundry_reconciliation.MAX_EVIDENCE_ITEMS + 1)],
+        "concerns": [f"Concern item {index}" for index in range(foundry_reconciliation.MAX_EVIDENCE_ITEMS + 1)],
+        "explanation": "x" * (foundry_reconciliation.MAX_EXPLANATION_CHARS + 20),
+    }]}
+    parsed = foundry_reconciliation._parse_response(json.dumps(response), {"review-1"})[0]
+    assert len(parsed["evidence"]) == foundry_reconciliation.MAX_EVIDENCE_ITEMS
+    assert len(parsed["concerns"]) == foundry_reconciliation.MAX_EVIDENCE_ITEMS
+    assert len(parsed["explanation"]) == foundry_reconciliation.MAX_EXPLANATION_CHARS
+
+
 def test_results_are_grouped_by_document_without_applying_outcomes():
     """Recommendation metadata maps to its extraction row and remains advisory-only."""
     cases = foundry_reconciliation.build_cases([_review_pair()], {"invoice.pdf [inv-id]": "invoice-uuid"})
