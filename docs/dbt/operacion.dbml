@@ -137,6 +137,7 @@ Table ignite_flow.reconciliation_runs {
   unidentified int [not null, default: 0]
   report_path text [not null, default: '']
   summary text [not null, default: '']
+  azure_mirror_pending boolean [not null, default: false]
   Note: 'Cada conciliación ejecutada (programada o a pedido).'
 }
 

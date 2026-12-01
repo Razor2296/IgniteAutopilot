@@ -374,10 +374,18 @@ def list_sources(conn: psycopg.Connection, enabled_only: bool = True) -> list[di
 def save_run(conn: psycopg.Connection, run: dict[str, Any], source_ids: list[str], matches: list[dict[str, Any]],
              completed_document_ids: list[str] | None = None) -> str:
     """Store a reconciliation run, the sources it used and every outcome row; returns the run id."""
+    with conn.transaction():
+        return _insert_run(conn, run, source_ids, matches, completed_document_ids)
+
+
+def _insert_run(conn: psycopg.Connection, run: dict[str, Any], source_ids: list[str], matches: list[dict[str, Any]],
+                completed_document_ids: list[str] | None) -> str:
+    """Insert the run and queue completed results in the same transaction."""
     row = conn.execute(
         """insert into ignite_flow.reconciliation_runs
-               (batch_id, product, finished_at, status, matched, review, pending, unidentified, report_path, summary)
-           values (%(batch_id)s, 'autopilot', now(), %(status)s, %(matched)s, %(review)s, %(pending)s, %(unidentified)s, %(report_path)s, %(summary)s)
+               (batch_id, product, finished_at, status, matched, review, pending, unidentified, report_path, summary, azure_mirror_pending)
+           values (%(batch_id)s, 'autopilot', now(), %(status)s, %(matched)s, %(review)s, %(pending)s, %(unidentified)s,
+                   %(report_path)s, %(summary)s, %(status)s = 'done')
            returning id""",
         {"batch_id": None, "status": "done", "matched": 0, "review": 0, "pending": 0, "unidentified": 0, "report_path": "", "summary": "", **run},
     ).fetchone()

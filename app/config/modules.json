@@ -1,4 +1,9 @@
 {
+  "reconciliation_mirror": {
+    "token_scope": "https://database.windows.net/.default",
+    "batch_size": 10,
+    "connect_timeout": 15
+  },
   "activity": {
     "activity_list_limit": 200
   },

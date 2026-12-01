@@ -38,7 +38,17 @@ from backend.core.ignite_rows import normalize_rows
 from backend.core.module_config import config_json, module_value
 from backend.core.settings import get_settings
 from backend.tools import memory
-from mcp_servers.business import database_server, flow_store, foundry_reconciliation, ignite_client, payment_inbox, reconciliation, usage, vision
+from mcp_servers.business import (
+    database_server,
+    flow_store,
+    foundry_reconciliation,
+    ignite_client,
+    payment_inbox,
+    reconciliation,
+    reconciliation_mirror,
+    usage,
+    vision,
+)
 from mcp_servers.shared.common import confine, server_data_dir, setup_server_logging
 
 REPORTS_DIR_ENV = "AUTOPILOT_DOCUMENTS_REPORTS"
@@ -1381,6 +1391,8 @@ async def _reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, 
     }, sorted(used_source_ids), matches, [str(doc["id"]) for doc in documents])
     if batch_id:
         await asyncio.to_thread(flow_store.close_batch, conn, batch_id, "reconciled")
+    if reconciliation_mirror.enabled():
+        await asyncio.to_thread(reconciliation_mirror.publish_pending, conn)
     return summary
 
 
@@ -1487,6 +1499,8 @@ async def _flow_pass_body(conn: Any) -> str:
         active_batch_id = await asyncio.to_thread(flow_store.pending_batch_id, conn)
     if active_batch_id:
         lines.append("\n" + await reconcile_in_flow(conn, active_batch_id, ledger))
+    elif reconciliation_mirror.enabled():
+        await asyncio.to_thread(reconciliation_mirror.publish_pending, conn)
     if linked:
         logger.info("Linked %d flow extraction(s) to Ignite API's RAG", linked)
     if active_batch_id:
@@ -1512,6 +1526,8 @@ async def reconcile_flow(batch_id: str = "", allow_future_payments: bool = False
                         raise ToolError(f"A payment-flow pass is running on {holder}; try again in a few minutes.")
                     target_batch = await asyncio.to_thread(flow_store.pending_batch_id, conn, batch_id or None)
                     if not target_batch:
+                        if reconciliation_mirror.enabled():
+                            await asyncio.to_thread(reconciliation_mirror.publish_pending, conn)
                         return "There are no payment documents waiting for reconciliation."
                     return await reconcile_in_flow(conn, target_batch, load_ledger(), allow_future_payments, language)
             finally:
@@ -1532,10 +1548,14 @@ async def reconcile_pending() -> str:
     async with _flow_lock:
         conn = await asyncio.to_thread(open_flow)
         try:
-            if not await asyncio.to_thread(flow_store.needs_reconciliation, conn):
+            needs_run = await asyncio.to_thread(flow_store.needs_reconciliation, conn)
+            if not needs_run and not reconciliation_mirror.enabled():
                 return ""
             async with flow_lease(conn) as taken:
                 if not taken:
+                    return ""
+                if not needs_run:
+                    await asyncio.to_thread(reconciliation_mirror.publish_pending, conn)
                     return ""
                 batch_id = await asyncio.to_thread(flow_store.pending_batch_id, conn)
                 if not batch_id:

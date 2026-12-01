@@ -212,6 +212,7 @@ CODE_INVARIANTS = {
     ("server/main.py", "TOKEN_HEADER"): "HTTP contract shared by the window bridge, the desktops and the cloud gateway",
     ("server/main.py", "ENGINE_VERSION"): "version of this code, not a setting",
     ("backend/tools/mcp_gateway.py", "TOKEN_HEADER"): "same HTTP header contract, ASGI byte form",
+    ("mcp_servers/business/reconciliation_mirror.py", "TOKEN_ATTRIBUTE"): "ODBC access-token connection attribute",
     ("backend/core/runtime.py", "RUN_MODULE_FLAG"): "command-line contract between the launcher, the registry and the exe",
     ("backend/core/runtime.py", "ENGINE_FLAG"): "command-line contract with the installer's autostart entry",
     ("desktop/autopilot.py", "ALLOWED_MODULE_PREFIXES"): "security allowlist of modules the exe may run",

@@ -89,6 +89,9 @@ create table if not exists ignite_flow.reconciliation_runs (
     summary       text not null default ''
 );
 
+-- Queue newly completed runs for publication to Azure SQL.
+alter table ignite_flow.reconciliation_runs add column if not exists azure_mirror_pending boolean not null default false;
+
 -- Create table run_sources
 create table if not exists ignite_flow.run_sources (
     run_id     uuid not null,
