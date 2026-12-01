@@ -69,7 +69,7 @@ def test_missing_key_table_or_resource_fails_loudly(fresh_modules, tmp_path, mon
 
 
 def test_long_texts_come_from_their_resource_files():
-    """Prompts, the flow DDL, the engine translations and the report texts are read from app/config files."""
+    """Prompts, engine translations and report texts are config resources; the flow DDL is loaded from dbt."""
     assert agent.SYSTEM_PROMPT == module_config.config_text("prompts/agent_system.md") and "{language}" in agent.SYSTEM_PROMPT
     assert flow_store.SCHEMA_SQL.lstrip().startswith("create schema if not exists ignite_flow")
     assert set(MESSAGES) == {"en", "es"} and MESSAGES["es"]["report_kind_watcher"] == "Avisos automáticos"

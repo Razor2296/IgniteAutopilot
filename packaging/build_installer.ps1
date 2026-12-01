@@ -41,6 +41,7 @@ $pyiArgs = @(
     '--paths', $app,
     '--add-data', "$(Join-Path $app 'config');config",
     '--add-data', "$(Join-Path $app 'frontend');frontend",
+    '--add-data', "$(Join-Path $app 'dbt_objects\sql\conciliacion_pagos');dbt_objects\sql\conciliacion_pagos",
     '--add-data', "$(Join-Path $app 'desktop\icon.ico');.",
     '--collect-submodules', 'backend', '--collect-submodules', 'server', '--collect-submodules', 'mcp_servers',
     '--hidden-import', 'desktop.launcher',

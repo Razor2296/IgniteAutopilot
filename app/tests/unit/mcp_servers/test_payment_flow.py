@@ -799,7 +799,7 @@ def test_shared_schema_relations():
     for relation in ("references ignite_flow.batches", "references ignite_flow.inbound_messages", "references ignite_flow.documents",
                      "references ignite_flow.reconciliation_runs", "references ignite_flow.reconciliation_sources", "references ignite.extractions"):
         assert relation in ddl, relation
-    assert "sha256         text not null unique" in ddl and "create or replace view ignite_flow.v_batch_summary" in ddl
+    assert "documents_sha256_key unique (sha256)" in ddl and "create or replace view ignite_flow.v_batch_summary" in ddl
     assert "create table if not exists ignite_flow.mailbox_state" in ddl and "create table if not exists ignite_flow.flow_leases" in ddl
     assert "check (status in ('done', 'failed', 'waiting'))" in ddl and "'unusable'" in ddl
 

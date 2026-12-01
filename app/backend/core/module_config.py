@@ -4,8 +4,8 @@
   names, keyword lists, column mappings, styles, labels. Read once at import with `module_value(section, key)` and
   kept in a documented UPPER_CASE constant below the imports. A per-machine `<data>/modules.json` overrides known
   keys with a value of the same JSON type (anything else is ignored with a warning).
-- Long texts live in their own files under `app/config/`: prompts (`prompts/*.md`), SQL (`sql/*.sql`), email
-  templates (`templates/*.html`) and text tables (`i18n.json`, `reports/*.json`), read with `config_text` /
+- Long texts live in their own files under `app/config/`: prompts (`prompts/*.md`), email templates
+  (`templates/*.html`) and text tables (`i18n.json`, `reports/*.json`), read with `config_text` /
   `config_json`.
 
 What depends on the environment or the user stays in `autopilot.env` (Settings); only protocol facts, data contracts

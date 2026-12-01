@@ -39,7 +39,7 @@ the target mailbox and subscription.
 
    Read the Bicep outputs for the Blob account URL and verify the Function app's deployed settings and identity
    permissions before enabling the ACA uploader. Do not put database URLs or API keys in command arguments.
-4. The additive `app/config/sql/ignite_flow_schema.sql` has been applied to Neon. The Function has resolved Key Vault
+4. The runtime DDL pair `ignite_flow_schema.sql` and `ignite_flow_constraints.sql` under `app/dbt_objects/sql/conciliacion_pagos/` has been applied to Neon. The Function has resolved Key Vault
    references for Neon and Ignite API, and its managed identity can read the private Blob container.
 5. Ignite API is healthy and its `IGNITE_API_KEY` is valid. Use only synthetic documents and a dedicated test Gmail
    mailbox. Do not put credentials, real supplier data or real account numbers in the fixtures.
