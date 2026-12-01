@@ -122,14 +122,14 @@ def test_report_is_english_with_scores_and_criteria_and_spanish_on_request(tmp_p
     result = reconciliation.reconcile(invoices, reconciliation.payments_from_table(BANK_VIEW, "banco"), today=TODAY,
                                       bank_charge_words=get_settings().bank_charge_keywords)
     book = openpyxl.load_workbook(documents_server.write_report(result, tmp_path / "en.xlsx", language="en"))
-    assert book.sheetnames == ["Matched", "Review", "Pending invoices", "Unidentified payments", "Bank charges", "Criteria"]
+    assert book.sheetnames == ["Executive summary", "Matched", "Review", "Pending invoices", "Unidentified payments", "Bank charges", "Criteria"]
     header = [c.value for c in book["Matched"][1]]
     row = {header[i]: c.value for i, c in enumerate(book["Matched"][2])}
     assert row["Score"] == 100 and row["Confidence"] == "high" and "invoice number" in row["Reasons"]
     assert book["Bank charges"]["C2"].value == "outgoing"
     assert any(str(c.value).startswith(">= 50") for c in book["Criteria"]["B"])
     book = openpyxl.load_workbook(documents_server.write_report(result, tmp_path / "es.xlsx", language="es"))
-    assert book.sheetnames == ["Conciliados", "Revisar", "Facturas pendientes", "Pagos sin identificar", "Gastos bancarios", "Criterios"]
+    assert book.sheetnames == ["Resumen ejecutivo", "Conciliados", "Revisar", "Facturas pendientes", "Pagos sin identificar", "Gastos bancarios", "Criterios"]
     assert book["Conciliados"]["J2"].value == "alta" and "n° de factura" in book["Conciliados"]["K2"].value
     assert book["Gastos bancarios"]["C2"].value == "egreso"
 
