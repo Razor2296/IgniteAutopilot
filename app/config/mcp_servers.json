@@ -105,6 +105,7 @@
       "cwd": "{app}",
       "tool_timeout_seconds": 900,
       "env": {
+        "AUTOPILOT_RECONCILIATION_AZURE_SQL": "{env:AUTOPILOT_RECONCILIATION_AZURE_SQL}",
         "IGNITE_API_URL": "https://ignite-api.orangefield-53e31d49.eastus2.azurecontainerapps.io",
         "IGNITE_API_KEY": "{secret:IGNITE_API_KEY}",
         "GEMINI_API_KEY": "{secret:GEMINI_API_KEY}",
