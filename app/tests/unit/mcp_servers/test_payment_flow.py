@@ -5,13 +5,12 @@ import asyncio
 import io
 import json
 import logging
-
-import openpyxl
 import subprocess
 from datetime import date
 from email.message import EmailMessage
 from pathlib import Path
 
+import openpyxl
 import pytest
 from PIL import Image
 
