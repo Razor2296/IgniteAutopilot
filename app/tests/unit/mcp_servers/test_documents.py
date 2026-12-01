@@ -31,18 +31,27 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("AUTOPILOT_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("AUTOPILOT_DOCUMENTS_INBOX", str(ws / "Entrada"))
     monkeypatch.setenv("AUTOPILOT_DOCUMENTS_REPORTS", str(ws / "Reportes"))
+    monkeypatch.setenv("AUTOPILOT_REPORT_LANGUAGE", "en")
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setattr(docs.vision, "available", lambda: False)
     calls = []
 
     async def fake_extract(path, template):
         """Answer like Ignite API depending on the template."""
         calls.append((path.name, template))
         answers = {"Invoice_Standard": INVOICE, "Bank_Statement": STATEMENT,
+                   "Payment_Receipt": {"row_1": {"Referencia_Pago": {"value": "PAGO-F001-123"},
+                                                 "Fecha_Pago": {"value": "05/10/2026"}, "Monto_Total": {"value": "130.00"},
+                                                 "Concepto": {"value": "Pago parcial factura F001-123"},
+                                                 "Pagador": {"value": "Cliente Ejemplo SAC"}, "Beneficiario": {"value": "Servicios Andinos SAC"},
+                                                 "Moneda": {"value": "PEN"}}},
                    "Employment_Contract": {"row_1": {"Nombre_Empleado": {"value": "Ana"}, "Nombre_Empleador": {"value": "Ignite SAC"},
                                                      "Fecha_Fin_Contrato": {"value": (date.today() + timedelta(days=5)).strftime("%d/%m/%Y")}}}}
         return {"extracted_info": answers.get(template, {})}
 
     monkeypatch.setattr(ignite_client, "extract", fake_extract)
+    monkeypatch.setattr(docs.foundry_reconciliation, "review_candidates",
+                        lambda cases: {"status": "disabled", "agent": "", "recommendations": []})
     return ws, calls
 
 
@@ -75,13 +84,45 @@ async def test_reconcile_payments_writes_excel_report(env):
     text = await docs.reconcile_payments([str(ws / "factura.pdf")], [str(ws / "estado de cuenta.pdf")])
     assert "1 matched" in text and "0 invoices pending" in text
     book = openpyxl.load_workbook(next((ws / "Reportes").glob("Reconciliation_*.xlsx")))
-    assert book.sheetnames == ["Matched", "Review", "Pending invoices", "Unidentified payments", "Criteria"]
+    assert book.sheetnames == ["Executive summary", "Matched", "Review", "Pending invoices", "Unidentified payments", "Criteria"]
     assert book["Matched"]["A2"].value == "F001-123" and book["Matched"]["I1"].value == "Score" and isinstance(book["Matched"]["I2"].value, int)
     spanish = await docs.reconcile_payments(language="es")
     assert "1 conciliadas" in spanish and "0 facturas pendientes" in spanish
     book = openpyxl.load_workbook(next((ws / "Reportes").glob("Conciliacion_*.xlsx")))
-    assert book.sheetnames == ["Conciliados", "Revisar", "Facturas pendientes", "Pagos sin identificar", "Criterios"]
+    assert book.sheetnames == ["Resumen ejecutivo", "Conciliados", "Revisar", "Facturas pendientes", "Pagos sin identificar", "Criterios"]
     assert book["Conciliados"]["J2"].value in ("alta", "media")
+
+
+@pytest.mark.asyncio
+async def test_reconcile_payments_sends_review_candidates_to_foundry_and_reports_advice(env, monkeypatch):
+    """The local reconciliation path calls Foundry only for uncertain pairs and records advisory results in the report."""
+    ws, _ = env
+    invoice = ws / "factura F001-123.pdf"
+    receipt = ws / "comprobante de transferencia parcial.pdf"
+    invoice.write_bytes(b"synthetic invoice")
+    receipt.write_bytes(b"synthetic receipt")
+    calls = []
+
+    def fake_review(cases):
+        """Return a deterministic Foundry recommendation for the uncertain pair."""
+        calls.extend(cases)
+        return {"status": "completed", "agent": "test-reconciliation-agent", "recommendations": [{
+            "case_id": "review-1", "recommendation": "review", "confidence": 0.9,
+            "evidence": ["Invoice number appears in payment reference"],
+            "concerns": ["Payment amount differs from invoice total"],
+            "explanation": "The payment is partial and requires human confirmation.",
+        }]}
+
+    monkeypatch.setattr(docs.foundry_reconciliation, "review_candidates", fake_review)
+    summary = await docs.reconcile_payments([str(invoice)], [str(receipt)], language="es")
+
+    assert len(calls) == 1 and calls[0]["case_id"] == "review-1"
+    assert "1 para revisar" in summary and "Revisión Foundry ejecutada con test-reconciliation-agent" in summary
+    book = openpyxl.load_workbook(next((ws / "Reportes").glob("Conciliacion_*.xlsx")), data_only=True)
+    assert book.sheetnames[0] == "Resumen ejecutivo"
+    assert "Revisión Foundry" in book.sheetnames
+    assert book["Revisión Foundry"]["A2"].value == "F001-123"
+    assert book["Resumen ejecutivo"]["B10"].value.startswith("Revisión Foundry ejecutada")
 
 
 @pytest.mark.asyncio

@@ -69,9 +69,9 @@ def test_missing_key_table_or_resource_fails_loudly(fresh_modules, tmp_path, mon
 
 
 def test_long_texts_come_from_their_resource_files():
-    """Prompts, the flow DDL, the engine translations and the report texts are read from app/config files."""
+    """Prompts, engine translations and report texts are config resources; the flow DDL is loaded from dbt."""
     assert agent.SYSTEM_PROMPT == module_config.config_text("prompts/agent_system.md") and "{language}" in agent.SYSTEM_PROMPT
-    assert flow_store.SCHEMA_SQL.lstrip().startswith("create schema if not exists ignite_flow")
+    assert "create schema if not exists ignite_flow;" in flow_store.TABLE_SCHEMA_SQL
     assert set(MESSAGES) == {"en", "es"} and MESSAGES["es"]["report_kind_watcher"] == "Avisos automáticos"
     criteria = dict(documents_server.REPORT_TEXT["en"]["rules"])
     assert criteria["Amount equals an invoice total (tolerance 0.01 or 0.1%)"] == f"+{reconciliation.SCORE_AMOUNT}", \
@@ -84,6 +84,14 @@ def test_notification_email_uses_the_template(monkeypatch):
     record = type("R", (), {"title": "<RAM>", "kind": "watcher", "detail": "93%", "at": __import__("datetime").datetime.now()})()
     _subject, _plain, body = notifier.render_activity(record)
     assert notifier.BRAND_NAME in body and "&lt;RAM&gt;" in body and "93%" in body
+
+
+def test_payment_flow_defaults_to_one_final_email_and_enabled_foundry():
+    """The local payment workflow mails only its final run summary and enables the approved advisory integration."""
+    config = (module_config.CONFIG_DIR / "autopilot.env").read_text(encoding="utf-8")
+    assert "AUTOPILOT_NOTIFY_ACTIVITY=true" in config
+    assert "AUTOPILOT_NOTIFY_ACTIONS=none" in config
+    assert "AUTOPILOT_FOUNDRY_REVIEW_ENABLED=true" in config
 
 
 def test_mailbox_and_subject_prefix_come_from_autopilot_env(monkeypatch):

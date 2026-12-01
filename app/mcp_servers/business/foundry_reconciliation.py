@@ -119,10 +119,32 @@ def build_cases(review_pairs: list[dict[str, Any]], labels: dict[str, str]) -> l
 
 
 def _parse_response(output_text: str, case_ids: set[str]) -> list[dict[str, Any]]:
-    """Parse and validate JSON output, rejecting recommendations for unknown cases."""
+    """Parse and validate JSON output, rejecting recommendations for unknown cases.
+
+    Raises:
+        ValueError: Foundry returned invalid JSON or recommendations that do not match the supplied candidates.
+    """
     text = (output_text or "").strip()
     text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE)
-    parsed = RecommendationResponse.model_validate_json(text)
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        logger.warning("Foundry reconciliation response was not valid JSON")
+        raise ValueError("Foundry returned invalid JSON") from exc
+    recommendations = payload.get("recommendations") if isinstance(payload, dict) else None
+    if isinstance(recommendations, list):
+        for item in recommendations:
+            if not isinstance(item, dict):
+                continue
+            for field in ("evidence", "concerns"):
+                values = item.get(field)
+                if isinstance(values, list):
+                    item[field] = [value[:MAX_FIELD_CHARS] if isinstance(value, str) else value
+                                   for value in values[:MAX_EVIDENCE_ITEMS]]
+            explanation = item.get("explanation")
+            if isinstance(explanation, str):
+                item["explanation"] = explanation[:MAX_EXPLANATION_CHARS]
+    parsed = RecommendationResponse.model_validate(payload)
     if any(item.case_id not in case_ids for item in parsed.recommendations):
         raise ValueError("Foundry returned an unknown candidate identifier")
     actual_ids = [item.case_id for item in parsed.recommendations]
@@ -197,7 +219,8 @@ def review_candidates(cases: list[dict[str, Any]]) -> dict[str, Any]:
             "generated_at": datetime.now(timezone.utc).isoformat(),
         }
     except (ValidationError, ValueError, OSError) as exc:
-        logger.warning("Foundry reconciliation response rejected (%s)", type(exc).__name__)
+        details = json.dumps(exc.errors(include_input=False, include_url=False), ensure_ascii=True) if isinstance(exc, ValidationError) else str(exc)
+        logger.warning("Foundry reconciliation response rejected (%s): %s", type(exc).__name__, details)
         return {"status": "error", "agent": agent_name, "recommendations": [], "error": type(exc).__name__}
     except Exception as exc:
         logger.warning("Foundry reconciliation call failed (%s)", type(exc).__name__)

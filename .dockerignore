@@ -10,6 +10,14 @@ app/tests
 app/frontend
 app/desktop
 app/dbt_objects
+!app/dbt_objects/
+app/dbt_objects/**
+!app/dbt_objects/sql/
+app/dbt_objects/sql/**
+!app/dbt_objects/sql/conciliacion_pagos/
+app/dbt_objects/sql/conciliacion_pagos/**
+!app/dbt_objects/sql/conciliacion_pagos/ignite_flow_schema.sql
+!app/dbt_objects/sql/conciliacion_pagos/ignite_flow_constraints.sql
 scripts
 *.md
 *.bat

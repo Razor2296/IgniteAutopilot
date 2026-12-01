@@ -10,6 +10,7 @@ from datetime import date
 from email.message import EmailMessage
 from pathlib import Path
 
+import openpyxl
 import pytest
 from PIL import Image
 
@@ -217,9 +218,10 @@ class FakeFlow:
         """Insert by hash; return (id, previous status)."""
         for did, doc in self.documents.items():
             if doc["sha256"] == data["sha256"]:
+                doc["times_received"] += 1
                 return did, doc["status"]
         did = f"d{len(self.documents)}"
-        self.documents[did] = {"reject_reason": None, **data}
+        self.documents[did] = {"reject_reason": None, "times_received": 1, **data}
         return did, ""
 
 
@@ -262,10 +264,17 @@ def test_intake_rejects_and_extracts_into_the_shared_flow(tmp_path, monkeypatch)
     assert any("Factura_F001-888.txt" in line for line in lines) and any("damaged file" in line for line in lines)
     assert any(line.startswith("✉ «Factura F001-888 y voucher»") and "3 attachment(s)" in line for line in lines)
     raw[13] = mail("Reenvío factura", attachments=(("Factura_F001-888.txt", b"FACTURA"),))
-    monkeypatch.setattr(payment_inbox, "fetch_new", lambda state: [payment_inbox.parse_message("13", raw[13])])
+    raw[14] = mail("Copia de factura F001-888", attachments=(("DUPLICADO_Factura_F001-888.txt", b"FACTURA"),))
+    monkeypatch.setattr(payment_inbox, "fetch_new", lambda state: [
+        payment_inbox.parse_message("13", raw[13]), payment_inbox.parse_message("14", raw[14]),
+    ])
     again, payments_again, _ = asyncio.run(documents_server.intake_email(object(), {"documents": {}}))
     assert payments_again is False
     assert "↺ Factura_F001-888.txt: already processed (factura · F001-888 · Andina SAC · 2,340.00 PEN · 03/11/2026)" in again
+    assert any(line.startswith("↺ DUPLICADO_Factura_F001-888.txt: already processed") for line in again)
+    assert len(flow.documents) == 3, "same bytes under another name must not create a second document row"
+    assert flow.documents["d0"]["times_received"] == 3
+    assert len(flow.extractions) == 2, "replayed or copied invoice bytes must not trigger another extraction"
 
 
 def test_an_interrupted_pass_still_closes_its_batch(tmp_path, monkeypatch):
@@ -408,7 +417,7 @@ def test_the_cloud_node_leaves_local_sources_to_the_pc(monkeypatch):
     monkeypatch.setattr(flow_store, "pending_blob_documents", lambda conn, batch: [])
     monkeypatch.setattr(flow_store, "incomplete_batch_documents", lambda conn, batch: [])
     monkeypatch.setattr(flow_store, "reconcilable_documents", lambda conn, batch: pytest.fail("the cloud must not reconcile without the ERP"))
-    text = asyncio.run(documents_server.reconcile_in_flow(FakeConn(), None, {"documents": {}}))
+    text = asyncio.run(documents_server.reconcile_in_flow(FakeConn(), None, {"documents": {}}, language="en"))
     assert text.startswith("Reconciliation waits for your PC") and "rpt_facturas_para_conciliar" in text
     assert documents_server.unreachable_sources([neon]) == []
     monkeypatch.setenv("AUTOPILOT_FLOW_READS_LOCAL_SOURCES", "true")
@@ -439,10 +448,14 @@ def test_end_to_end_reconciliation_completes_batch_and_tracks_unusable_documents
                         runs.append((run, source_ids, matches, completed_document_ids)))
     monkeypatch.setattr(flow_store, "close_batch", lambda conn, batch_id, status: batches.append((batch_id, status)))
 
-    summary = asyncio.run(documents_server.reconcile_in_flow(FakeConn(), "batch-1", {"documents": {}}))
+    summary = asyncio.run(documents_server.reconcile_in_flow(FakeConn(), "batch-1", {"documents": {}}, language="en"))
 
     assert "1 matched" in summary
     assert report.is_file()
+    workbook = openpyxl.load_workbook(report)
+    assert workbook.sheetnames[0] == documents_server.REPORT_TEXT["en"]["sheets"]["summary"]
+    assert workbook[workbook.sheetnames[0]].freeze_panes == "A4"
+    assert workbook[documents_server.REPORT_TEXT["en"]["sheets"]["matched"]].auto_filter.ref is not None
     run, source_ids, matches, completed_ids = runs[0]
     assert run["batch_id"] == "batch-1" and run["status"] == "done"
     assert source_ids == ["source-1"] and completed_ids == ["doc-invoice", "doc-receipt"]
@@ -542,7 +555,7 @@ def test_unusable_documents_are_terminal_and_complete_the_batch(monkeypatch, tmp
                         runs.append((run, matches, completed_document_ids)))
     monkeypatch.setattr(flow_store, "close_batch", lambda *args: None)
 
-    summary = asyncio.run(documents_server.reconcile_in_flow(FakeConn(), "batch-1", {"documents": {}}))
+    summary = asyncio.run(documents_server.reconcile_in_flow(FakeConn(), "batch-1", {"documents": {}}, language="en"))
 
     assert "need extracted data" in summary and "Monto_Total" in runs[0][1][0]["reasons"]
     assert runs[0][0]["status"] == "done" and runs[0][2] == ["doc-receipt"]
@@ -700,6 +713,35 @@ def test_file_metadata_categories_and_repeats():
     assert "create table if not exists ignite_flow.processing_stats" in ddl and "times_received" in ddl and "size_mb" in ddl
 
 
+def test_upsert_document_copy_increments_hash_count_without_insert():
+    """A copied attachment with an existing SHA-256 updates receipt metadata and does not insert another document."""
+    class ExistingDocumentConnection:
+        """Return one extracted row to exercise the duplicate-hash SQL path."""
+
+        def __init__(self):
+            """Capture statements issued by upsert_document."""
+            self.statements = []
+
+        def execute(self, query, params=None):
+            """Simulate a found document and record its update statement."""
+            statement = str(query)
+            self.statements.append((statement, params))
+            if statement.lstrip().lower().startswith("select"):
+                return type("Result", (), {"fetchone": lambda self: {"id": "document-1", "status": "extracted"}})()
+            return None
+
+    conn = ExistingDocumentConnection()
+    document_id, previous_status = flow_store.upsert_document(conn, {
+        "sha256": "a" * 64, "file_name": "DUPLICADO_factura.txt", "mime_type": "text/plain",
+        "size_bytes": 10, "origin": "email", "product": "autopilot", "message_id": "message-copy",
+        "batch_id": "batch-copy", "local_path": "copy.txt", "status": "received",
+    })
+    assert (document_id, previous_status) == ("document-1", "extracted")
+    assert len(conn.statements) == 2
+    assert "where sha256 = %s" in conn.statements[0][0].lower()
+    assert "times_received = times_received + 1" in conn.statements[1][0].lower()
+
+
 def test_zero_total_invoices_are_listed_but_never_pending():
     """Usage invoices that round to 0.00 have nothing to pay; an invoice without any total is still pending as before."""
     zero = reconciliation.invoice_from_rows([{"Numero_Factura": "B54U-LKD2-D786", "Importe_Total": "0.00", "Subtotal": "0.00", "Moneda": "USD"}], "a")
@@ -709,7 +751,7 @@ def test_zero_total_invoices_are_listed_but_never_pending():
     result = reconciliation.reconcile([zero, due], [reconciliation.Payment(99.0, None, "otro", "", "ingreso", "banco")])
     assert result["no_charge"] == [zero] and result["pending"] == [due]
     assert documents_server.key_fields("factura", [{"Numero_Factura": "B54U", "Importe_Total": "0.00"}], "a")["amount"] == 0.0
-    summary = documents_server.summarize(result, Path("r.xlsx"))
+    summary = documents_server.summarize(result, Path("r.xlsx"), language="en")
     assert "No amount due: B54U-LKD2-D786" in summary and "Pending: EPK8-XXA4-D786" in summary
     spanish = documents_server.summarize(result, Path("r.xlsx"), language="es")
     assert "Sin importe a pagar: B54U-LKD2-D786" in spanish and "Pendiente: EPK8-XXA4-D786" in spanish
@@ -756,7 +798,7 @@ def test_shared_schema_relations():
     for relation in ("references ignite_flow.batches", "references ignite_flow.inbound_messages", "references ignite_flow.documents",
                      "references ignite_flow.reconciliation_runs", "references ignite_flow.reconciliation_sources", "references ignite.extractions"):
         assert relation in ddl, relation
-    assert "sha256         text not null unique" in ddl and "create or replace view ignite_flow.v_batch_summary" in ddl
+    assert "documents_sha256_key unique (sha256)" in ddl and "create or replace view ignite_flow.v_batch_summary" in ddl
     assert "create table if not exists ignite_flow.mailbox_state" in ddl and "create table if not exists ignite_flow.flow_leases" in ddl
     assert "check (status in ('done', 'failed', 'waiting'))" in ddl and "'unusable'" in ddl
 

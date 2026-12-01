@@ -31,7 +31,7 @@ import psycopg
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
-from openpyxl.styles import Font
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from psycopg import sql
 
 from backend.core.ignite_rows import normalize_rows
@@ -129,6 +129,9 @@ def report_texts(texts: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
 
 REPORT_TEXT: dict[str, dict[str, Any]] = report_texts(config_json("reports/reconciliation.json"))
 """Every text of the reconciliation result (Excel workbook, summary, Neon run summary) in English and Spanish."""
+
+REPORT_THEME = module_value("documents_server", "report_theme")
+"""Configured colors, number formats and layout rules for reconciliation workbooks."""
 
 DIRECTION_WORDS = module_value("documents_server", "direction_words")
 """Payment directions (stored in Spanish by the parsers) as English words."""
@@ -390,7 +393,7 @@ def say_all(language: str, words: list[str]) -> str:
 
 
 def write_report(result: dict[str, list[Any]], target: Path, validation: tuple[list[dict[str, Any]], list[Any]] | None = None,
-                 language: str = "") -> Path:
+                 language: str = "", foundry_result: dict[str, Any] | None = None) -> Path:
     """Write the reconciliation to an Excel workbook (matched, review, pending invoices, unidentified payments, bank charges,
     no amount due, criteria, plus validation when extracted invoices were crossed with the user's registered invoices).
     English unless `language` is 'es'."""
@@ -432,17 +435,96 @@ def write_report(result: dict[str, list[Any]], target: Path, validation: tuple[l
               v["registered"].issuer, say_all(lang, v["reasons"])] for v in validated]
             + [[text["not_registered"], i.number, i.total, i.source, "", "", i.issuer, text["not_in_system"]] for i in missing],
         )
+    recommendations = (foundry_result or {}).get("recommendations", [])
+    if recommendations:
+        foundry_rows = []
+        for recommendation in recommendations:
+            match = re.fullmatch(r"review-(\d+)", str(recommendation.get("case_id", "")))
+            index = int(match.group(1)) - 1 if match else -1
+            if index < 0 or index >= len(result["review"]):
+                continue
+            pair = result["review"][index]
+            foundry_rows.append([
+                pair["invoice"].number, pair["invoice"].total, pair["payment"].reference, pair["payment"].amount,
+                recommendation["recommendation"], recommendation["confidence"],
+                ", ".join(recommendation.get("evidence", [])), ", ".join(recommendation.get("concerns", [])),
+                recommendation.get("explanation", ""),
+            ])
+        if foundry_rows:
+            sheets[names["foundry"]] = (text["foundry_headers"], foundry_rows)
     book.remove(book.active)
+    overview = book.create_sheet(names["summary"])
+    overview.append([names["summary"], ""])
+    overview.merge_cells("A1:B1")
+    overview.append([text["summary"].format(
+        matched=len(result["matched"]), review=len(result["review"]), pending=len(result["pending"]),
+        unidentified=len(result["unidentified"]), bank=len(result.get("bank_charges", [])),
+    ), ""])
+    overview.merge_cells("A2:B2")
+    overview.append(text["summary_metric_headers"])
+    metrics = [
+        (names["matched"], len(result["matched"])),
+        (names["review"], len(result["review"])),
+        (names["pending"], len(result["pending"])),
+        (names["unidentified"], len(result["unidentified"])),
+        (names.get("needs_data", text["needs_data_header"][0]), len(result.get("unusable", []))),
+        (names.get("bank_charges", text["payments"][0]), len(result.get("bank_charges", []))),
+    ]
+    for metric in metrics:
+        overview.append(list(metric))
+    foundry_status = (foundry_result or {}).get("status", "not_applicable")
+    foundry_message = text["foundry_status"].get(foundry_status, text["foundry_status"]["error"]).format(
+        agent=(foundry_result or {}).get("agent", ""),
+    )
+    overview.append([text["foundry_status_label"], foundry_message])
     for title, (header, rows) in sheets.items():
         sheet = book.create_sheet(title)
         sheet.append(header)
-        for cell in sheet[1]:
-            cell.font = Font(bold=True)
         for row in rows:
             sheet.append(row)
-        for column in sheet.columns:
-            width = max((len(str(c.value or "")) for c in column), default=8)
-            sheet.column_dimensions[column[0].column_letter].width = min(max(10, width + 2), 50)
+    for sheet in book.worksheets:
+        sheet.sheet_view.showGridLines = False
+        summary_sheet = sheet.title == names["summary"]
+        header_row = 3 if summary_sheet else 1
+        for row in sheet.iter_rows():
+            for cell in row:
+                cell.alignment = Alignment(vertical="top", wrap_text=True)
+                if cell.row == 1:
+                    cell.fill = PatternFill("solid", fgColor=REPORT_THEME["header_fill"])
+                    cell.font = Font(bold=True, color=REPORT_THEME["header_font"], size=15 if summary_sheet else 11)
+                    cell.alignment = Alignment(vertical="center", wrap_text=True)
+                elif cell.row == header_row:
+                    cell.fill = PatternFill("solid", fgColor=REPORT_THEME["accent_fill"])
+                    cell.font = Font(bold=True, color=REPORT_THEME["header_fill"])
+                elif cell.row > header_row and cell.row % 2 == 0:
+                    cell.fill = PatternFill("solid", fgColor=REPORT_THEME["alternate_fill"])
+                cell.border = Border(bottom=Side(style="thin", color=REPORT_THEME["border_color"]))
+        sheet.row_dimensions[1].height = REPORT_THEME["header_height"]
+        for row_index in range(2, sheet.max_row + 1):
+            sheet.row_dimensions[row_index].height = REPORT_THEME["body_height"]
+        if summary_sheet:
+            sheet.row_dimensions[2].height = REPORT_THEME["header_height"]
+            sheet.freeze_panes = "A4"
+        if not summary_sheet:
+            sheet.freeze_panes = "A2"
+            if sheet.max_row > 1 and sheet.max_column > 1:
+                sheet.auto_filter.ref = sheet.dimensions
+        for column_index, column in enumerate(sheet.columns, start=1):
+            cells = list(column)
+            lengths = [len(str(cell.value or "")) for cell in cells if cell.value is not None]
+            width = max(lengths, default=REPORT_THEME["minimum_column_width"]) + 2
+            column_letter = openpyxl.utils.get_column_letter(column_index)
+            sheet.column_dimensions[column_letter].width = min(
+                max(REPORT_THEME["minimum_column_width"], width), REPORT_THEME["maximum_column_width"],
+            )
+            header = str(sheet.cell(row=header_row, column=column_index).value or "").casefold()
+            for cell in cells[header_row:]:
+                if any(token in header for token in REPORT_THEME["amount_header_tokens"]):
+                    cell.number_format = REPORT_THEME["amount_format"]
+                if any(token in header for token in REPORT_THEME["date_header_tokens"]):
+                    cell.number_format = REPORT_THEME["date_format"]
+        sheet.sheet_properties.tabColor = REPORT_THEME["summary_tab_color"] if summary_sheet else REPORT_THEME["detail_tab_color"]
+    book.active = 0
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
         book.save(target)
@@ -452,7 +534,7 @@ def write_report(result: dict[str, list[Any]], target: Path, validation: tuple[l
 
 
 def summarize(result: dict[str, list[Any]], report: Path, validation: tuple[list[dict[str, Any]], list[Any]] | None = None,
-              language: str = "") -> str:
+              language: str = "", foundry_status: str = "not_applicable", foundry_agent: str = "") -> str:
     """Short text summary of a reconciliation (with the cross against registered invoices when there was one); English unless 'es'."""
     lang = report_language(language)
     text = REPORT_TEXT[lang]
@@ -488,19 +570,25 @@ def summarize(result: dict[str, list[Any]], report: Path, validation: tuple[list
         lines.append(text["no_charge_line"].format(number=i.number or i.source, issuer=i.issuer, currency=i.currency))
     if result.get("unusable"):
         lines.append(text["needs_data_line"].format(count=len(result["unusable"])))
+    lines.append(text["foundry_status"].get(foundry_status, text["foundry_status"]["error"]).format(agent=foundry_agent))
     return "\n".join(lines)
 
 
 async def run_reconciliation(entries: list[dict[str, Any]], output: Path, tolerance: float, days_window: int,
-                             language: str = "") -> tuple[dict[str, list[Any]], Path]:
-    """Reconcile the invoices and payments among ledger entries and write the report."""
+                             language: str = "") -> tuple[dict[str, list[Any]], Path, dict[str, Any]]:
+    """Reconcile entries, ask Foundry to advise on uncertain pairs and write the final report."""
     invoices, payments = ledger_invoices(entries), ledger_payments(entries)
     if not invoices:
         raise ToolError("No invoices with readable amounts to reconcile.")
     if not payments:
         raise ToolError("No payments (bank statement, receipts or payments spreadsheet) to reconcile.")
     result = reconciliation.reconcile(invoices, payments, tolerance, days_window, bank_charge_words=get_settings().bank_charge_keywords)
-    return result, write_report(result, output, language=language)
+    cases = foundry_reconciliation.build_cases(result["review"], {})
+    foundry_result = {"status": "not_applicable", "agent": "", "recommendations": []}
+    if cases:
+        foundry_result = await asyncio.to_thread(foundry_reconciliation.review_candidates, cases)
+    report = write_report(result, output, language=language, foundry_result=foundry_result)
+    return result, report, foundry_result
 
 
 def default_report(language: str = "") -> Path:
@@ -551,11 +639,12 @@ async def reconcile_payments(invoices: list[str] | None = None, payments: list[s
     else:
         entries = list(ledger["documents"].values())
     output = confine(output_path) if output_path else default_report(language)
-    result, report = await run_reconciliation(entries, output, tolerance, days_window, language)
+    result, report, foundry_result = await run_reconciliation(entries, output, tolerance, days_window, language)
     ledger["last_reconciliation"] = {"at": datetime.now().isoformat(timespec="seconds"), "report": str(report),
                                      "matched": len(result["matched"]), "pending": len(result["pending"])}
     save_ledger(ledger)
-    return summarize(result, report, language=language)
+    return summarize(result, report, language=language, foundry_status=foundry_result.get("status", "error"),
+                     foundry_agent=foundry_result.get("agent", ""))
 
 
 def contract_record(entry: dict[str, Any], path: Path) -> dict[str, Any]:
@@ -701,8 +790,9 @@ async def process_inbox(max_files: int = INBOX_BATCH) -> str:
             lines.append(f"• {path.name}: {entry['type']} · {entry['summary'] or 'saved'}")
     if money_docs:
         try:
-            result, report = await run_reconciliation(list(ledger["documents"].values()), default_report(), 0.01, 60)
-            lines.append("\n" + summarize(result, report))
+            result, report, foundry_result = await run_reconciliation(list(ledger["documents"].values()), default_report(), 0.01, 60)
+            lines.append("\n" + summarize(result, report, foundry_status=foundry_result.get("status", "error"),
+                                             foundry_agent=foundry_result.get("agent", "")))
         except ToolError as exc:
             logger.info("Inbox reconciliation skipped: %s", exc)
             lines.append(f"\nReconciliation pending: {exc}")
@@ -1241,8 +1331,6 @@ async def _reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, 
     result = reconciliation.reconcile(invoices, payments, 0.01, 60, allow_future=allow_future,
                                       bank_charge_words=get_settings().bank_charge_keywords)
     result["unusable"] = unusable
-    report = write_report(result, default_report(language), (validated, not_registered) if registered else None, language)
-
     def invoice_refs(invoice: reconciliation.Invoice) -> dict[str, Any]:
         """Document and source ids of an invoice, with its number and total."""
         return {"invoice_document_id": labels.get(invoice.source) or None, "invoice_source_id": source_ids.get(invoice.source),
@@ -1264,8 +1352,8 @@ async def _reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, 
         {"outcome": "validated", "reasons": ", ".join(pair["reasons"]), **invoice_refs(pair["registered"]),
          "invoice_document_id": labels.get(pair["extracted"].source) or None} for pair in validated
     ] + [{"outcome": "not_in_registry", **invoice_refs(i)} for i in not_registered] + unusable_outcomes(unusable)
-    summary = summarize(result, report, (validated, not_registered) if registered else None, language)
     review_cases = foundry_reconciliation.build_cases(result["review"], labels)
+    foundry_result = {"status": "not_applicable", "agent": "", "recommendations": []}
     if review_cases:
         try:
             await asyncio.to_thread(flow_store.save_service_resource, conn, foundry_reconciliation.service_metadata())
@@ -1278,6 +1366,15 @@ async def _reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, 
             logger.info("Foundry reconciliation advisory status=%s persisted=%d", foundry_result.get("status"), updated)
         except (psycopg.Error, RuntimeError) as exc:
             logger.warning("Foundry advisory could not be persisted; deterministic reconciliation remains complete (%s)", type(exc).__name__)
+    report = default_report(language)
+    summary = summarize(
+        result, report, (validated, not_registered) if registered else None, language,
+        foundry_status=foundry_result.get("status", "error"), foundry_agent=foundry_result.get("agent", ""),
+    )
+    report = write_report(
+        result, report, (validated, not_registered) if registered else None, language,
+        foundry_result=foundry_result,
+    )
     await asyncio.to_thread(flow_store.save_run, conn, {
         "batch_id": batch_id, "status": "done", "matched": len(result["matched"]), "review": len(result["review"]), "pending": len(result["pending"]),
         "unidentified": len(result["unidentified"]), "report_path": str(report), "summary": summary[:4000],

@@ -147,10 +147,12 @@ def test_local_artifacts_are_ignored():
         assert pattern in ignored, pattern
 
 
-def test_container_image_skips_desktop_and_dbt():
-    """The Linux image needs neither the Windows window nor the dbt project."""
+def test_container_image_skips_desktop_and_dbt_models_but_keeps_runtime_ddl():
+    """The Linux image skips desktop/dbt models but includes the two dbt-owned runtime schema files."""
     ignored = (REPO / ".dockerignore").read_text(encoding="utf-8").splitlines()
     assert "app/desktop" in ignored and "app/dbt_objects" in ignored
+    assert "!app/dbt_objects/sql/conciliacion_pagos/ignite_flow_schema.sql" in ignored
+    assert "!app/dbt_objects/sql/conciliacion_pagos/ignite_flow_constraints.sql" in ignored
 
 
 def test_unit_tests_mirror_the_layers():
