@@ -6,7 +6,7 @@
   },
   "template_hints": {
     "Invoice_Standard": ["factura", "invoice", "boleta", "fact-", "f001", "rhe", "honorarios"],
-    "Payment_Receipt": ["comprobante", "voucher", "payment", "transferencia", "transfer", "pago", "deposito", "depósito"],
+    "Payment_Receipt": ["comprobante", "receipt", "voucher", "payment", "transferencia", "transfer", "pago", "deposito", "depósito"],
     "Bank_Statement": ["estado_cuenta", "estado de cuenta", "extracto", "statement", "movimientos"]
   }
 }

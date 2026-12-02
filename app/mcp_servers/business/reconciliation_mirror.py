@@ -33,6 +33,9 @@ BATCH_SIZE = module_value("reconciliation_mirror", "batch_size")
 CONNECT_TIMEOUT = module_value("reconciliation_mirror", "connect_timeout")
 """Azure SQL login timeout in seconds."""
 
+QUERY_TIMEOUT = module_value("reconciliation_mirror", "query_timeout")
+"""Timeout in seconds for queries after Azure SQL accepts a connection."""
+
 MIRROR_ERRORS = (psycopg.Error, AzureError) + ((pyodbc.Error,) if pyodbc is not None else ())
 """Retryable database and authentication failures."""
 
@@ -61,8 +64,8 @@ def publish_pending(neon: psycopg.Connection) -> None:
         packed = struct.pack("<I", len(token)) + token
         azure = pyodbc.connect(os.environ[AZURE_SQL_ENV], attrs_before={TOKEN_ATTRIBUTE: packed}, timeout=CONNECT_TIMEOUT)
         try:
+            azure.timeout = QUERY_TIMEOUT
             cursor = azure.cursor()
-            azure.timeout = CONNECT_TIMEOUT
             for run in runs:
                 outcomes = neon.execute(
                     """select outcome, score, invoice_number, invoice_total::text, payment_amount::text

@@ -1255,11 +1255,20 @@ async def _reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, 
     labels: dict[str, str] = {}
     invoices, payments = [], []
     unusable: list[dict[str, str]] = []
+    ubl_invoices = {
+        Path(doc["file_name"]).stem.casefold()
+        for doc in documents
+        if doc["doc_kind"] == "factura" and Path(doc["file_name"]).suffix.casefold() == ".xml"
+        and getattr(reconciliation.invoice_from_rows(doc["rows"] or [], doc["file_name"]), "amounts", None)
+    }
     for doc in documents:
         label = f"{doc['file_name']} [{str(doc['id'])[:8]}]"
         labels[label] = str(doc["id"])
         rows = doc["rows"] or []
         if doc["doc_kind"] == "factura":
+            path = Path(doc["file_name"])
+            if path.suffix.casefold() == ".pdf" and path.stem.casefold() in ubl_invoices:
+                continue
             invoice = reconciliation.invoice_from_rows(rows, label)
             if invoice and invoice.amounts:
                 invoices.append(invoice)
@@ -1329,7 +1338,7 @@ async def _reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, 
         payments = reconciliation.dedupe_payments(payments)
     else:
         payments = reconciliation.dedupe_payments(source_payments + payments)
-    if (not invoices and not not_registered and not unusable) or (not payments and not not_registered and not unusable):
+    if not (invoices or payments or not_registered or unusable):
         missing = [text[key] for key, absent in (("missing_invoices", not invoices), ("missing_payments", not payments)) if absent]
         summary = text["waiting"].format(missing=" and ".join(missing))
         if unusable:
