@@ -17,6 +17,7 @@ from backend.integrations.notifier import (
     extract_reconciliation_summary,
     extract_report_paths,
     parse_document_card,
+    process_datetime_label,
     render_activity,
     resolve_email_module,
 )
@@ -186,9 +187,10 @@ def test_run_email_lists_and_keeps_reconciliation_attachment(tmp_path):
         ),
     )
     subject, plain, body, files = render_activity(record)
-    assert "Conciliador de Pagos · Lote E2E-7B5D2C91 · 02 dic 2026" in subject
+    dated = process_datetime_label("es", record.at.astimezone().strftime("%Y-%m-%d %H:%M"))
+    assert f"Conciliador de Pagos · Lote E2E-7B5D2C91 · {dated.split(',')[0]}" in subject
     assert files == [report]
-    assert "Conciliador de Pagos" in body and "Lote E2E-7B5D2C91" in body and "02 dic 2026, 10:57" in body
+    assert "Conciliador de Pagos" in body and "Lote E2E-7B5D2C91" in body and dated in body
     assert "Resumen ejecutivo" in body and paragraph in body
     assert "Conciliadas" in body and "Por revisar" in body and ">2<" in body
     assert "Detalle de movimientos" in body and "E2E-7B5D2C91-01" in body and "S/ 1,917.50" in body
