@@ -17,6 +17,12 @@ from backend.core.policy import needs_approval
 from backend.core.runs import Run, ThreadStore
 from backend.core.schemas import ActivityRecord, EventType, Risk, RunNotification, RunRequest, RunState
 from backend.core.settings import get_settings
+from backend.integrations.notifier import (
+    extract_batch_id,
+    extract_document_lines,
+    extract_reconciliation_summary,
+    extract_report_paths,
+)
 from backend.processors.brains import BrainError, brain_for, parse_model
 from backend.tools.mcp_host import GATED_RISKS, PLAIN_SUMMARY_ARG, MCPHost
 from backend.tools.memory import MemoryStore
@@ -55,6 +61,15 @@ EMAIL_TASK_TITLE_CHARS = module_value("agent", "email_task_title_chars")
 
 EMAIL_REQUEST_CHARS = module_value("agent", "email_request_chars")
 """Longest natural-language request excerpt included in an email."""
+
+RECONCILIATION_TOOLS = frozenset(module_value("notifier", "reconciliation_tools"))
+"""Tool names that select the reconciliation run-email module."""
+
+RECONCILIATION_EMAIL_MODULE = module_value("notifier", "reconciliation_module")
+"""RunNotification.module value for payment-reconciliation emails."""
+
+DEFAULT_EMAIL_MODULE = module_value("notifier", "default_email_module")
+"""RunNotification.module value for non-reconciliation Autopilot runs."""
 
 SYSTEM_PROMPT = config_text("prompts/agent_system.md")
 """Personalized system prompt; memories are injected here, never into the user's message."""
@@ -95,16 +110,17 @@ def preview(value: Any, limit: int = PREVIEW_CHARS) -> str:
 def email_task_title(instruction: str) -> str:
     """Use a short introductory sentence when it contains no obvious technical arguments."""
     first = re.split(r"[\n\r]|(?<=[.!?])\s+", instruction.strip(), maxsplit=1)[0].rstrip(".")
-    if len(first) > EMAIL_TASK_TITLE_CHARS or re.search(r"__|[\\/`{}\[\]=]", first):
+    if len(first) > EMAIL_TASK_TITLE_CHARS or re.search(r"__|[\\{}=]", first):
         return ""
     return first
 
 
 def email_request_excerpt(instruction: str) -> str:
     """Summarize a natural request while keeping inline tool arguments in activity."""
-    if re.search(r"__|[\\/`{}\[\]=]", instruction):
-        return email_task_title(instruction)
-    return shorten(instruction, width=EMAIL_REQUEST_CHARS, placeholder="…")
+    prefix = re.split(r"\s+(?:[A-Za-z]:[\\/]|[\w]+__\w+|[\w]+\s*=)", instruction, maxsplit=1)[0]
+    if re.search(r"__|[\\{}=]", prefix):
+        return email_task_title(prefix)
+    return shorten(prefix.replace("`", ""), width=EMAIL_REQUEST_CHARS, placeholder="…")
 
 
 def display_arguments(arguments: Any, limit: int = APPROVAL_VALUE_CHARS) -> Any:
@@ -312,6 +328,10 @@ class AgentRunner:
         if status != "denied":
             text, is_error = await self.host.call(name, arguments)
             status = "error" if is_error else "ok"
+        report_paths = extract_report_paths(text) if status == "ok" else []
+        report_summary = extract_reconciliation_summary(text) if status == "ok" else None
+        report_documents = extract_document_lines(text) if status == "ok" else []
+        report_batch_id = extract_batch_id(text, report_paths) if status == "ok" else ""
         limit = get_settings().tool_result_max_chars
         if len(text) > limit:
             text = text[:limit] + f"\n…[truncated {len(text) - limit} chars]"
@@ -327,6 +347,19 @@ class AgentRunner:
             "duration_ms": int((time.monotonic() - started) * 1000),
             "input": preview(arguments), "output": preview(text),
         }
+        if status == "ok" and name in RECONCILIATION_TOOLS:
+            action["email_module"] = RECONCILIATION_EMAIL_MODULE
+            language = arguments.get("language")
+            if language in ("en", "es"):
+                action["report_language"] = language
+            if report_paths:
+                action["report_paths"] = report_paths
+            if report_summary is not None:
+                action["report_summary"], action["report_metrics"] = report_summary
+            if report_documents:
+                action["report_documents"] = report_documents
+            if report_batch_id:
+                action["report_batch_id"] = report_batch_id
         actions.append(action)
         await self._track_action(run, request, action, risk)
         return {"type": "tool_result", "tool_use_id": call_id, "content": text, "is_error": is_error}
@@ -380,11 +413,27 @@ class AgentRunner:
                 meta={"run_id": run.run_id, "thread_id": run.thread_id, "state": run.state.value, "actions": actions},
                 run_notification=RunNotification(
                     state=run.state,
+                    language=next((action["report_language"] for action in reversed(actions) if "report_language" in action), None),
+                    module=next(
+                        (
+                            action["email_module"]
+                            for action in reversed(actions)
+                            if action.get("email_module") == RECONCILIATION_EMAIL_MODULE
+                        ),
+                        DEFAULT_EMAIL_MODULE,
+                    ),
                     task=email_task_title(request.text),
                     request=email_request_excerpt(request.text),
                     answer=final_text.strip() or tr("run_no_answer"),
+                    summary=next((action["report_summary"] for action in reversed(actions) if "report_summary" in action), ""),
+                    metrics=next((action["report_metrics"] for action in reversed(actions) if "report_metrics" in action), {}),
+                    documents=next((action["report_documents"] for action in reversed(actions) if "report_documents" in action), []),
+                    batch_id=next((action["report_batch_id"] for action in reversed(actions) if action.get("report_batch_id")), ""),
                     actions=len(actions),
                     failed_actions=sum(action["status"] in ("error", "denied") for action in actions),
+                    files=list(dict.fromkeys(
+                        path for action in actions for path in action.get("report_paths", [])
+                    )),
                 ),
             ))
         except Exception as exc:  # logging activity must never break the run

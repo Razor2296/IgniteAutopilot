@@ -45,7 +45,12 @@ def set_language(language: str) -> str:
 
 def tr(key: str, **values: Any) -> str:
     """Return message `key` in the user's language, formatted with `values` (English, then the key, as fallbacks)."""
-    template = MESSAGES[current_language()].get(key) or MESSAGES[DEFAULT_LANGUAGE].get(key)
+    return tr_language(current_language(), key, **values)
+
+
+def tr_language(language: str, key: str, **values: Any) -> str:
+    """Translate a message in the language selected for the current artifact."""
+    template = MESSAGES.get(language, {}).get(key) or MESSAGES[DEFAULT_LANGUAGE].get(key)
     if template is None:
         logger.warning("Missing message %s", key)
         return key

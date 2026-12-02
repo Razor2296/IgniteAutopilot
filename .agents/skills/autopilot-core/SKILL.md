@@ -174,3 +174,4 @@ Tray icon, App Insights telemetry, more desktop ↔ cloud hand-offs beyond the p
 ## Related skills
 
 - `autopilot-coding` — coding rules and mandatory tests.
+- `autopilot-notifications` — run-email templates (general vs reconciliation), module registry, i18n and footer/attachment rules.
