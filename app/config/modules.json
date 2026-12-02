@@ -113,7 +113,9 @@
     "preview_chars": 600,
     "approval_value_chars": 2000,
     "approval_list_items": 20,
-    "plain_summary_max_chars": 300
+    "plain_summary_max_chars": 300,
+    "email_task_title_chars": 80,
+    "email_request_chars": 320
   },
   "brains": {
     "http_timeout_seconds": 180,

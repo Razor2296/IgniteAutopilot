@@ -2,8 +2,10 @@
 
 import json
 import platform
+import re
 import time
 from datetime import datetime
+from textwrap import shorten
 from typing import Any, Callable
 
 from backend.core.activity import ActivityLog
@@ -13,7 +15,7 @@ from backend.core.logging_setup import get_logger
 from backend.core.module_config import config_text, module_value
 from backend.core.policy import needs_approval
 from backend.core.runs import Run, ThreadStore
-from backend.core.schemas import ActivityRecord, EventType, Risk, RunRequest, RunState
+from backend.core.schemas import ActivityRecord, EventType, Risk, RunNotification, RunRequest, RunState
 from backend.core.settings import get_settings
 from backend.processors.brains import BrainError, brain_for, parse_model
 from backend.tools.mcp_host import GATED_RISKS, PLAIN_SUMMARY_ARG, MCPHost
@@ -47,6 +49,12 @@ APPROVAL_LIST_ITEMS = module_value("agent", "approval_list_items")
 
 PLAIN_SUMMARY_MAX_CHARS = module_value("agent", "plain_summary_max_chars")
 """Longest plain-language summary shown on an approval card."""
+
+EMAIL_TASK_TITLE_CHARS = module_value("agent", "email_task_title_chars")
+"""Longest task title that can be included in the notification subject."""
+
+EMAIL_REQUEST_CHARS = module_value("agent", "email_request_chars")
+"""Longest natural-language request excerpt included in an email."""
 
 SYSTEM_PROMPT = config_text("prompts/agent_system.md")
 """Personalized system prompt; memories are injected here, never into the user's message."""
@@ -82,6 +90,21 @@ def preview(value: Any, limit: int = PREVIEW_CHARS) -> str:
     """Return a short single-string preview of a tool input or output."""
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
     return text if len(text) <= limit else text[:limit] + "…"
+
+
+def email_task_title(instruction: str) -> str:
+    """Use a short introductory sentence when it contains no obvious technical arguments."""
+    first = re.split(r"[\n\r]|(?<=[.!?])\s+", instruction.strip(), maxsplit=1)[0].rstrip(".")
+    if len(first) > EMAIL_TASK_TITLE_CHARS or re.search(r"__|[\\/`{}\[\]=]", first):
+        return ""
+    return first
+
+
+def email_request_excerpt(instruction: str) -> str:
+    """Summarize a natural request while keeping inline tool arguments in activity."""
+    if re.search(r"__|[\\/`{}\[\]=]", instruction):
+        return email_task_title(instruction)
+    return shorten(instruction, width=EMAIL_REQUEST_CHARS, placeholder="…")
 
 
 def display_arguments(arguments: Any, limit: int = APPROVAL_VALUE_CHARS) -> Any:
@@ -355,6 +378,14 @@ class AgentRunner:
             await self.activity.record(ActivityRecord(
                 kind="run", title=f"{outcome}: {request.text[:70]}", detail=detail,
                 meta={"run_id": run.run_id, "thread_id": run.thread_id, "state": run.state.value, "actions": actions},
+                run_notification=RunNotification(
+                    state=run.state,
+                    task=email_task_title(request.text),
+                    request=email_request_excerpt(request.text),
+                    answer=final_text.strip() or tr("run_no_answer"),
+                    actions=len(actions),
+                    failed_actions=sum(action["status"] in ("error", "denied") for action in actions),
+                ),
             ))
         except Exception as exc:  # logging activity must never break the run
             logger.error("Activity for run %s not recorded: %s", run.run_id, exc)

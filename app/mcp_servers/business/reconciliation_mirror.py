@@ -52,10 +52,9 @@ def publish_pending(neon: psycopg.Connection) -> None:
         return
     try:
         runs = neon.execute(
-            """select id::text as id, finished_at, matched, review, pending, unidentified
-                 from ignite_flow.reconciliation_runs
-                where azure_mirror_pending and status = 'done'
-                order by finished_at, id limit %s""", (BATCH_SIZE,),
+            """select run_id as id, finished_at, matched, review, pending, unidentified, outcomes
+                 from rpt_conciliacion.rpt_flow_lotes_publicables
+                order by finished_at, run_id limit %s""", (BATCH_SIZE,),
         ).fetchall()
         if not runs:
             return
@@ -67,17 +66,13 @@ def publish_pending(neon: psycopg.Connection) -> None:
             azure.timeout = QUERY_TIMEOUT
             cursor = azure.cursor()
             for run in runs:
-                outcomes = neon.execute(
-                    """select outcome, score, invoice_number, invoice_total::text, payment_amount::text
-                         from ignite_flow.reconciliation_matches where run_id = %s order by id""", (run["id"],),
-                ).fetchall()
                 cursor.execute(
                     """insert into mirror.reconciliation_runs
                            (run_id, finished_at, matched, review, pending, unidentified, outcomes)
                        select ?, ?, ?, ?, ?, ?, ?
                        where not exists (select 1 from mirror.reconciliation_runs with (updlock, holdlock) where run_id = ?)""",
                     run["id"], run["finished_at"].isoformat(), run["matched"], run["review"], run["pending"], run["unidentified"],
-                    json.dumps(outcomes, ensure_ascii=False), run["id"],
+                    json.dumps(run["outcomes"], ensure_ascii=False), run["id"],
                 )
             azure.commit()
         finally:

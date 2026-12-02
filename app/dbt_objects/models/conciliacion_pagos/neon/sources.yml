@@ -26,7 +26,11 @@ sources:
           - name: id
             data_tests: [unique, not_null]
           - name: sha256
-            data_tests: [unique, not_null]
+            data_tests:
+              - unique:
+                  config:
+                    tags: [duplicate_monitor]
+              - not_null
           - name: batch_id
             data_tests:
               - relationships:
@@ -38,7 +42,9 @@ sources:
         columns:
           - name: document_id
             data_tests:
-              - unique
+              - unique:
+                  config:
+                    tags: [duplicate_monitor]
               - relationships:
                   arguments:
                     to: source('ignite_flow', 'documents')

@@ -2,13 +2,15 @@
 
 import asyncio
 import html
+import re
 import smtplib
 import ssl
 from email.message import EmailMessage
 
+from backend.core.i18n import tr
 from backend.core.logging_setup import get_logger
 from backend.core.module_config import config_text, module_value
-from backend.core.schemas import ActivityRecord
+from backend.core.schemas import ActivityRecord, RunNotification
 from backend.core.settings import SMTP_PASSWORD_ENV, get_secret, get_settings
 
 logger = get_logger("notifier")
@@ -25,16 +27,73 @@ BRAND_NAME = module_value("notifier", "brand_name")
 ACTIVITY_EMAIL_TEMPLATE = config_text("templates/activity_email.html")
 """HTML of a notification email ({brand}, {kind}, {title}, {when}, {detail}; values are HTML-escaped)."""
 
+RUN_EMAIL_TEMPLATE = config_text("templates/run_email.html")
+"""HTML of the structured task notification."""
+
 
 def subject_line(text: str) -> str:
     """Subject with the configured prefix (AUTOPILOT_EMAIL_SUBJECT_PREFIX), cut to the subject limit."""
     return f"{get_settings().email_subject_prefix} {text}"[:SUBJECT_MAX_CHARS]
 
 
+def format_email_answer(answer: str) -> tuple[str, str]:
+    """Render common Markdown blocks with escaped content and a plain-text equivalent."""
+    plain, rich = [], []
+    active_list = ""
+    for line in answer.splitlines():
+        line = line.strip()
+        item = re.match(r"^([-*+]\s+|\d+\.\s+)(.+)$", line)
+        list_tag = ("ol" if item[1][0].isdigit() else "ul") if item else ""
+        if list_tag != active_list:
+            if active_list:
+                rich.append(f"</{active_list}>")
+            if list_tag:
+                rich.append(f"<{list_tag} style='margin:0 0 12px;padding-left:24px'>")
+            active_list = list_tag
+        if not line:
+            plain.append("")
+            continue
+        value = re.sub(r"^#{1,6}\s+", "", item[2] if item else line)
+        escaped = html.escape(value)
+        formatted = re.sub(r"\*\*([^*]+)\*\*|`([^`]+)`",
+                           lambda match: f"<strong>{match[1]}</strong>" if match[1] else f"<code>{match[2]}</code>", escaped)
+        readable = re.sub(r"\*\*([^*]+)\*\*|`([^`]+)`", lambda match: match[1] or match[2], value)
+        plain.append((item[1] if item else "") + readable)
+        if item:
+            rich.append(f"<li>{formatted}</li>")
+        else:
+            rich.append(f"<p style='margin:0 0 8px'>{formatted}</p>")
+    if active_list:
+        rich.append(f"</{active_list}>")
+    return "\n".join(plain), "".join(rich)
+
+
+def render_run(notification: RunNotification, when: str) -> tuple[str, str, str]:
+    """Render a compact subject and an email that leads with the task result."""
+    status = tr(f"run_email_{notification.state.value}")
+    task = notification.request or notification.task or tr("run_email_request_in_activity")
+    result_label, request_label = tr("run_email_result"), tr("run_email_request")
+    history = tr("run_email_history")
+    actions = tr("run_email_actions", count=notification.actions)
+    if notification.failed_actions:
+        actions += " · " + tr("run_email_failed_actions", count=notification.failed_actions)
+    plain_answer, rich_answer = format_email_answer(notification.answer)
+    subject = subject_line(f"{status} · {notification.task}" if notification.task else status)
+    plain = f"{status}\n{when}\n\n{result_label}\n{plain_answer}\n\n{request_label}\n{task}\n\n{actions}\n{history}"
+    body = RUN_EMAIL_TEMPLATE.format(
+        brand=html.escape(BRAND_NAME), status=html.escape(status), when=html.escape(when),
+        result_label=html.escape(result_label), answer=rich_answer, request_label=html.escape(request_label),
+        task=html.escape(task), actions=html.escape(actions), history=html.escape(history),
+    )
+    return subject, plain, body
+
+
 def render_activity(record: ActivityRecord) -> tuple[str, str, str]:
     """Return (subject, plain text, html) for an activity record."""
-    subject = subject_line(record.title)
     when = record.at.astimezone().strftime("%Y-%m-%d %H:%M")
+    if record.kind == "run" and record.run_notification is not None:
+        return render_run(record.run_notification, when)
+    subject = subject_line(record.title)
     plain = f"{record.title}\n{when} · {record.kind}\n\n{record.detail}".strip()
     body = ACTIVITY_EMAIL_TEMPLATE.format(brand=html.escape(BRAND_NAME), kind=html.escape(record.kind),
                                           title=html.escape(record.title), when=when, detail=html.escape(record.detail))

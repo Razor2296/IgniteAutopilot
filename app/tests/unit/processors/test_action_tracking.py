@@ -113,3 +113,11 @@ async def test_every_tool_call_is_tracked_and_summarized(tmp_path):
     summary = [r for r, _, _ in activity.entries if r.kind == "run"][0]
     assert "Acciones (2, 1 con cambios)" in summary.detail and "steam · wishlist_add — hecho" in summary.detail
     assert len(summary.meta["actions"]) == 2
+    assert summary.run_notification is not None
+    assert summary.run_notification.answer == "Listo" and summary.run_notification.task == "armame una wishlist"
+
+
+def test_email_task_title_uses_introductory_sentence():
+    """Tool arguments and long instructions do not become email subject lines."""
+    assert agent.email_task_title("Prueba E2E del lote 08EEDF6A. Ejecuta documents__reconcile_payments") == "Prueba E2E del lote 08EEDF6A"
+    assert not agent.email_task_title("Ejecuta documents__reconcile_payments en C:\\privado")
