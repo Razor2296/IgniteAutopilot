@@ -58,6 +58,8 @@ New module types must be registered in `email_modules` + i18n + a template befor
 - **Footer**: always last inside the card — after result (general) or after documents + download (reconciliation). Shared footer shows request excerpt, actions, history; brand note sits below the card.
 - **Header meta**: lote chip only when `batch_id` is set; do not leave a stray bullet when the chip is empty.
 - **No hardcoding**: paths, tool names, KPI keys, theme, limits → `modules.json` / templates / i18n (coding skill 2b).
+- **Templates are Python `str.format`**, not Jinja: placeholders are `{name}` (single braces). Do not convert them to `{{ name }}` — that breaks `notifier.py`. IDE red squiggles on those tokens inside `style="..."` are CSS validation false positives; the repo sets `html.validate.styles` / `html.validate.scripts` to `false` in `.vscode/settings.json`.
+- **`modules.json` vs `reports/reconciliation.json`**: keep them separate. `notifier.*` / `email_modules` / `email_theme` live in `modules.json` (email chrome, parse patterns, module registry). `reports/reconciliation.json` is Excel/tool copy consumed by `documents_server` only. Shared metric names (`matched`, `review`, …) are a pipeline contract (emit → parse), not duplicate config to merge.
 
 ## Tests (mandatory with any change)
 
