@@ -20,6 +20,7 @@ from azure.storage.blob import BlobServiceClient
 from event_contract import should_start_document_processing, template_for_file_name, validate_blob_event
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
+from ubl_invoice import extract_ubl_invoice
 
 logger = logging.getLogger("autopilot.payment_ingestion")
 app = func.FunctionApp()
@@ -104,6 +105,8 @@ def _download_blob(blob_name: str, container: str) -> tuple[bytes, dict[str, str
 
 def _extract(content: bytes, file_name: str, template: str) -> dict:
     """Submit the file to Ignite API and poll asynchronous extraction jobs."""
+    if template == "Invoice_Standard" and Path(file_name).suffix.casefold() == ".xml":
+        return extract_ubl_invoice(content, template)
     base_url = _required(IGNITE_URL_ENV).rstrip("/")
     api_key = _required(IGNITE_KEY_ENV)
     timeout = httpx.Timeout(270, connect=15)

@@ -117,6 +117,13 @@ create table if not exists ignite_flow.reconciliation_matches (
 -- Additive columns for existing installations; table constraints live in ignite_flow_constraints.sql.
 alter table ignite_flow.reconciliation_sources add column if not exists role text not null default 'payments';
 alter table ignite_flow.reconciliation_matches add column if not exists invoice_source_id uuid;
+alter table ignite_flow.reconciliation_matches add column if not exists invoice_identity text;
+alter table ignite_flow.reconciliation_matches add column if not exists payment_identity text;
+
+create unique index if not exists matches_invoice_identity_uidx
+    on ignite_flow.reconciliation_matches (invoice_identity) where outcome = 'matched' and invoice_identity is not null;
+create unique index if not exists matches_payment_identity_uidx
+    on ignite_flow.reconciliation_matches (payment_identity) where outcome = 'matched' and payment_identity is not null;
 
 create table if not exists ignite_flow.mailbox_state (
     mailbox      text,

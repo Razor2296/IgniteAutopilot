@@ -429,7 +429,8 @@ def test_end_to_end_reconciliation_completes_batch_and_tracks_unusable_documents
     """A batch-specific run waits for no remote work, matches available evidence, and records a receipt missing its amount."""
     source = {"id": "source-1", "kind": "database", "location": "neon:payments.bank", "label": "Bank", "role": "payments"}
     invoice_doc = {"id": "doc-invoice", "file_name": "invoice.txt", "doc_kind": "factura", "rows": [{
-        "Numero_Factura": "FAC-2026-001", "Fecha_Factura": "01/11/2026", "Emisor": "Demo SAC", "Importe_Total": "1180.00", "Moneda": "PEN",
+        "Numero_Factura": "FAC-2026-001", "Fecha_Factura": "01/11/2026", "Emisor": "Demo SAC", "Importe_Total": "1180.00",
+        "Moneda": "PEN", "RFC_Emisor": "20123456789",
     }]}
     receipt_doc = {"id": "doc-receipt", "file_name": "receipt.txt", "doc_kind": "comprobante_pago", "rows": [{
         "Referencia_Pago": "PAGO-FAC-2026-001", "Monto_Total": "NO_ENCONTRADO",
@@ -444,6 +445,10 @@ def test_end_to_end_reconciliation_completes_batch_and_tracks_unusable_documents
     report = tmp_path / "reconciliation.xlsx"
     monkeypatch.setattr(documents_server, "default_report", lambda language="": report)
     runs, batches = [], []
+    monkeypatch.setattr(flow_store, "matched_identities", lambda conn, invoices, payments: (
+        {m["invoice_identity"] for _, _, matches, _ in runs for m in matches if m["outcome"] == "matched"} & set(invoices),
+        {m["payment_identity"] for _, _, matches, _ in runs for m in matches if m["outcome"] == "matched"} & set(payments),
+    ))
     monkeypatch.setattr(flow_store, "save_run", lambda conn, run, source_ids, matches, completed_document_ids=None:
                         runs.append((run, source_ids, matches, completed_document_ids)))
     monkeypatch.setattr(flow_store, "close_batch", lambda conn, batch_id, status: batches.append((batch_id, status)))
@@ -462,6 +467,14 @@ def test_end_to_end_reconciliation_completes_batch_and_tracks_unusable_documents
     assert {item["outcome"] for item in matches} >= {"matched", "unusable"}
     assert any(item["outcome"] == "unusable" and "Monto_Total" in item["reasons"] for item in matches)
     assert batches == [("batch-1", "reconciled")]
+    workbook.close()
+
+    # The supplier sends the same invoice as a new file in a subsequent batch.
+    resent = {**invoice_doc, "id": "new-file-id", "file_name": "resent-invoice.pdf"}
+    monkeypatch.setattr(flow_store, "reconcilable_documents", lambda conn, batch: [resent])
+    summary = asyncio.run(documents_server.reconcile_in_flow(FakeConn(), "batch-2", {"documents": {}}, language="en"))
+    assert "0 matched" in summary and "Already reconciled items skipped: 2." in summary
+    assert runs[-1][2] == [] and runs[-1][3] == ["new-file-id"]
 
 
 def test_batch_reconciliation_never_cross_matches_unregistered_invoice_to_live_rows(tmp_path, monkeypatch):
@@ -560,6 +573,32 @@ def test_unusable_documents_are_terminal_and_complete_the_batch(monkeypatch, tmp
     assert "need extracted data" in summary and "Monto_Total" in runs[0][1][0]["reasons"]
     assert runs[0][0]["status"] == "done" and runs[0][2] == ["doc-receipt"]
     assert runs[0][1][0]["outcome"] == "unusable"
+
+
+def test_invoice_pdf_and_ubl_are_one_pending_invoice_without_payment(monkeypatch, tmp_path):
+    """Complete invoice-only batches and keep one outcome for paired PDF and UBL inputs."""
+    documents = [
+        {"id": suffix, "file_name": f"invoice.{suffix}", "doc_kind": "factura",
+         "rows": [{"Numero_Factura": "B001-123", "Importe_Total": "42.50"}]}
+        for suffix in ("pdf", "xml")
+    ]
+    monkeypatch.setattr(flow_store, "list_sources", lambda conn: [])
+    monkeypatch.setattr(flow_store, "pending_blob_documents", lambda conn, batch: [])
+    monkeypatch.setattr(flow_store, "incomplete_batch_documents", lambda conn, batch: [])
+    monkeypatch.setattr(flow_store, "reconcilable_documents", lambda conn, batch: documents)
+    monkeypatch.setattr(documents_server, "default_report", lambda language="": tmp_path / "report.xlsx")
+    monkeypatch.setattr(documents_server, "write_report", lambda *args, **kwargs: tmp_path / "report.xlsx")
+    monkeypatch.setattr(flow_store, "close_batch", lambda *args: None)
+    runs = []
+    monkeypatch.setattr(flow_store, "save_run", lambda conn, run, source_ids, matches, completed_document_ids=None:
+                        runs.append((run, matches, completed_document_ids)))
+
+    asyncio.run(documents_server.reconcile_in_flow(FakeConn(), "batch-1", {"documents": {}}))
+
+    run, matches, evaluated = runs[0]
+    assert run["status"] == "done" and run["pending"] == 1
+    assert [(match["outcome"], match["invoice_document_id"]) for match in matches] == [("pending", "xml")]
+    assert evaluated == ["pdf", "xml"]
 
 
 def test_reconcile_pending_runs_only_for_new_documents_and_reports_once(monkeypatch):

@@ -90,3 +90,14 @@ models:
     columns:
       - name: lote_id
         data_tests: [unique, not_null]
+  - name: rpt_flow_duplicados_confirmados
+    description: "Duplicate settlement evidence and the completed runs affected by each finding."
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [item_type, identity]
+  - name: rpt_flow_lotes_publicables
+    description: "Completed runs eligible for the Azure SQL mirror after the duplicate control."
+    columns:
+      - name: run_id
+        data_tests: [unique, not_null]

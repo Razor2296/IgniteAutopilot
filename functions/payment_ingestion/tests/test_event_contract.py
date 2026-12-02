@@ -84,6 +84,8 @@ def test_invalid_event_is_rejected_before_blob_download(override: dict[str, str]
         ("COMPROBANTE_E2E-FAC-2026-001.txt", "Payment_Receipt"),
         ("estado_de_cuenta_noviembre.csv", "Bank_Statement"),
         ("factura_pagada_001.pdf", "Invoice_Standard"),
+        ("20100130204-03-BB64-64501989.pdf", "Invoice_Standard"),
+        ("20100130204-03-BB64-64501989.xml", "Invoice_Standard"),
     ],
 )
 def test_template_is_selected_from_configured_file_name_hints(file_name: str, expected: str) -> None:

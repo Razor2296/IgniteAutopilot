@@ -86,11 +86,57 @@ async def test_reconcile_payments_writes_excel_report(env):
     book = openpyxl.load_workbook(next((ws / "Reportes").glob("Reconciliation_*.xlsx")))
     assert book.sheetnames == ["Executive summary", "Matched", "Review", "Pending invoices", "Unidentified payments", "Criteria"]
     assert book["Matched"]["A2"].value == "F001-123" and book["Matched"]["I1"].value == "Score" and isinstance(book["Matched"]["I2"].value, int)
+    book.close()
     spanish = await docs.reconcile_payments(language="es")
-    assert "1 conciliadas" in spanish and "0 facturas pendientes" in spanish
+    assert "0 conciliadas" in spanish and "0 facturas pendientes" in spanish and "0 pagos sin identificar" in spanish
     book = openpyxl.load_workbook(next((ws / "Reportes").glob("Conciliacion_*.xlsx")))
     assert book.sheetnames == ["Resumen ejecutivo", "Conciliados", "Revisar", "Facturas pendientes", "Pagos sin identificar", "Criterios"]
-    assert book["Conciliados"]["J2"].value in ("alta", "media")
+    assert book["Conciliados"]["A2"].value is None
+    assert "Facturas y pagos ya conciliados que se omitieron: 2." in spanish
+    book.close()
+
+
+@pytest.mark.asyncio
+async def test_reconcile_payments_counts_identical_files_once(env):
+    """Copies in both input folders reuse extraction and do not duplicate report rows."""
+    ws, calls = env
+    invoices, payments = ws / "Facturas", ws / "Pagos"
+    invoices.mkdir()
+    payments.mkdir()
+    (invoices / "factura original.txt").write_bytes(b"synthetic invoice")
+    (invoices / "factura copia.txt").write_bytes(b"synthetic invoice")
+    (payments / "estado de cuenta original.txt").write_bytes(b"synthetic bank statement")
+    (payments / "estado de cuenta copia.txt").write_bytes(b"synthetic bank statement")
+
+    summary = await docs.reconcile_payments([str(invoices)], [str(payments)])
+
+    assert [template for _, template in calls] == ["Invoice_Standard", "Bank_Statement"]
+    assert "1 matched" in summary and "0 invoices pending" in summary and "0 unidentified payments" in summary
+    report = next((ws / "Reportes").glob("Reconciliation_*.xlsx"))
+    book = openpyxl.load_workbook(report, read_only=True)
+    try:
+        assert list(book["Matched"].values)[1][0] == "F001-123"
+        assert len(list(book["Matched"].values)) == 2
+    finally:
+        book.close()
+
+
+@pytest.mark.asyncio
+async def test_manual_reconciliation_skips_confirmed_items_after_reexport(env, monkeypatch):
+    """A new export with the same business evidence does not confirm the same settlement twice."""
+    ws, calls = env
+    monkeypatch.setitem(INVOICE["row_1"], "RFC_Emisor", {"value": "20123456789"})
+    monkeypatch.setitem(STATEMENT["row_1"], "Referencia_Movimiento", {"value": "PAGO-F001-123"})
+    invoice, payment = ws / "factura.pdf", ws / "estado de cuenta.pdf"
+    invoice.write_bytes(b"first invoice export")
+    payment.write_bytes(b"first statement export")
+    assert "1 matched" in await docs.reconcile_payments([str(invoice)], [str(payment)], str(ws / "first.xlsx"))
+
+    invoice.write_bytes(b"new invoice export")
+    payment.write_bytes(b"new statement export")
+    summary = await docs.reconcile_payments([str(invoice)], [str(payment)], str(ws / "second.xlsx"))
+    assert "0 matched" in summary and "Already reconciled items skipped: 2." in summary
+    assert len(calls) == 4
 
 
 @pytest.mark.asyncio

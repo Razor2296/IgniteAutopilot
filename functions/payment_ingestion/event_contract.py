@@ -1,5 +1,6 @@
 """Pure validation helpers for the payment ingestion Function's event contract."""
 
+import re
 from urllib.parse import unquote, urlparse
 
 
@@ -42,6 +43,8 @@ def validate_blob_event(
 def template_for_file_name(file_name: str, template_hints: dict[str, list[str]]) -> str:
     """Select a configured Ignite API template from an attachment name."""
     normalized_name = file_name.casefold().replace("_", " ")
+    if "Invoice_Standard" in template_hints and re.fullmatch(r"[0-9]{11}-(?:01|03)-[fb][a-z0-9]{3}-[0-9]+\.(?:pdf|xml)", normalized_name):
+        return "Invoice_Standard"
     for template, keywords in template_hints.items():
         if any(keyword.casefold().replace("_", " ") in normalized_name for keyword in keywords):
             return template

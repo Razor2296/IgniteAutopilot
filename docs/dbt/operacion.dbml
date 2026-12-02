@@ -455,11 +455,35 @@ Table rpt_conciliacion.rpt_flow_archivos {
   Note: 'Cada archivo recibido: metadata (extensión, tipo, peso en MB, hash), repeticiones evitadas y costo de procesarlo.'
 }
 
+Table rpt_conciliacion.rpt_flow_duplicados_confirmados {
+  item_type text
+  identity text
+  matches bigint
+  run_ids "uuid[]"
+  indexes {
+    (item_type, identity) [pk]
+  }
+  Note: 'Grupos duplicados y corridas afectadas que identifica la prueba de dbt.'
+}
+
+Table rpt_conciliacion.rpt_flow_lotes_publicables {
+  run_id text [pk]
+  finished_at timestamptz
+  matched int
+  review int
+  pending int
+  unidentified int
+  outcomes jsonb
+  Note: 'Corridas terminadas y pendientes de enviar a Azure SQL que pasan el control de duplicados.'
+}
+
 Ref: rpt_conciliacion.stg_flow__estadisticas.(dia, servicio, proveedor, modelo, paso) > rpt_conciliacion.rpt_flow_estadisticas.(dia, servicio, proveedor, modelo, paso)
 Ref: rpt_conciliacion.rpt_flow_archivos.documento_id - rpt_conciliacion.stg_flow__documentos.documento_id
 Ref: rpt_conciliacion.rpt_flow_documentos.documento_id - rpt_conciliacion.stg_flow__documentos.documento_id
 Ref: rpt_conciliacion.rpt_flow_cruce_erp.cruce_id - rpt_conciliacion.stg_flow__cruces.cruce_id
 Ref: rpt_conciliacion.rpt_flow_lotes.lote_id - rpt_conciliacion.stg_flow__lotes.lote_id
+Ref: rpt_conciliacion.rpt_flow_duplicados_confirmados.run_ids <> ignite_flow.reconciliation_runs.id [note: 'Relación de vista por pertenencia al arreglo']
+Ref: rpt_conciliacion.rpt_flow_lotes_publicables.run_id - ignite_flow.reconciliation_runs.id [note: 'El espejo recibe el UUID en texto']
 
 TableGroup flujo_fuentes [note: 'ignite_flow: escrito por Ignite Autopilot'] {
   ignite_flow.batches
@@ -490,6 +514,8 @@ TableGroup flujo_reportes [note: 'dbt marts: lo que leen las personas e Ignite C
   rpt_conciliacion.rpt_flow_documentos
   rpt_conciliacion.rpt_flow_cruce_erp
   rpt_conciliacion.rpt_flow_lotes
+  rpt_conciliacion.rpt_flow_duplicados_confirmados
+  rpt_conciliacion.rpt_flow_lotes_publicables
 }
 
 TableGroup flujo_estadisticas [note: 'Estadísticas de procesamiento (tokens, duración) y metadata de archivos'] {

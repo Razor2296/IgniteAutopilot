@@ -6,6 +6,8 @@ invoice/payment pair is scored on amount, invoice number in the payment text, co
 names and dates; pairs are assigned one-to-one from the best score down.
 """
 
+import hashlib
+import json
 import logging
 import re
 import unicodedata
@@ -160,6 +162,7 @@ class Invoice:
     amounts: list[float]
     source: str
     lines: int = 0
+    document_sha: str = ""
 
     @property
     def total(self) -> float:
@@ -183,6 +186,7 @@ class Payment:
     direction: str
     source: str
     extra: dict[str, str] = field(default_factory=dict)
+    document_sha: str = ""
 
 
 def invoice_from_rows(rows: list[dict[str, Any]], source: str) -> Invoice | None:
@@ -355,16 +359,51 @@ def validate_invoices(extracted: list[Invoice], registered: list[Invoice], toler
 
 
 def dedupe_payments(payments: list[Payment]) -> list[Payment]:
-    """Drop repeated evidence of one payment (a voucher and the bank movement with the same reference and amount); first wins."""
-    seen: set[tuple[str, float]] = set()
+    """Drop repeated evidence of a payment with a reference, amount and date; first wins."""
+    seen: set[str] = set()
     unique = []
     for payment in payments:
-        reference = compact(payment.reference)
-        key = (reference, round(payment.amount, 2))
-        if len(reference) >= 3 and key in seen:
+        key = payment_identity(payment)
+        if key and key in seen:
             continue
         seen.add(key)
         unique.append(payment)
+    return unique
+
+
+def invoice_identity(invoice: Invoice) -> str:
+    """Identify a consistent copy of an invoice issued by a known taxpayer."""
+    tax_id = compact(invoice.tax_id)
+    number = clean(invoice.number).casefold()
+    currency = compact(invoice.currency)
+    if not (tax_id and number and currency and invoice.amounts):
+        return _fingerprint("invoice_file", invoice.document_sha) if invoice.document_sha else ""
+    return _fingerprint(tax_id, number, currency, f"{invoice.total:.2f}")
+
+
+def payment_identity(payment: Payment) -> str:
+    """Identify a payment with a usable operation reference and booking date."""
+    reference = compact(payment.reference)
+    if len(reference) < 3 or not payment.paid:
+        return _fingerprint("payment_file", payment.document_sha) if payment.document_sha else ""
+    return _fingerprint(reference, payment.paid.isoformat(), f"{payment.amount:.2f}")
+
+
+def _fingerprint(*fields: str) -> str:
+    """Encode matching evidence as a fixed-width value for settlement history."""
+    return hashlib.sha256(json.dumps(fields, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def dedupe_invoices(invoices: list[Invoice]) -> list[Invoice]:
+    """Retain the first copy of each consistent invoice, preserving uncertain ones."""
+    seen: set[str] = set()
+    unique = []
+    for invoice in invoices:
+        key = invoice_identity(invoice)
+        if key and key in seen:
+            continue
+        seen.add(key)
+        unique.append(invoice)
     return unique
 
 

@@ -24,6 +24,8 @@ sources:
         description: "Facturas por pagar (total = subtotal + IGV, columna calculada). Natural key: proveedor + número (anuladas incluidas)."
         data_tests:
           - unique_combination:
+              config:
+                tags: [duplicate_monitor]
               arguments:
                 columns: [proveedor_id, numero]
         columns:
@@ -45,6 +47,8 @@ sources:
         description: "Movimientos del extracto bancario (ingresos y egresos). Natural key: cuenta, fecha, tipo, monto y referencia (o descripción)."
         data_tests:
           - unique_combination:
+              config:
+                tags: [duplicate_monitor]
               arguments:
                 columns: [cuenta_id, fecha, tipo, monto, clave_movimiento]
         columns:
@@ -65,6 +69,8 @@ sources:
         description: "Pagos programados o ejecutados de cada factura, vinculados al movimiento que los cubre. Natural key: factura, fecha, monto y referencia (o método)."
         data_tests:
           - unique_combination:
+              config:
+                tags: [duplicate_monitor]
               arguments:
                 columns: [factura_id, fecha_pago, monto, clave_pago]
         columns:

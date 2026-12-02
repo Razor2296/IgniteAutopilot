@@ -66,3 +66,14 @@ Autopilot registers the two ERP report models as reconciliation sources:
 - `sqlserver:IgniteConciliacion.rpt.rpt_movimientos_para_conciliar` (role `payments`): every invoice is matched with the movement that paid it.
 
 What Autopilot concludes lands in Neon (`ignite_flow`); `models/conciliacion_pagos/neon` turns it into readable reports and Ignite Chat reads the latest run to talk about it.
+
+### Duplicate quality control and Azure SQL publication
+
+- Deploy the Neon views before updating the Azure publisher:
+  `.\run_dbt.ps1 -Target neon -Command "run --select +rpt_flow_lotes_publicables"`.
+- The publisher reads `rpt_conciliacion.rpt_flow_lotes_publicables`. A pending run with a finding in
+  `rpt_flow_duplicados_confirmados` stays queued while compliant runs proceed. The audit view lists the affected run IDs.
+- Schedule `.\run_dbt.ps1 -DuplicateAudit -EmailOnFailure` from a machine with the existing ERP and Neon credentials and
+  Autopilot SMTP configured. dbt tests ERP business keys and confirmed Neon reconciliation identities. The command
+  distinguishes duplicate findings from a failed audit, sends alerts to the configured owner and returns a nonzero exit
+  code on failure. Use `-DuplicateAudit` alone for a check without email.

@@ -36,7 +36,7 @@ from psycopg import sql
 
 from backend.core.ignite_rows import normalize_rows
 from backend.core.module_config import config_json, module_value
-from backend.core.settings import get_settings
+from backend.core.settings import DATABASE_URL_ENV, get_settings
 from backend.tools import memory
 from mcp_servers.business import (
     database_server,
@@ -150,6 +150,7 @@ _flow_schema_ready = False
 """True once the shared schema was ensured in this server process."""
 
 _flow_lock = asyncio.Lock()
+_manual_reconciliation_lock = asyncio.Lock()
 """One payment-flow pass at a time: the watcher and a chat request share this server process."""
 
 _last_flow = {"text": ""}
@@ -358,6 +359,7 @@ def ledger_invoices(entries: list[dict[str, Any]]) -> list[reconciliation.Invoic
         if entry.get("type") == "factura":
             invoice = reconciliation.invoice_from_rows(entry.get("rows") or [], entry["name"])
             if invoice and invoice.amounts:
+                invoice.document_sha = entry.get("sha", "")
                 invoices.append(invoice)
     return invoices
 
@@ -369,14 +371,27 @@ def ledger_payments(entries: list[dict[str, Any]]) -> list[reconciliation.Paymen
         kind = entry.get("type")
         try:
             if kind == "estado_cuenta":
-                payments.extend(reconciliation.payments_from_statement(entry.get("rows") or [], entry["name"]))
+                found = reconciliation.payments_from_statement(entry.get("rows") or [], entry["name"])
             elif kind == "comprobante_pago":
-                payments.extend(reconciliation.payments_from_receipt(entry.get("rows") or [], entry["name"]))
+                found = reconciliation.payments_from_receipt(entry.get("rows") or [], entry["name"])
             elif kind == "pagos_excel":
-                payments.extend(reconciliation.payments_from_table(entry.get("table") or [], entry["name"]))
+                found = reconciliation.payments_from_table(entry.get("table") or [], entry["name"])
+            else:
+                continue
         except ValueError as exc:
             logger.warning("Payments not read from %s: %s", entry.get("name"), exc)
+            continue
+        fingerprint_payments(found, entry.get("sha", ""), single_receipt=kind == "comprobante_pago")
+        payments.extend(found)
     return payments
+
+
+def fingerprint_payments(payments: list[reconciliation.Payment], sha256: str, *, single_receipt: bool = False) -> None:
+    """Use the file and movement position when a transaction has incomplete identity fields."""
+    if not sha256:
+        return
+    for index, payment in enumerate(payments):
+        payment.document_sha = sha256 if single_receipt and len(payments) == 1 else f"{sha256}:{index}"
 
 
 def _fmt_date(value: date | None) -> str:
@@ -480,6 +495,8 @@ def write_report(result: dict[str, list[Any]], target: Path, validation: tuple[l
         (names.get("needs_data", text["needs_data_header"][0]), len(result.get("unusable", []))),
         (names.get("bank_charges", text["payments"][0]), len(result.get("bank_charges", []))),
     ]
+    if result.get("already_settled"):
+        metrics.append((text["already_settled_label"], len(result["already_settled"])))
     for metric in metrics:
         overview.append(list(metric))
     foundry_status = (foundry_result or {}).get("status", "not_applicable")
@@ -580,25 +597,59 @@ def summarize(result: dict[str, list[Any]], report: Path, validation: tuple[list
         lines.append(text["no_charge_line"].format(number=i.number or i.source, issuer=i.issuer, currency=i.currency))
     if result.get("unusable"):
         lines.append(text["needs_data_line"].format(count=len(result["unusable"])))
+    if result.get("already_settled"):
+        lines.append(text["already_settled"].format(count=len(result["already_settled"])))
     lines.append(text["foundry_status"].get(foundry_status, text["foundry_status"]["error"]).format(agent=foundry_agent))
     return "\n".join(lines)
 
 
 async def run_reconciliation(entries: list[dict[str, Any]], output: Path, tolerance: float, days_window: int,
-                             language: str = "") -> tuple[dict[str, list[Any]], Path, dict[str, Any]]:
+                             language: str = "", settled: dict[str, list[str]] | None = None, check_shared: bool = False,
+                             ) -> tuple[dict[str, list[Any]], Path, dict[str, Any]]:
     """Reconcile entries, ask Foundry to advise on uncertain pairs and write the final report."""
-    invoices, payments = ledger_invoices(entries), ledger_payments(entries)
+    invoices = reconciliation.dedupe_invoices(ledger_invoices(entries))
+    payments = reconciliation.dedupe_payments(ledger_payments(entries))
     if not invoices:
         raise ToolError("No invoices with readable amounts to reconcile.")
     if not payments:
         raise ToolError("No payments (bank statement, receipts or payments spreadsheet) to reconcile.")
+    settled = settled or {}
+    settled_invoices, settled_payments = set(settled.get("invoices", [])), set(settled.get("payments", []))
+    if check_shared and os.getenv(DATABASE_URL_ENV, "").strip():
+        try:
+            shared_invoices, shared_payments = await asyncio.to_thread(read_shared_settlements, invoices, payments)
+        except psycopg.Error as exc:
+            logger.warning("Could not verify shared reconciliation history (%s)", type(exc).__name__)
+            raise ToolError(REPORT_TEXT[report_language(language)]["shared_history_unavailable"]) from exc
+        settled_invoices.update(shared_invoices)
+        settled_payments.update(shared_payments)
+    already_settled = [item for item in invoices if reconciliation.invoice_identity(item) in settled_invoices]
+    already_paid = [item for item in payments if reconciliation.payment_identity(item) in settled_payments]
+    invoices = [invoice for invoice in invoices if reconciliation.invoice_identity(invoice) not in settled_invoices]
+    payments = [payment for payment in payments if reconciliation.payment_identity(payment) not in settled_payments]
     result = reconciliation.reconcile(invoices, payments, tolerance, days_window, bank_charge_words=get_settings().bank_charge_keywords)
+    result["already_settled"] = already_settled + already_paid
     cases = foundry_reconciliation.build_cases(result["review"], {})
     foundry_result = {"status": "not_applicable", "agent": "", "recommendations": []}
     if cases:
         foundry_result = await asyncio.to_thread(foundry_reconciliation.review_candidates, cases)
     report = write_report(result, output, language=language, foundry_result=foundry_result)
     return result, report, foundry_result
+
+
+def read_shared_settlements(invoices: list[reconciliation.Invoice], payments: list[reconciliation.Payment]) -> tuple[set[str], set[str]]:
+    """Read confirmed settlement keys without writing local report results to Neon."""
+    invoice_keys = [key for invoice in invoices if (key := reconciliation.invoice_identity(invoice))]
+    payment_keys = [key for payment in payments if (key := reconciliation.payment_identity(payment))]
+    if not (invoice_keys or payment_keys):
+        return set(), set()
+    with flow_store.connect(read_only=True) as conn:
+        settled_invoices, settled_payments = flow_store.matched_identities(conn, invoice_keys, payment_keys)
+        sha256 = {item.document_sha for item in [*invoices, *payments] if item.document_sha}
+        settled_files = flow_store.matched_file_hashes(conn, sorted(sha256))
+    settled_invoices.update(reconciliation.invoice_identity(item) for item in invoices if item.document_sha in settled_files)
+    settled_payments.update(reconciliation.payment_identity(item) for item in payments if item.document_sha in settled_files)
+    return settled_invoices, settled_payments
 
 
 def default_report(language: str = "") -> Path:
@@ -637,22 +688,30 @@ async def reconcile_payments(invoices: list[str] | None = None, payments: list[s
 
     `invoices` / `payments` are files or folders (PDF, images, Excel/CSV of payments). When both are
     empty, everything already in the ledger (inbox and earlier extractions) is reconciled.
+    Files with identical content are included only once. Confirmed items from earlier manual runs are skipped.
     The report and summary are in English; pass language='es' only when the user asks for them in Spanish.
     """
-    ledger = load_ledger()
-    if invoices or payments:
-        entries = [await process_file(path, "factura", ledger) for path in expand_paths(invoices or [])]
-        for path in expand_paths(payments or []):
-            kind = "pagos_excel" if path.suffix.lower() in TABLE_SUFFIXES else "auto"
-            entries.append(await process_file(path, kind, ledger))
+    async with _manual_reconciliation_lock:
+        ledger = load_ledger()
+        if invoices or payments:
+            entries = [await process_file(path, "factura", ledger) for path in expand_paths(invoices or [])]
+            for path in expand_paths(payments or []):
+                kind = "pagos_excel" if path.suffix.lower() in TABLE_SUFFIXES else "auto"
+                entries.append(await process_file(path, kind, ledger))
+            entries = list({entry["sha"]: entry for entry in entries}.values())
+            save_ledger(ledger)
+        else:
+            entries = list(ledger["documents"].values())
+        output = confine(output_path) if output_path else default_report(language)
+        settled = ledger.setdefault("manual_settlements", {"invoices": [], "payments": []})
+        result, report, foundry_result = await run_reconciliation(entries, output, tolerance, days_window, language, settled, check_shared=True)
+        for side, identity in (("invoice", reconciliation.invoice_identity), ("payment", reconciliation.payment_identity)):
+            keys = set(settled.get(f"{side}s", []))
+            keys.update(key for match in result["matched"] if (key := identity(match[side])))
+            settled[f"{side}s"] = sorted(keys)
+        ledger["last_reconciliation"] = {"at": datetime.now().isoformat(timespec="seconds"), "report": str(report),
+                                         "matched": len(result["matched"]), "pending": len(result["pending"])}
         save_ledger(ledger)
-    else:
-        entries = list(ledger["documents"].values())
-    output = confine(output_path) if output_path else default_report(language)
-    result, report, foundry_result = await run_reconciliation(entries, output, tolerance, days_window, language)
-    ledger["last_reconciliation"] = {"at": datetime.now().isoformat(timespec="seconds"), "report": str(report),
-                                     "matched": len(result["matched"]), "pending": len(result["pending"])}
-    save_ledger(ledger)
     return summarize(result, report, language=language, foundry_status=foundry_result.get("status", "error"),
                      foundry_agent=foundry_result.get("agent", ""))
 
@@ -800,9 +859,7 @@ async def process_inbox(max_files: int = INBOX_BATCH) -> str:
             lines.append(f"• {path.name}: {entry['type']} · {entry['summary'] or 'saved'}")
     if money_docs:
         try:
-            result, report, foundry_result = await run_reconciliation(list(ledger["documents"].values()), default_report(), 0.01, 60)
-            lines.append("\n" + summarize(result, report, foundry_status=foundry_result.get("status", "error"),
-                                             foundry_agent=foundry_result.get("agent", "")))
+            lines.append("\n" + await reconcile_payments())
         except ToolError as exc:
             logger.info("Inbox reconciliation skipped: %s", exc)
             lines.append(f"\nReconciliation pending: {exc}")
@@ -1253,27 +1310,40 @@ async def _reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, 
         return summary
     documents = await asyncio.to_thread(flow_store.reconcilable_documents, conn, batch_id)
     labels: dict[str, str] = {}
+    settled_document_ids = {str(doc["id"]) for doc in documents if doc.get("already_matched")}
     invoices, payments = [], []
     unusable: list[dict[str, str]] = []
+    ubl_invoices = {
+        Path(doc["file_name"]).stem.casefold()
+        for doc in documents
+        if doc["doc_kind"] == "factura" and Path(doc["file_name"]).suffix.casefold() == ".xml"
+        and getattr(reconciliation.invoice_from_rows(doc["rows"] or [], doc["file_name"]), "amounts", None)
+    }
     for doc in documents:
         label = f"{doc['file_name']} [{str(doc['id'])[:8]}]"
         labels[label] = str(doc["id"])
         rows = doc["rows"] or []
         if doc["doc_kind"] == "factura":
+            path = Path(doc["file_name"])
+            if path.suffix.casefold() == ".pdf" and path.stem.casefold() in ubl_invoices:
+                continue
             invoice = reconciliation.invoice_from_rows(rows, label)
             if invoice and invoice.amounts:
+                invoice.document_sha = doc.get("sha256", "")
                 invoices.append(invoice)
             else:
                 unusable.append({"document_id": str(doc["id"]), "file_name": doc["file_name"], "doc_kind": doc["doc_kind"],
                                  "reason": "No readable invoice total was extracted."})
         elif doc["doc_kind"] == "estado_cuenta":
             found = reconciliation.payments_from_statement(rows, label)
+            fingerprint_payments(found, doc.get("sha256", ""))
             payments.extend(found)
             if not found:
                 unusable.append({"document_id": str(doc["id"]), "file_name": doc["file_name"], "doc_kind": doc["doc_kind"],
                                  "reason": "No payment movements with readable amounts were extracted."})
         elif doc["doc_kind"] == "comprobante_pago":
             found = reconciliation.payments_from_receipt(rows, label)
+            fingerprint_payments(found, doc.get("sha256", ""), single_receipt=True)
             payments.extend(found)
             if not found:
                 unusable.append({"document_id": str(doc["id"]), "file_name": doc["file_name"], "doc_kind": doc["doc_kind"],
@@ -1281,6 +1351,7 @@ async def _reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, 
         elif doc["doc_kind"] == "pagos_excel":
             try:
                 found = reconciliation.payments_from_table([r.get("_row", []) for r in rows], label)
+                fingerprint_payments(found, doc.get("sha256", ""))
                 payments.extend(found)
                 if not found:
                     unusable.append({"document_id": str(doc["id"]), "file_name": doc["file_name"], "doc_kind": doc["doc_kind"],
@@ -1314,6 +1385,8 @@ async def _reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, 
             "batch_id": batch_id, "status": "waiting", "summary": summary[:4000],
         }, sorted({str(source["id"]) for source in sources}), unusable_outcomes(unusable))
         return summary
+    invoices = reconciliation.dedupe_invoices(invoices)
+    registered = reconciliation.dedupe_invoices(registered)
     has_invoice_source = any(source.get("role") == "invoices" for source in sources)
     batch_has_invoices = bool(invoices)
     validated, not_registered = reconciliation.validate_invoices(invoices, registered) if has_invoice_source and batch_has_invoices else ([], [])
@@ -1329,7 +1402,7 @@ async def _reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, 
         payments = reconciliation.dedupe_payments(payments)
     else:
         payments = reconciliation.dedupe_payments(source_payments + payments)
-    if (not invoices and not not_registered and not unusable) or (not payments and not not_registered and not unusable):
+    if not (invoices or payments or not_registered or unusable):
         missing = [text[key] for key, absent in (("missing_invoices", not invoices), ("missing_payments", not payments)) if absent]
         summary = text["waiting"].format(missing=" and ".join(missing))
         if unusable:
@@ -1338,9 +1411,21 @@ async def _reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, 
             "batch_id": batch_id, "status": "waiting", "summary": summary[:4000],
         }, sorted(used_source_ids), unusable_outcomes(unusable))
         return summary
-    result = reconciliation.reconcile(invoices, payments, 0.01, 60, allow_future=allow_future,
+    invoice_keys = [key for invoice in invoices if (key := reconciliation.invoice_identity(invoice))]
+    payment_keys = [key for payment in payments if (key := reconciliation.payment_identity(payment))]
+    settled_invoices, settled_payments = await asyncio.to_thread(flow_store.matched_identities, conn, invoice_keys, payment_keys)
+    already_settled, new_invoices = [], []
+    for invoice in invoices:
+        settled = labels.get(invoice.source) in settled_document_ids or reconciliation.invoice_identity(invoice) in settled_invoices
+        (already_settled if settled else new_invoices).append(invoice)
+    already_paid, new_payments = [], []
+    for payment in payments:
+        settled = labels.get(payment.source) in settled_document_ids or reconciliation.payment_identity(payment) in settled_payments
+        (already_paid if settled else new_payments).append(payment)
+    result = reconciliation.reconcile(new_invoices, new_payments, 0.01, 60, allow_future=allow_future,
                                       bank_charge_words=get_settings().bank_charge_keywords)
     result["unusable"] = unusable
+    result["already_settled"] = already_settled + already_paid
     def invoice_refs(invoice: reconciliation.Invoice) -> dict[str, Any]:
         """Document and source ids of an invoice, with its number and total."""
         return {"invoice_document_id": labels.get(invoice.source) or None, "invoice_source_id": source_ids.get(invoice.source),
@@ -1352,7 +1437,10 @@ async def _reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, 
                 "payment_amount": round(payment.amount, 2), "payment_reference": payment.reference}
 
     matches = [
-        {"outcome": outcome, "score": m.get("score", 0), "reasons": ", ".join(m.get("reasons") or []), **invoice_refs(m["invoice"]), **payment_refs(m["payment"])}
+        {"outcome": outcome, "score": m.get("score", 0), "reasons": ", ".join(m.get("reasons") or []),
+         "invoice_identity": (reconciliation.invoice_identity(m["invoice"]) or None) if outcome == "matched" else None,
+         "payment_identity": (reconciliation.payment_identity(m["payment"]) or None) if outcome == "matched" else None,
+         **invoice_refs(m["invoice"]), **payment_refs(m["payment"])}
         for outcome in ("matched", "review") for m in result[outcome]
     ] + [{"outcome": "pending", **invoice_refs(i)} for i in result["pending"]] + [
         {"outcome": "unidentified", **payment_refs(p)} for p in result["unidentified"]

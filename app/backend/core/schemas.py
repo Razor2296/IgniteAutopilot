@@ -143,6 +143,17 @@ class RunSummary(BaseModel):
     started_at: datetime = Field(default_factory=utc_now, description="Start time (UTC).")
 
 
+class RunNotification(BaseModel):
+    """Task summary formatted for the owner notification."""
+
+    state: RunState = Field(description="Final execution state.")
+    task: str = Field(default="", description="Short task title suitable for the email subject.")
+    request: str = Field(default="", description="Brief readable excerpt of the user's request.")
+    answer: str = Field(description="Final user-facing response.")
+    actions: int = Field(description="Number of tool actions.")
+    failed_actions: int = Field(description="Number of failed or denied tool actions.")
+
+
 class ActivityRecord(BaseModel):
     """One entry of the activity log (also the body of the notification email)."""
 
@@ -151,3 +162,4 @@ class ActivityRecord(BaseModel):
     detail: str = Field(default="", description="Longer text: tools used, outcome, file info.")
     at: datetime = Field(default_factory=utc_now, description="When it happened (UTC).")
     meta: dict[str, Any] = Field(default_factory=dict, description="Structured extras (run id, file name, ...).")
+    run_notification: RunNotification | None = Field(default=None, exclude=True, description="Transient data for the task email.")
