@@ -121,3 +121,12 @@ def test_email_task_title_uses_introductory_sentence():
     """Tool arguments and long instructions do not become email subject lines."""
     assert agent.email_task_title("Prueba E2E del lote 08EEDF6A. Ejecuta documents__reconcile_payments") == "Prueba E2E del lote 08EEDF6A"
     assert not agent.email_task_title("Ejecuta documents__reconcile_payments en C:\\privado")
+
+
+def test_email_request_excerpt_keeps_natural_language_before_paths():
+    """Folder paths stay out of the emailed request while the Spanish ask remains readable."""
+    text = "Conciliá facturas y comprobantes de C:\\Users\\julcu\\OneDrive\\Ignite API\\Autopilot\\release\\E2E"
+    assert agent.email_request_excerpt(text) == "Conciliá facturas y comprobantes de"
+    assert "documents__reconcile_payments" not in agent.email_request_excerpt(
+        "Revisa el lote y ejecuta documents__reconcile_payments language=es"
+    )

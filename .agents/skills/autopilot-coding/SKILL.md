@@ -56,4 +56,5 @@ Tests live in `app/tests/unit/<layer>/`, one folder per backend layer (same as I
 ## Related skills
 
 - `autopilot-core` — architecture, policy, product scope, cloud node.
+- `autopilot-notifications` — run-email modes (general vs reconciliation), `RunNotification.module`, templates, Excel CTA, footer.
 - Ignite Chat `buenas-practicas-coding` — the source of rules 1, 5, 6, 10 and 11.

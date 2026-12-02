@@ -82,8 +82,8 @@ def test_long_texts_come_from_their_resource_files():
 def test_notification_email_uses_the_template(monkeypatch):
     """The activity email body is the configured HTML template with escaped values and the configured brand."""
     record = type("R", (), {"title": "<RAM>", "kind": "watcher", "detail": "93%", "at": __import__("datetime").datetime.now()})()
-    _subject, _plain, body = notifier.render_activity(record)
-    assert notifier.BRAND_NAME in body and "&lt;RAM&gt;" in body and "93%" in body
+    _subject, _plain, body, files = notifier.render_activity(record)
+    assert notifier.BRAND_NAME in body and "&lt;RAM&gt;" in body and "93%" in body and files == []
 
 
 def test_payment_flow_defaults_to_one_final_email_and_enabled_foundry():

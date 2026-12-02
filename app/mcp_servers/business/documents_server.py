@@ -59,6 +59,9 @@ INBOX_DIR_ENV = "AUTOPILOT_DOCUMENTS_INBOX"
 
 logger = setup_server_logging("documents")
 
+RECEIPT_TEXT_TOTAL_PATTERN = re.compile(module_value("documents_server", "receipt_text_total_pattern"))
+"""Explicit labelled amount in a plain-text payment receipt."""
+
 READ = ToolAnnotations(read_only_hint=True)
 """Reads files and sends them to the user's own Ignite API / Gemini; changes nothing of the user's."""
 
@@ -292,6 +295,26 @@ async def extract_rows(path: Path, template: str) -> tuple[list[dict[str, Any]],
     return [], "ignite"
 
 
+def fill_receipt_text_total(path: Path, entry: dict[str, Any]) -> bool:
+    """Recover a missing receipt amount from a single unambiguous label in its original text."""
+    rows = entry.get("rows") or []
+    if path.suffix.lower() != ".txt" or entry.get("type") != "comprobante_pago" or len(rows) != 1:
+        return False
+    if reconciliation.clean(rows[0].get("Monto_Total")):
+        return False
+    try:
+        content = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError) as exc:
+        logger.warning("Could not read text receipt %s (%s)", path.name, type(exc).__name__)
+        return False
+    matches = RECEIPT_TEXT_TOTAL_PATTERN.findall(content)
+    if len(matches) != 1 or not reconciliation.parse_amount(matches[0]):
+        return False
+    rows[0]["Monto_Total"] = matches[0]
+    logger.info("Recovered the labelled receipt amount from %s", path.name)
+    return True
+
+
 async def process_file(path: Path, doc_type: str = "auto", ledger: dict[str, Any] | None = None) -> dict[str, Any]:
     """Classify, extract and record one file in the ledger (cached by hash). Returns the ledger entry."""
     own_ledger = ledger is None
@@ -299,6 +322,8 @@ async def process_file(path: Path, doc_type: str = "auto", ledger: dict[str, Any
     sha = file_hash(path)
     cached = ledger["documents"].get(sha)
     if cached and (doc_type in ("auto", cached.get("type"))):
+        if fill_receipt_text_total(path, cached) and own_ledger:
+            save_ledger(ledger)
         return cached
     kind = doc_type if doc_type in DOCUMENT_TYPES and doc_type != "auto" else await classify(path)
     template = DOCUMENT_TYPES[kind][0]
@@ -321,6 +346,7 @@ async def process_file(path: Path, doc_type: str = "auto", ledger: dict[str, Any
         prompt = "Describe en español qué hay en la imagen, lista objetos y personas visibles y transcribe cualquier texto. Máximo 8 líneas."
         entry["summary"] = (await vision.generate(path, prompt, step="describe"))[:1500]
         entry["via"] = "gemini"
+    fill_receipt_text_total(path, entry)
     ledger["documents"][sha] = entry
     if own_ledger:
         save_ledger(ledger)
@@ -591,10 +617,16 @@ def summarize(result: dict[str, list[Any]], report: Path, validation: tuple[list
             date=_fmt_date(m["payment"].paid), score=m["score"], reasons=say_all(lang, m["reasons"])))
     for i in result["pending"][:10]:
         lines.append(text["pending_line"].format(number=i.number or i.source, issuer=i.issuer, total=money(i.total), currency=i.currency))
+    for p in result["unidentified"][:10]:
+        lines.append(text["unidentified_line"].format(
+            amount=money(p.amount), date=_fmt_date(p.paid), reference=p.reference or "—", source=p.source))
     for p in result.get("bank_charges", [])[:10]:
         lines.append(text["bank_line"].format(detail=p.text or p.reference, amount=money(p.amount), date=_fmt_date(p.paid)))
     for i in result.get("no_charge", [])[:10]:
         lines.append(text["no_charge_line"].format(number=i.number or i.source, issuer=i.issuer, currency=i.currency))
+    for item in result.get("unusable", [])[:10]:
+        lines.append(text["unusable_line"].format(
+            file_name=item.get("file_name", ""), doc_kind=item.get("doc_kind", ""), reason=item.get("reason", "")))
     if result.get("unusable"):
         lines.append(text["needs_data_line"].format(count=len(result["unusable"])))
     if result.get("already_settled"):
@@ -609,9 +641,16 @@ async def run_reconciliation(entries: list[dict[str, Any]], output: Path, tolera
     """Reconcile entries, ask Foundry to advise on uncertain pairs and write the final report."""
     invoices = reconciliation.dedupe_invoices(ledger_invoices(entries))
     payments = reconciliation.dedupe_payments(ledger_payments(entries))
+    report_text = REPORT_TEXT[report_language(language)]
+    unreadable_receipts = [
+        {"file_name": entry["name"], "doc_kind": entry["type"], "reason": report_text["unreadable_receipt"]}
+        for entry in entries
+        if entry.get("type") == "comprobante_pago"
+        and not reconciliation.payments_from_receipt(entry.get("rows") or [], entry["name"])
+    ]
     if not invoices:
         raise ToolError("No invoices with readable amounts to reconcile.")
-    if not payments:
+    if not payments and not unreadable_receipts:
         raise ToolError("No payments (bank statement, receipts or payments spreadsheet) to reconcile.")
     settled = settled or {}
     settled_invoices, settled_payments = set(settled.get("invoices", [])), set(settled.get("payments", []))
@@ -629,6 +668,7 @@ async def run_reconciliation(entries: list[dict[str, Any]], output: Path, tolera
     payments = [payment for payment in payments if reconciliation.payment_identity(payment) not in settled_payments]
     result = reconciliation.reconcile(invoices, payments, tolerance, days_window, bank_charge_words=get_settings().bank_charge_keywords)
     result["already_settled"] = already_settled + already_paid
+    result["unusable"] = unreadable_receipts
     cases = foundry_reconciliation.build_cases(result["review"], {})
     foundry_result = {"status": "not_applicable", "agent": "", "recommendations": []}
     if cases:

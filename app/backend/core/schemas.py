@@ -147,11 +147,21 @@ class RunNotification(BaseModel):
     """Task summary formatted for the owner notification."""
 
     state: RunState = Field(description="Final execution state.")
+    language: Literal["en", "es"] | None = Field(default=None, description="Language of the generated report, if explicit.")
+    module: str = Field(
+        default="",
+        description="Email module id from notifier.email_modules (`general` or `reconciliation`); empty uses payload heuristics.",
+    )
     task: str = Field(default="", description="Short task title suitable for the email subject.")
     request: str = Field(default="", description="Brief readable excerpt of the user's request.")
     answer: str = Field(description="Final user-facing response.")
+    summary: str = Field(default="", description="One-line executive summary taken from the main tool output.")
+    metrics: dict[str, int] = Field(default_factory=dict, description="Numeric counts parsed from the reconciliation summary line.")
+    documents: list[str] = Field(default_factory=list, description="Per-document result lines from the reconciliation output.")
+    batch_id: str = Field(default="", description="Reconciliation batch / lote identifier when known.")
     actions: int = Field(description="Number of tool actions.")
     failed_actions: int = Field(description="Number of failed or denied tool actions.")
+    files: list[str] = Field(default_factory=list, description="Local report files to attach to the notification email.")
 
 
 class ActivityRecord(BaseModel):

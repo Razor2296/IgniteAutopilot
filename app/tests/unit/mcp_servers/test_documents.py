@@ -97,6 +97,83 @@ async def test_reconcile_payments_writes_excel_report(env):
 
 
 @pytest.mark.asyncio
+async def test_missing_cached_receipt_amount_is_recovered_from_label(env):
+    """A missing Ignite field is repaired for the actual cached file, including its byte-identical copy."""
+    ws, calls = env
+    receipt = ws / "comprobante 02.txt"
+    receipt.write_text("Referencia: AB-02\nMonto total: 2926.40\n", encoding="utf-8")
+    sha = docs.file_hash(receipt)
+    ledger = {"documents": {sha: {
+        "sha": sha, "name": receipt.name, "type": "comprobante_pago",
+        "rows": [{"Monto_Total": "NO_ENCONTRADO", "Referencia_Pago": "AB-02"}],
+    }}}
+    entry = await docs.process_file(receipt, ledger=ledger)
+    assert docs.ledger_payments([entry])[0].amount == 2926.40
+    assert calls == []
+    receipt.write_text("Monto total: 2926.40\nMonto total: 1900.00\n", encoding="utf-8")
+    ambiguous = {"name": receipt.name, "type": "comprobante_pago", "rows": [{"Monto_Total": "NO_ENCONTRADO"}]}
+    assert not docs.fill_receipt_text_total(receipt, ambiguous)
+
+
+@pytest.mark.asyncio
+async def test_reconcile_recovers_cached_receipt_and_matches_invoice(env):
+    """A cached NO_ENCONTRADO amount recovered from the receipt text participates in matching."""
+    ws, calls = env
+    invoice = ws / "factura F001-123.txt"
+    receipt = ws / "comprobante pago F001-123.txt"
+    invoice.write_text("Factura F001-123\nImporte total: 150.00\n", encoding="utf-8")
+    receipt.write_text(
+        "Referencia de pago: PAGO-F001-123\nConcepto: Pago factura F001-123\nMonto total: 150.00\n",
+        encoding="utf-8",
+    )
+    sha = docs.file_hash(receipt)
+    ledger = docs.load_ledger()
+    ledger["documents"][sha] = {
+        "sha": sha, "name": receipt.name, "path": str(receipt), "type": "comprobante_pago",
+        "rows": [{"Monto_Total": "NO_ENCONTRADO", "Referencia_Pago": "PAGO-F001-123",
+                  "Concepto": "Pago factura F001-123", "Fecha_Pago": "05/10/2026"}],
+        "via": "ignite",
+    }
+    docs.save_ledger(ledger)
+
+    summary = await docs.reconcile_payments([str(invoice)], [str(receipt)], language="es")
+
+    assert "1 conciliada" in summary and "0 facturas pendientes" in summary
+    assert calls == [("factura F001-123.txt", "Invoice_Standard")]
+    assert docs.load_ledger()["documents"][sha]["rows"][0]["Monto_Total"] == "150.00"
+
+
+@pytest.mark.asyncio
+async def test_unreadable_receipt_is_listed_when_amount_cannot_be_recovered(env):
+    """Receipts without a usable amount appear in the Excel instead of disappearing silently."""
+    ws, _ = env
+    invoice = ws / "factura.pdf"
+    receipt = ws / "comprobante pago.pdf"
+    invoice.write_bytes(b"inv")
+    receipt.write_bytes(b"voucher without labelled total")
+    sha = docs.file_hash(receipt)
+    ledger = docs.load_ledger()
+    ledger["documents"][sha] = {
+        "sha": sha, "name": receipt.name, "path": str(receipt), "type": "comprobante_pago",
+        "rows": [{"Monto_Total": "NO_ENCONTRADO", "Referencia_Pago": "SIN-MONTO"}],
+        "via": "ignite",
+    }
+    docs.save_ledger(ledger)
+
+    summary = await docs.reconcile_payments([str(invoice)], [str(receipt)], language="es")
+
+    assert "necesitan datos extraídos" in summary
+    assert "1 facturas pendientes" in summary
+    book = openpyxl.load_workbook(next((ws / "Reportes").glob("Conciliacion_*.xlsx")))
+    try:
+        assert "Falta información" in book.sheetnames
+        assert book["Falta información"]["A2"].value == receipt.name
+        assert "monto de pago verificado" in (book["Falta información"]["C2"].value or "")
+    finally:
+        book.close()
+
+
+@pytest.mark.asyncio
 async def test_reconcile_payments_counts_identical_files_once(env):
     """Copies in both input folders reuse extraction and do not duplicate report rows."""
     ws, calls = env
