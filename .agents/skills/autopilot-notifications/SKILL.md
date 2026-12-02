@@ -1,12 +1,13 @@
 ---
 name: autopilot-notifications
 description: >-
-  Ignite Autopilot run-email notification rules: general vs reconciliation
+  Ignite Autopilot run-email notification rules: Autopilot as a multi-use-case
+  operational framework (not reconciliation-only), general vs reconciliation
   templates, RunNotification.module, email_modules registry in modules.json,
   i18n labels, Excel-only attachment CTA, footer placement. Use when changing
   notifier.py, run_email*.html, activity_email.html, RunNotification, agent
   finish/email tagging, modules.json notifier section, i18n run_email_* keys,
-  or notification tests.
+  adding a new operational email module, or notification tests.
 ---
 
 # Skill: Run-email notifications (Ignite Autopilot)
@@ -14,6 +15,32 @@ description: >-
 Do **not** change the notification system without following these rules. They keep
 every Autopilot run email on the shared mockup chrome while separating business
 content by module.
+
+## Framework principle (hard rule)
+
+Autopilot is **not** a payment-reconciliation product. It is a **framework for any
+operational process**. Conciliación de Pagos is only the first use case; the next
+planned case is **gestión de proyectos** (its own dbt folder, database/schema, report
+texts, and email module).
+
+When a new operational case arrives:
+
+1. **Keep the architecture as-is** — do not invent a parallel notification pattern,
+   a second notifier, a new activity kind for “business emails”, or a restructured
+   `config/` / `dbt_objects/` layout.
+2. **Extend by registration** — add the case to the same `notifier.email_modules`
+   registry (`modules.json`): `template`, `title_key`, `kpi_keys`, plus tool-name
+   tags that set `RunNotification.module`.
+3. **Add only case data** — new HTML under `config/templates/`, en/es keys in
+   `i18n.json`, optional `config/reports/<caso>.json` for Excel/tool copy, and (for
+   data) one new folder per use case under `dbt_objects/` (same rule as coding/core).
+4. **Reuse chrome** — shared brand/header/KPI/card/footer mockup; case-specific
+   blocks stay inside that shell (as reconciliation does today vs `general`).
+
+Example: gestión de proyectos → `email_modules.project_management` (or similar id),
+`templates/run_email_project_management.html`, i18n title/KPI/result keys, and
+`reports/project_management.json` if it emits a workbook — **not** a new email
+subsystem.
 
 ## Architecture (do not bypass)
 
@@ -49,7 +76,8 @@ agent._finish → ActivityRecord(kind=run, run_notification=RunNotification)
 - `default_email_module`, `reconciliation_module`, `reconciliation_tools`
 - Theme colors, attachment suffixes (`.xlsx` only), parse patterns stay in `notifier`
 
-New module types must be registered in `email_modules` + i18n + a template before use.
+New module types must be registered in `email_modules` + i18n + a template before use
+(see **Framework principle** — extend the registry; never fork the notification stack).
 
 ## Content rules
 
