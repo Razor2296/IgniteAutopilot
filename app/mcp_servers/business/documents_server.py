@@ -198,10 +198,17 @@ def _load(name: str, root_key: str) -> dict[str, Any]:
 
 
 def _save(name: str, data: dict[str, Any]) -> None:
-    """Persist a registry JSON in the data folder."""
+    """Replace a registry only after its new JSON has been written."""
+    target = data_folder() / name
+    pending = target.with_suffix(f".{uuid.uuid4().hex}.tmp")
     try:
-        (data_folder() / name).write_text(json.dumps(data, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+        pending.write_text(json.dumps(data, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+        pending.replace(target)
     except OSError as exc:
+        try:
+            pending.unlink(missing_ok=True)
+        except OSError as cleanup_error:
+            logger.warning("Could not remove pending registry %s: %s", pending.name, cleanup_error)
         raise ToolError(f"No pude guardar {name}: {exc}") from exc
 
 
@@ -211,8 +218,11 @@ def load_ledger() -> dict[str, Any]:
 
 
 def save_ledger(ledger: dict[str, Any]) -> None:
-    """Persist the documents ledger."""
-    _save("ledger.json", ledger)
+    """Merge changed entries and metadata into the current on-disk ledger."""
+    current = load_ledger()
+    current["documents"].update(ledger.get("documents", {}))
+    current.update({key: value for key, value in ledger.items() if key != "documents"})
+    _save("ledger.json", current)
 
 
 def load_contracts() -> dict[str, Any]:
@@ -276,7 +286,9 @@ def read_table(path: Path) -> list[list[Any]]:
 
 
 async def extract_rows(path: Path, template: str) -> tuple[list[dict[str, Any]], str]:
-    """Extract rows with Ignite API; photos Ignite API cannot template fall back to Gemini. Returns (rows, via)."""
+    """Extract rows with Ignite API first, retaining its failure if Gemini also fails."""
+    fallback_available = vision.available() and template in TEMPLATE_FIELDS
+    ignite_failure = "Ignite API returned no extracted rows."
     try:
         response = await ignite_client.extract(path, template)
         rows = normalize_rows(response.get("extracted_info"))
@@ -284,15 +296,21 @@ async def extract_rows(path: Path, template: str) -> tuple[list[dict[str, Any]],
             return rows, "ignite"
         logger.warning("Ignite API returned no rows for %s", path.name)
     except ToolError as exc:
-        if not (vision.available() and template in TEMPLATE_FIELDS):
+        if not fallback_available:
             raise
+        ignite_failure = str(exc)
         logger.warning("Ignite API failed for %s (%s); using Gemini", path.name, exc)
-    if vision.available() and template in TEMPLATE_FIELDS:
+    if fallback_available:
         prompt = f"Extrae del documento un JSON {{\"rows\": [...]}} con estos campos por fila: {TEMPLATE_FIELDS[template]}. Usa \"\" si falta."
-        answer = await vision.generate_json(path, prompt, step="extract")
+        try:
+            answer = await vision.generate_json(path, prompt, step="extract")
+        except ToolError as exc:
+            raise ToolError(f"{path.name}: {ignite_failure} Gemini fallback: {exc}") from exc
         rows = [row for row in answer.get("rows") or [] if isinstance(row, dict)]
-        return rows, "gemini"
-    return [], "ignite"
+        if rows:
+            return rows, "gemini"
+        raise ToolError(f"{path.name}: {ignite_failure} Gemini fallback returned no extracted rows.")
+    raise ToolError(f"{path.name}: {ignite_failure}")
 
 
 def fill_receipt_text_total(path: Path, entry: dict[str, Any]) -> bool:
@@ -317,13 +335,12 @@ def fill_receipt_text_total(path: Path, entry: dict[str, Any]) -> bool:
 
 async def process_file(path: Path, doc_type: str = "auto", ledger: dict[str, Any] | None = None) -> dict[str, Any]:
     """Classify, extract and record one file in the ledger (cached by hash). Returns the ledger entry."""
-    own_ledger = ledger is None
     ledger = ledger if ledger is not None else load_ledger()
     sha = file_hash(path)
     cached = ledger["documents"].get(sha)
-    if cached and (doc_type in ("auto", cached.get("type"))):
-        if fill_receipt_text_total(path, cached) and own_ledger:
-            save_ledger(ledger)
+    if cached and (not cached.get("template") or cached.get("rows")) and doc_type in ("auto", cached.get("type")):
+        if fill_receipt_text_total(path, cached):
+            save_ledger({"documents": {sha: cached}})
         return cached
     kind = doc_type if doc_type in DOCUMENT_TYPES and doc_type != "auto" else await classify(path)
     template = DOCUMENT_TYPES[kind][0]
@@ -347,9 +364,8 @@ async def process_file(path: Path, doc_type: str = "auto", ledger: dict[str, Any
         entry["summary"] = (await vision.generate(path, prompt, step="describe"))[:1500]
         entry["via"] = "gemini"
     fill_receipt_text_total(path, entry)
+    save_ledger({"documents": {sha: entry}})
     ledger["documents"][sha] = entry
-    if own_ledger:
-        save_ledger(ledger)
     logger.info("Processed %s as %s (%s)", path.name, kind, entry["via"])
     return entry
 
@@ -648,10 +664,8 @@ async def run_reconciliation(entries: list[dict[str, Any]], output: Path, tolera
         if entry.get("type") == "comprobante_pago"
         and not reconciliation.payments_from_receipt(entry.get("rows") or [], entry["name"])
     ]
-    if not invoices:
-        raise ToolError("No invoices with readable amounts to reconcile.")
-    if not payments and not unreadable_receipts:
-        raise ToolError("No payments (bank statement, receipts or payments spreadsheet) to reconcile.")
+    if not (invoices or payments or unreadable_receipts):
+        raise ToolError("No invoices or payments with readable amounts to reconcile.")
     settled = settled or {}
     settled_invoices, settled_payments = set(settled.get("invoices", [])), set(settled.get("payments", []))
     if check_shared and os.getenv(DATABASE_URL_ENV, "").strip():
@@ -695,7 +709,7 @@ def read_shared_settlements(invoices: list[reconciliation.Invoice], payments: li
 def default_report(language: str = "") -> Path:
     """Path of a new timestamped reconciliation report in the reports folder."""
     name = REPORT_TEXT[report_language(language)]["file"]
-    return autopilot_folder(REPORTS_DIR_ENV, "Reportes") / f"{name}_{datetime.now():%Y%m%d_%H%M}.xlsx"
+    return autopilot_folder(REPORTS_DIR_ENV, "Reportes") / f"{name}_{datetime.now():%Y%m%d_%H%M%S_%f}.xlsx"
 
 
 @server.tool(annotations=READ)
@@ -726,20 +740,30 @@ async def reconcile_payments(invoices: list[str] | None = None, payments: list[s
                              tolerance: float = 0.01, days_window: int = 60, language: str = "") -> str:
     """Reconcile invoices against payments and write an Excel report.
 
-    `invoices` / `payments` are files or folders (PDF, images, Excel/CSV of payments). When both are
-    empty, everything already in the ledger (inbox and earlier extractions) is reconciled.
+    `invoices` / `payments` are files or folders (PDF, images, Excel/CSV of payments). When only one
+    side is supplied, use previously extracted local documents for the other side. When both are empty,
+    use the whole local ledger. Unmatched invoices and payments are listed even when one side is empty.
     Files with identical content are included only once. Confirmed items from earlier manual runs are skipped.
     The report and summary are in English; pass language='es' only when the user asks for them in Spanish.
     """
     async with _manual_reconciliation_lock:
         ledger = load_ledger()
         if invoices or payments:
-            entries = [await process_file(path, "factura", ledger) for path in expand_paths(invoices or [])]
-            for path in expand_paths(payments or []):
+            invoice_paths = expand_paths(invoices or [])
+            payment_paths = expand_paths(payments or [])
+            entries = []
+            for path in invoice_paths:
+                entries.append(await process_file(path, "factura", ledger))
+            for path in payment_paths:
                 kind = "pagos_excel" if path.suffix.lower() in TABLE_SUFFIXES else "auto"
                 entries.append(await process_file(path, kind, ledger))
             entries = list({entry["sha"]: entry for entry in entries}.values())
-            save_ledger(ledger)
+            ledger = load_ledger()
+            if entries and not (invoices and payments):
+                submitted = {entry["sha"] for entry in entries}
+                counterpart_types = {"estado_cuenta", "comprobante_pago", "pagos_excel"} if invoices else {"factura"}
+                entries.extend(entry for sha, entry in ledger["documents"].items()
+                               if sha not in submitted and entry.get("type") in counterpart_types)
         else:
             entries = list(ledger["documents"].values())
         output = confine(output_path) if output_path else default_report(language)
@@ -751,7 +775,7 @@ async def reconcile_payments(invoices: list[str] | None = None, payments: list[s
             settled[f"{side}s"] = sorted(keys)
         ledger["last_reconciliation"] = {"at": datetime.now().isoformat(timespec="seconds"), "report": str(report),
                                          "matched": len(result["matched"]), "pending": len(result["pending"])}
-        save_ledger(ledger)
+        save_ledger({key: ledger[key] for key in ("manual_settlements", "last_reconciliation")})
     return summarize(result, report, language=language, foundry_status=foundry_result.get("status", "error"),
                      foundry_agent=foundry_result.get("agent", ""))
 
@@ -868,7 +892,7 @@ async def process_inbox(max_files: int = INBOX_BATCH) -> str:
     """
     inbox = autopilot_folder(INBOX_DIR_ENV, "Entrada")
     ledger = load_ledger()
-    known = set(ledger["documents"])
+    known = {sha for sha, entry in ledger["documents"].items() if not entry.get("template") or entry.get("rows")}
     candidates = sorted((p for p in inbox.rglob("*") if p.is_file() and p.suffix.lower() in SUPPORTED_SUFFIXES and not p.name.startswith("~$")),
                         key=lambda p: p.stat().st_mtime)
     new_files = [p for p in candidates if file_hash(p) not in known][: max(1, min(max_files, 20))]
@@ -883,7 +907,7 @@ async def process_inbox(max_files: int = INBOX_BATCH) -> str:
             logger.warning("Inbox file %s not processed: %s", path.name, exc)
             lines.append(f"✖ {path.name}: {exc}")
             continue
-        save_ledger(ledger)
+        known.add(entry["sha"])
         elapsed = time.monotonic() - started
         if entry["type"] in ("contrato", "contrato_laboral"):
             registry = load_contracts()
@@ -903,7 +927,7 @@ async def process_inbox(max_files: int = INBOX_BATCH) -> str:
         except ToolError as exc:
             logger.info("Inbox reconciliation skipped: %s", exc)
             lines.append(f"\nReconciliation pending: {exc}")
-    remaining = len([p for p in candidates if file_hash(p) not in set(ledger["documents"])])
+    remaining = sum(file_hash(path) not in known for path in candidates)
     if remaining:
         lines.append(f"\n{remaining} file(s) left for the next pass.")
     return f"Processed {len(new_files)} file(s) from {inbox}:\n" + "\n".join(lines)
@@ -1022,10 +1046,10 @@ async def _flow_extract(conn: Any, path: Path, document_id: str, ledger: dict[st
         return kind, {}
     if kind == "comprobante_pago" and not reconciliation.payments_from_receipt(entry.get("rows") or [], path.name):
         entry["rows"] = await complete_receipt(path, entry.get("rows") or [])
-        save_ledger(ledger)
+        save_ledger({"documents": {entry["sha"]: entry}})
     if kind == "factura" and not getattr(reconciliation.invoice_from_rows(entry.get("rows") or [], path.name), "amounts", None):
         entry["rows"] = await complete_invoice(path, entry.get("rows") or [])
-        save_ledger(ledger)
+        save_ledger({"documents": {entry["sha"]: entry}})
     rows = entry.get("rows") or []
     if kind == "pagos_excel":
         rows = [{"_row": [str(c) for c in row]} for row in entry.get("table") or []]
@@ -1054,7 +1078,6 @@ async def intake_email(conn: Any, ledger: dict[str, Any]) -> tuple[list[str], bo
         lines, payment_docs = await intake_messages(conn, ledger, messages, batch_id)
         await asyncio.to_thread(flow_store.save_mailbox_state, conn, key, state)
     finally:
-        save_ledger(ledger)
         await asyncio.to_thread(flow_store.close_batch, conn, batch_id, "processed")
     return lines, payment_docs, batch_id
 
@@ -1162,8 +1185,6 @@ async def retry_stalled(conn: Any, ledger: dict[str, Any]) -> tuple[list[str], b
         else:
             await asyncio.to_thread(flow_store.set_document_status, conn, document_id, "rejected", "not_payment")
             lines.append(f"✖ {row['file_name']}: {REJECT_LABELS['not_payment']} ({kind})")
-    if rows:
-        save_ledger(ledger)
     if failures:
         raise ToolError(f"Payment intake retry incomplete for {len(failures)} attachment(s); reconciliation is blocked until they are recovered.")
     return lines, payment_docs

@@ -510,7 +510,10 @@ def render_run(notification: RunNotification, when: str, attachment_links: list[
     is_reconciliation = module == RECONCILIATION_MODULE
     files = attachable_files(notification.files) if is_reconciliation else []
     links = attachment_links or [path.as_uri() for path in files]
-    status = tr_language(language, f"run_email_{notification.state.value}")
+    state = notification.state.value
+    if not is_reconciliation and state == "done" and notification.failed_actions:
+        state = "with_errors"
+    status = tr_language(language, f"run_email_{state}")
     title = process_title(language, module)
     dated = process_datetime_label(language, when)
     batch_chip = (
@@ -536,7 +539,10 @@ def render_run(notification: RunNotification, when: str, attachment_links: list[
         plain_documents = "\n".join(notification.documents)
     else:
         metrics = general_run_metrics(notification)
-        paragraph = general_summary_paragraph(language, task)
+        paragraph = (
+            general_summary_paragraph(language, task) if state == "done"
+            else tr_language(language, "run_email_general_summary_request", request=task)
+        )
         documents_block = ""
         attachment_block = ""
         result_block = result_block_html(language, notification.answer, theme)
@@ -558,7 +564,6 @@ def render_run(notification: RunNotification, when: str, attachment_links: list[
     plain = "\n".join(plain_parts)
     if files:
         plain += "\n" + tr_language(language, "run_email_attachments_plain", names=", ".join(path.name for path in files))
-    state = notification.state.value
     fg_key, bg_key = STATUS_PILL_COLORS.get(state, ("header_accent", "status_pill_shell"))
     template = RUN_EMAIL_TEMPLATES.get(module) or RUN_EMAIL_TEMPLATES[DEFAULT_EMAIL_MODULE]
     body = template.format(
