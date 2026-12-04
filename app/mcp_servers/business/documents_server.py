@@ -1657,6 +1657,42 @@ async def _flow_pass_body(conn: Any) -> str:
     return "Payment flow:\n" + "\n".join(lines) if lines else ""
 
 
+@server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
+async def replace_invoice_extraction(document_id: str, ignite_extraction_id: str) -> str:
+    """Overwrite an existing invoice from a fresh, unimported Ignite extraction. Preserve its document ID and past runs."""
+    try:
+        document_id = str(uuid.UUID(document_id))
+        ignite_extraction_id = str(uuid.UUID(ignite_extraction_id))
+    except ValueError as exc:
+        logger.warning("Invalid UUID for invoice reprocessing")
+        raise ToolError("Provide a valid document ID and Ignite extraction ID.") from exc
+
+    async with _flow_lock:
+        conn = await asyncio.to_thread(open_flow)
+        try:
+            async with flow_lease(conn) as taken:
+                if not taken:
+                    raise ToolError("A payment-flow pass is running. Retry after it finishes.")
+                source = await asyncio.to_thread(flow_store.invoice_reprocess_source, conn, ignite_extraction_id)
+                if not source or TEMPLATE_KINDS.get(source["template_used"]) != "factura":
+                    raise ToolError("The selected Ignite extraction is not an invoice.")
+                rows = normalize_rows(source["extracted_info"])
+                fields = key_fields("factura", rows, "")
+                if not fields.get("doc_number") or fields.get("amount") is None:
+                    raise ToolError("The new extraction must contain an invoice number and a valid amount.")
+                data = {"template": source["template_used"], "doc_kind": "factura", "via": "ignite",
+                        "rows": rows, "insights": insights("factura", rows, fields), **fields}
+                result = await asyncio.to_thread(flow_store.overwrite_invoice_extraction, conn, document_id, ignite_extraction_id, data)
+                if result not in ("replaced", "already_current"):
+                    raise ToolError(f"Invoice extraction was not replaced: {result}.")
+                return f"Invoice {fields['doc_number']}: {result}; document {document_id}."
+        except psycopg.Error as exc:
+            logger.exception("Invoice extraction replacement failed for %s", document_id)
+            raise ToolError("Neon could not replace the invoice extraction.") from exc
+        finally:
+            conn.close()
+
+
 @server.tool(annotations=REVERSIBLE_WRITE)
 async def reconcile_flow(batch_id: str = "", allow_future_payments: bool = False, language: str = "") -> str:
     """Reconcile every extracted payment document in the shared flow (and the registered sources) now; stores the run in Neon.

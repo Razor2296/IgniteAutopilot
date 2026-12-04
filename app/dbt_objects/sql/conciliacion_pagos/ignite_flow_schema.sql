@@ -98,6 +98,9 @@ create table if not exists ignite_flow.run_sources (
     source_id  uuid not null
 );
 
+-- Source IDs retired by an explicit Type 1 overwrite; the rows themselves are replaced.
+alter table ignite_flow.extractions add column if not exists superseded_ignite_ids uuid[] not null default '{}';
+
 -- Create table reconciliation_matches
 create table if not exists ignite_flow.reconciliation_matches (
     id                    uuid not null default gen_random_uuid(),
