@@ -50,12 +50,13 @@ def test_general_run_email_uses_request_summary_not_reconciler():
     )
     subject, plain, html_body, files = render_activity(record)
     assert subject.startswith("[Ignite Autopilot] Tarea de Autopilot")
-    assert "Tarea de Autopilot" in html_body and "Tarea finalizada" in html_body
+    assert "Tarea de Autopilot" in html_body and "Tarea finalizada con errores" in html_body
+    assert "Con errores" in html_body and "Autopilot completó tu solicitud" not in html_body
     assert "Conciliador de Pagos" not in subject and "Conciliador de Pagos" not in html_body
-    assert "Autopilot completó tu solicitud: Revisa la carpeta del proyecto y resume los cambios" in html_body
+    assert "Solicitud de Autopilot: Revisa la carpeta del proyecto y resume los cambios" in html_body
     assert "Resultado" in html_body and "Se listaron 3 archivos" in html_body
     assert "Descargar informe Excel" not in html_body and "Detalle de movimientos" not in html_body
-    assert "Solicitud" in html_body and html_body.index("Resultado") < html_body.index("Solicitud")
+    assert html_body.index("Resultado") < html_body.rindex("Solicitud")
     assert "C:\\private" not in plain and "documents__" not in html_body
     assert files == []
 

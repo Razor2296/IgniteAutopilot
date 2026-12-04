@@ -196,6 +196,7 @@
     },
     "status_pill_keys": {
       "done": "run_email_status_done",
+      "with_errors": "run_email_status_with_errors",
       "failed": "run_email_status_failed",
       "cancelled": "run_email_status_cancelled"
     },
@@ -203,6 +204,10 @@
       "done": [
         "header_accent",
         "status_pill_shell"
+      ],
+      "with_errors": [
+        "warning",
+        "card_bg"
       ],
       "failed": [
         "danger",

@@ -86,8 +86,10 @@ async def generate(path: Path, prompt: str, as_json: bool = False, step: str = "
         async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SECONDS) as client:
             response = await client.post(GEMINI_URL.format(model=model), json=body, headers={"x-goog-api-key": key})
     except httpx.HTTPError as exc:
-        usage.record(step, GEMINI_SERVICE, start, provider=GEMINI_SERVICE, model=model, error=str(exc))
-        raise ToolError(f"No pude contactar Gemini: {exc}") from exc
+        error = type(exc).__name__
+        logger.warning("Gemini transport failed during %s with model %s (%s)", step, model, error)
+        usage.record(step, GEMINI_SERVICE, start, provider=GEMINI_SERVICE, model=model, error=error)
+        raise ToolError(f"Gemini request failed during {step} ({error}).") from exc
     if response.status_code >= 400:
         logger.error("Gemini HTTP %s: %s", response.status_code, response.text[:300])
         usage.record(step, GEMINI_SERVICE, start, provider=GEMINI_SERVICE, model=model, error=f"HTTP {response.status_code}")

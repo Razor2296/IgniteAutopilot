@@ -5,6 +5,7 @@ from datetime import date, timedelta
 
 import openpyxl
 import pytest
+from mcp.server.mcpserver.exceptions import ToolError
 
 from backend.core.policy import resolve_risk
 from backend.core.schemas import Risk
@@ -73,6 +74,85 @@ async def test_extraction_is_cached_by_hash(env):
     first = await docs.extract_document(str(path))
     await docs.extract_document(str(path))
     assert "F001-123" in first and calls == [("factura1.pdf", "Invoice_Standard")]
+
+
+@pytest.mark.asyncio
+async def test_failed_folder_extraction_preserves_progress_and_provider_errors(env, monkeypatch):
+    """A failed fallback explains both failures and keeps earlier successful extractions."""
+    ws, calls = env
+    first = ws / "factura1.pdf"
+    second = ws / "factura2.pdf"
+    first.write_bytes(b"invoice one")
+    second.write_bytes(b"invoice two")
+    original_extract = ignite_client.extract
+
+    async def extract(path, template):
+        """Return the first invoice and simulate a primary outage on the second."""
+        if path == second:
+            raise ToolError("Ignite API no respondió a tiempo.")
+        return await original_extract(path, template)
+
+    async def gemini_failure(*args, **kwargs):
+        """Simulate a transport timeout during fallback extraction."""
+        raise ToolError("Gemini request failed during extract (ReadTimeout).")
+
+    monkeypatch.setattr(ignite_client, "extract", extract)
+    monkeypatch.setattr(docs.vision, "available", lambda: True)
+    monkeypatch.setattr(docs.vision, "generate_json", gemini_failure)
+    for _ in range(2):
+        with pytest.raises(ToolError, match=r"factura2.pdf: Ignite API .* Gemini fallback: .*ReadTimeout"):
+            await docs.reconcile_payments([str(ws)])
+    assert calls == [("factura1.pdf", "Invoice_Standard")]
+    assert not list(ws.rglob("*.xlsx"))
+
+
+@pytest.mark.asyncio
+async def test_extractions_preserve_documents_from_another_ledger_snapshot(env):
+    """Persisting a document from an earlier snapshot preserves newer documents and settlement metadata."""
+    ws, _ = env
+    invoice = ws / "factura.pdf"
+    payment = ws / "estado de cuenta.pdf"
+    invoice.write_bytes(b"invoice")
+    payment.write_bytes(b"payment")
+    earlier = docs.load_ledger()
+
+    pending = await docs.process_file(invoice, "factura")
+    docs.save_ledger({"manual_settlements": {"invoices": ["prior"], "payments": []}})
+    counterpart = await docs.process_file(payment, "estado_cuenta", earlier)
+
+    latest = docs.load_ledger()
+    assert latest["documents"] == {pending["sha"]: pending, counterpart["sha"]: counterpart}
+    assert latest["manual_settlements"]["invoices"] == ["prior"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invoice_first", [True, False])
+async def test_reconciliation_matches_counterpart_arriving_in_later_batch(env, invoice_first):
+    """One-sided batches produce a report and match when the counterpart arrives later."""
+    ws, calls = env
+    invoice = ws / "factura.pdf"
+    payment = ws / "estado de cuenta.pdf"
+    invoice.write_bytes(b"invoice")
+    payment.write_bytes(b"statement")
+    invoice_args = {"invoices": [str(invoice)]}
+    payment_args = {"payments": [str(payment)]}
+    first_args, second_args = (invoice_args, payment_args) if invoice_first else (payment_args, invoice_args)
+
+    summary = await docs.reconcile_payments(**first_args)
+    assert "0 matched" in summary
+    first_report, = (ws / "Reportes").glob("Reconciliation_*.xlsx")
+    book = openpyxl.load_workbook(first_report, read_only=True)
+    try:
+        sheet = book["Pending invoices" if invoice_first else "Unidentified payments"]
+        assert sheet.max_row == 2
+    finally:
+        book.close()
+
+    assert "1 matched" in await docs.reconcile_payments(**second_args)
+    assert len(calls) == 2
+    assert len(list((ws / "Reportes").glob("Reconciliation_*.xlsx"))) == 2
+    assert "1 matched" not in await docs.reconcile_payments(**second_args)
+    assert len(calls) == 2
 
 
 @pytest.mark.asyncio
