@@ -244,6 +244,47 @@ def save_extraction(conn: psycopg.Connection, document_id: str, data: dict[str, 
     )
 
 
+def invoice_reprocess_source(conn: psycopg.Connection, source_id: str) -> dict[str, Any] | None:
+    """Read the explicitly selected Ignite extraction to apply to an existing invoice."""
+    return conn.execute(
+        "select template_used, extracted_info from ignite.extractions where id = %s",
+        (source_id,),
+    ).fetchone()
+
+
+def overwrite_invoice_extraction(conn: psycopg.Connection, document_id: str, source_id: str, data: dict[str, Any]) -> str:
+    """Replace one invoice extraction and retire its previous source ID atomically."""
+    with conn.transaction():
+        current = conn.execute(
+            """select ignite_extraction_id::text as source_id, doc_number,
+                      %s::uuid = any(superseded_ignite_ids) as retired
+               from ignite_flow.extractions where document_id = %s and doc_kind = 'factura' for update""",
+            (source_id, document_id),
+        ).fetchone()
+        if not current or current["doc_number"].strip().casefold() != data["doc_number"].strip().casefold():
+            return "different_invoice"
+        if current["source_id"] == source_id:
+            return "already_current"
+        if current["retired"]:
+            return "retired"
+        if conn.execute(
+            """select 1 from ignite_flow.extractions
+               where ignite_extraction_id = %s or %s::uuid = any(superseded_ignite_ids)""",
+            (source_id, source_id),
+        ).fetchone():
+            return "already_imported"
+        save_extraction(conn, document_id, {**data, "ignite_extraction_id": source_id})
+        if current["source_id"]:
+            conn.execute(
+                """update ignite_flow.extractions
+                   set superseded_ignite_ids = array_append(superseded_ignite_ids, %s::uuid)
+                   where document_id = %s""",
+                (current["source_id"], document_id),
+            )
+    logger.info("Overwrote invoice extraction for document %s from Ignite source %s", document_id, source_id)
+    return "replaced"
+
+
 def link_pending_extractions(conn: psycopg.Connection) -> int:
     """Point flow extractions at the Ignite API extraction of the same file (name and size); returns how many were linked."""
     has_ignite = conn.execute("select to_regclass('ignite.extractions') is not null as ok").fetchone()["ok"]
@@ -259,7 +300,8 @@ def link_pending_extractions(conn: psycopg.Connection) -> int:
                      and lower(substring(ie.file_name from '\\.[^.]+$')) = lower(substring(d.file_name from '\\.[^.]+$'))
                      and ie.created_at between d.created_at - interval '5 minutes' and d.created_at + interval '1 minute' * %s
                 where fx.ignite_extraction_id is null and fx.template <> ''
-                  and not exists (select 1 from ignite_flow.extractions taken where taken.ignite_extraction_id = ie.id)
+                  and not exists (select 1 from ignite_flow.extractions taken
+                                  where taken.ignite_extraction_id = ie.id or ie.id = any(taken.superseded_ignite_ids))
                 order by fx.id, ie.created_at asc
             ) match
             where x.id = match.flow_id
@@ -277,7 +319,8 @@ def external_extractions(conn: psycopg.Connection, limit: int) -> list[dict[str,
         """select ie.id, ie.created_at, ie.template_used, ie.file_name, ie.file_type, ie.file_size_bytes, ie.extracted_info,
                   ie.llm_provider, ie.model_used, ie.duration_seconds, ie.prompt_tokens, ie.completion_tokens, ie.total_tokens
            from ignite.extractions ie
-           where not exists (select 1 from ignite_flow.extractions fx where fx.ignite_extraction_id = ie.id)
+           where not exists (select 1 from ignite_flow.extractions fx
+                             where fx.ignite_extraction_id = ie.id or ie.id = any(fx.superseded_ignite_ids))
              and ie.created_at < now() - interval '1 minute' * %s
            order by ie.created_at asc limit %s""",
         (ADOPT_DELAY_MINUTES, limit),
