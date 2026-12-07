@@ -21,6 +21,7 @@ from starlette.responses import JSONResponse
 from starlette.types import Receive, Scope, Send
 
 from backend.core.logging_setup import get_logger
+from backend.core.module_config import module_value
 from backend.tools.mcp_host import MCPHost
 
 logger = get_logger("mcp_gateway")
@@ -28,10 +29,25 @@ logger = get_logger("mcp_gateway")
 TOKEN_HEADER = b"x-autopilot-token"  # noqa: S105
 """ASGI (lower-case) name of the header that carries the engine token."""
 
+AUTHORIZATION_HEADER = module_value("mcp_gateway", "authorization_header").encode("ascii")
+"""ASGI name for the optional Bearer alias of the engine token."""
+
+OAUTH_PATH_MARKERS = tuple(module_value("mcp_gateway", "oauth_path_markers"))
+"""Path fragments Cursor/other MCP clients probe for OAuth; Autopilot uses a static token header instead."""
+
+OAUTH_NOT_SUPPORTED = module_value("mcp_gateway", "oauth_not_supported")
+"""RFC 6749-shaped body so MCP clients that require a string `error` field stop the OAuth flow cleanly."""
+
 
 def error_result(text: str) -> types.CallToolResult:
     """A tool error the desktop shows to the model."""
     return types.CallToolResult(content=[types.TextContent(type="text", text=text)], isError=True)
+
+
+def is_oauth_probe(path: str) -> bool:
+    """True when the request is an OAuth discovery or token endpoint probe, not an MCP session call."""
+    lower = path.lower()
+    return any(marker in lower for marker in OAUTH_PATH_MARKERS)
 
 
 class MCPGateway:
@@ -154,18 +170,30 @@ class MCPGateway:
     def _authorized(self, scope: Scope) -> bool:
         """True when the request carries the engine token (constant-time compare, fails closed)."""
         expected = self.token()
-        sent = dict(scope.get("headers") or []).get(TOKEN_HEADER, b"")
-        return bool(expected) and hmac.compare_digest(sent, expected.encode())
+        headers = dict(scope.get("headers") or [])
+        sent = headers.get(TOKEN_HEADER, b"")
+        if not sent:
+            auth = headers.get(AUTHORIZATION_HEADER, b"").decode("latin-1", errors="ignore")
+            scheme, _, value = auth.partition(" ")
+            if scheme.lower() == "bearer" and value:
+                sent = value.strip().encode()
+        return bool(expected) and bool(sent) and hmac.compare_digest(sent, expected.encode())
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Route `/mcp/<server>` (mounted at /mcp) to that server's session manager."""
         if scope["type"] != "http":
             return
+        path = scope.get("path", "").removeprefix(scope.get("root_path", ""))
+        if is_oauth_probe(path):
+            # Cursor probes OAuth on every remote HTTP MCP; answer with a valid OAuth error object (not FastAPI
+            # `detail`) so the client abandons Sign In and continues with the configured token header.
+            logger.info("Rejected OAuth probe on MCP gateway path %s", path)
+            await JSONResponse(OAUTH_NOT_SUPPORTED, status_code=404)(scope, receive, send)
+            return
         if not self._authorized(scope):
             logger.warning("Rejected MCP gateway request without a valid engine token")
             await JSONResponse({"detail": "unauthorized"}, status_code=401)(scope, receive, send)
             return
-        path = scope.get("path", "").removeprefix(scope.get("root_path", ""))
         server_id = path.strip("/").split("/", 1)[0]
         manager = self.managers.get(server_id)
         if manager is None:

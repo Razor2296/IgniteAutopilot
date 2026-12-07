@@ -132,6 +132,58 @@ class FakeHost:
         return mcp_types.CallToolResult(content=[mcp_types.TextContent(type="text", text="Payment flow:\n✉ accepted")])
 
 
+def test_gateway_oauth_probes_return_a_string_error_without_requiring_the_token():
+    """Cursor's OAuth discovery must get RFC-shaped JSON (error: string), not FastAPI detail / validation arrays."""
+    gateway = MCPGateway(FakeHost(), ["agent"], lambda: "t" * 43)
+    app = Starlette(routes=[Mount("/mcp", app=gateway)])
+
+    async def scenario():
+        """Hit well-known and authorize paths without a token."""
+        await gateway.start()
+        try:
+            transport = httpx2.ASGITransport(app=app)
+            async with httpx2.AsyncClient(transport=transport, base_url="http://cloud") as client:
+                well_known = await client.get("/mcp/agent/.well-known/oauth-authorization-server")
+                authorize = await client.get("/mcp/agent/authorize")
+            return well_known, authorize
+        finally:
+            await gateway.stop()
+
+    well_known, authorize = asyncio.run(scenario())
+    assert well_known.status_code == 404 and authorize.status_code == 404
+    for response in (well_known, authorize):
+        body = response.json()
+        assert isinstance(body.get("error"), str) and body["error"] == "invalid_request"
+        assert "X-Autopilot-Token" in body.get("error_description", "")
+
+
+def test_gateway_accepts_authorization_bearer_as_token_alias():
+    """MCP clients that only send Authorization: Bearer still reach the agent tools."""
+    gateway = MCPGateway(FakeHost(), ["agent"], lambda: "t" * 43, {
+        "list_tasks": lambda _arguments: [],
+    })
+    app = Starlette(routes=[Mount("/mcp", app=gateway)])
+
+    async def scenario():
+        """Initialize over Bearer auth and list tools."""
+        await gateway.start()
+        try:
+            client = httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=app),
+                headers={"Authorization": "Bearer " + ("t" * 43)},
+                timeout=30,
+            )
+            async with client, streamable_http_client("http://cloud/mcp/agent", http_client=client) as (read, write), \
+                    ClientSession(read, write) as session:
+                await session.initialize()
+                return (await session.list_tools()).tools
+        finally:
+            await gateway.stop()
+
+    tools = asyncio.run(scenario())
+    assert "list_tasks" in {tool.name for tool in tools}
+
+
 def test_gateway_serves_the_cloud_tools_to_a_desktop_with_the_token():
     """A desktop MCP client lists the cloud tool with its annotations and calls it; no token = 401, unknown server = 404."""
     host = FakeHost()
