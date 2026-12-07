@@ -15,7 +15,7 @@ with confirmed as (
         where lower(trim(line ->> 'RFC_Emisor')) ~ '^[a-z0-9]*[0-9][a-z0-9]*$'
         limit 1
     ) issuer on true
-    where m.outcome = 'matched' and r.status = 'done'
+    where m.outcome = 'matched' and r.status = 'done' and not r.es_prueba and m.superseded_by_run_id is null
 ),
 items as (
     select run_id, 'invoice' as item_type, invoice_identity as identity from confirmed

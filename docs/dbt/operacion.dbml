@@ -130,7 +130,7 @@ Table ignite_flow.reconciliation_runs {
   product text [not null, note: 'autopilot | chat | api']
   started_at timestamptz [not null, default: `now()`]
   finished_at timestamptz
-  status text [not null, note: 'done | failed']
+  status text [not null, note: 'waiting | done | failed']
   matched int [not null, default: 0]
   review int [not null, default: 0]
   pending int [not null, default: 0]
@@ -138,6 +138,10 @@ Table ignite_flow.reconciliation_runs {
   report_path text [not null, default: '']
   summary text [not null, default: '']
   azure_mirror_pending boolean [not null, default: false]
+  report_ready boolean [not null, default: true, note: 'La exportación terminó y la corrida puede publicarse.']
+  mirror_version bigint [not null, default: 0, note: 'Versión publicada en Azure SQL. Aumenta al reemplazar un resultado.']
+  source_snapshots jsonb [not null, default: "'{}'", note: 'Huellas de las fuentes evaluadas en la corrida.']
+  es_prueba boolean [not null, default: false, note: 'Las corridas ficticias quedan fuera de los reportes y del historial operativo.']
   Note: 'Cada conciliación ejecutada (programada o a pedido).'
 }
 
@@ -157,13 +161,15 @@ Table ignite_flow.reconciliation_matches {
   invoice_source_id uuid
   payment_document_id uuid
   payment_source_id uuid
-  outcome text [not null, note: 'matched | review | pending | unidentified | bank_charge | validated | not_in_registry']
+  outcome text [not null, note: 'matched | review | pending | unidentified | bank_charge | validated | not_in_registry | unusable | no_charge']
   score int [not null, default: 0]
   invoice_number text [not null, default: '']
   invoice_total numeric(18,2)
   payment_amount numeric(18,2)
   payment_reference text [not null, default: '']
   reasons text [not null, default: '', note: 'Códigos en inglés: amount, invoice number, tax ID, counterparty, date, ...']
+  details jsonb [not null, default: "'{}'", note: 'Datos complementarios del resultado de prueba.']
+  superseded_by_run_id uuid [note: 'Corrida que reemplazó este resultado. La fila se conserva para auditoría.']
   Note: 'Resultado de cada factura / pago en una conciliación.'
 }
 
@@ -175,6 +181,7 @@ Ref: ignite_flow.processing_stats.document_id > ignite_flow.documents.id [delete
 Ref: ignite_flow.extractions.ignite_extraction_id - ignite.extractions.id [delete: set null]
 Ref: ignite_flow.reconciliation_runs.batch_id > ignite_flow.batches.id [delete: set null]
 Ref: ignite_flow.reconciliation_matches.run_id > ignite_flow.reconciliation_runs.id [delete: cascade]
+Ref: ignite_flow.reconciliation_matches.superseded_by_run_id > ignite_flow.reconciliation_runs.id
 Ref: ignite_flow.run_sources.run_id > ignite_flow.reconciliation_runs.id [delete: cascade]
 Ref: ignite_flow.run_sources.source_id > ignite_flow.reconciliation_sources.id [delete: cascade]
 Ref: ignite_flow.reconciliation_matches.invoice_document_id > ignite_flow.documents.id [delete: set null]
@@ -491,6 +498,7 @@ Table rpt_conciliacion.int_flow_factura_versiones {
   factura_original text
   extraido_en timestamptz
   es_version_vigente boolean
+  extraction_revision text [note: 'Huella de la extracción y sus renglones para verificar corridas.']
 }
 
 Table rpt_conciliacion.int_flow_calidad_extraccion {

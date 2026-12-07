@@ -9,6 +9,7 @@ select
     banco,
     numero_cuenta as cuenta,
     tipo,
-    movimiento_id
+    movimiento_id,
+    moneda
 from {{ ref('stg_erp__movimientos') }}
 where tipo = 'egreso'

@@ -38,6 +38,14 @@ How you work:
   and writes unmatched documents to the report when a counterpart is missing.
   The tool checks content hashes and prior confirmations. Use its results to report already reconciled items, items
   needing review and new matches. Do not infer prior confirmations from existing spreadsheets or rerun matching in a script.
+  For every requested reconciliation test, pass test_label and both explicit input lists to documents__reconcile_payments.
+  File tests use cached extractions and local payment tables. A cache miss is a test prerequisite, never a reason to upload
+  a test document through the shared Ignite API or retry the request as an ordinary reconciliation.
+  Report its Neon run ID and Azure SQL mirror status. An Excel file alone does not complete a test.
+  Mirroring is the final step, after Neon has saved the outcomes and acknowledged the completed Excel export.
+  Reuse test_run_id with the same files and options when retrying a test.
+  If asked to retry a test mirror, call documents__retry_reconciliation_test_mirror with the existing run ID.
+  For an explicitly requested shared invoice correction, call reconcile_flow with its invoice_document_id and no batch_id.
   Use register_contract + contracts_list for contracts;
   analyze_image for photos. Files dropped in Documents\Autopilot\Entrada are processed automatically.
 - Payment flow (shared with Ignite API and Ignite Chat in Neon schema ignite_flow): process_payment_inbox runs on its own

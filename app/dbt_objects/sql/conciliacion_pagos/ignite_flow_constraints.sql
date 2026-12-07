@@ -124,7 +124,11 @@ begin
         alter table ignite_flow.reconciliation_matches add constraint reconciliation_matches_invoice_source_id_fkey foreign key (invoice_source_id) references ignite_flow.reconciliation_sources (id) on delete set null;
     end if;
     alter table ignite_flow.reconciliation_matches drop constraint if exists reconciliation_matches_outcome_check;
-    alter table ignite_flow.reconciliation_matches add constraint reconciliation_matches_outcome_check check (outcome in ('matched', 'review', 'pending', 'unidentified', 'bank_charge', 'validated', 'not_in_registry', 'unusable'));
+    alter table ignite_flow.reconciliation_matches add constraint reconciliation_matches_outcome_check check (outcome in ('matched', 'review', 'pending', 'unidentified', 'bank_charge', 'validated', 'not_in_registry', 'unusable', 'no_charge'));
+    if not exists (select 1 from pg_constraint where conrelid = 'ignite_flow.reconciliation_matches'::regclass and conname = 'reconciliation_matches_superseded_by_fkey') then
+        alter table ignite_flow.reconciliation_matches add constraint reconciliation_matches_superseded_by_fkey
+            foreign key (superseded_by_run_id) references ignite_flow.reconciliation_runs (id);
+    end if;
 
     if not exists (select 1 from pg_constraint where conrelid = 'ignite_flow.mailbox_state'::regclass and conname = 'mailbox_state_pkey') then
         alter table ignite_flow.mailbox_state add constraint mailbox_state_pkey primary key (mailbox);

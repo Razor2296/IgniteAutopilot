@@ -15,11 +15,12 @@ from mcp_servers.business import ignite_client
 logger = logging.getLogger(__name__)
 
 INVOICE = {"row_1": {"Numero_Factura": {"value": "F001-123"}, "Fecha_Factura": {"value": "01/10/2026"}, "Emisor": {"value": "Servicios Andinos SAC"},
+                     "Descripcion": {"value": "Servicios"}, "Cantidad": {"value": "1"}, "Precio_Unitario": {"value": "150.00"},
                      "Importe_Total": {"value": "150.00"}, "IVA": {"value": "27.00"}, "Moneda": {"value": "PEN"}}}
 """Ignite API answer for an invoice."""
 
 STATEMENT = {"row_1": {"Fecha_Movimiento": {"value": "05/10/2026"}, "Descripcion_Transaccion": {"value": "TRANSF SERVICIOS ANDINOS F001-123"},
-                       "Retiro": {"value": "177.00"}, "Deposito": {"value": "NO_ENCONTRADO"}}}
+                       "Retiro": {"value": "177.00"}, "Moneda": {"value": "PEN"}, "Deposito": {"value": "NO_ENCONTRADO"}}}
 """Ignite API answer for a bank statement."""
 
 
@@ -74,6 +75,19 @@ async def test_extraction_is_cached_by_hash(env):
     first = await docs.extract_document(str(path))
     await docs.extract_document(str(path))
     assert "F001-123" in first and calls == [("factura1.pdf", "Invoice_Standard")]
+
+
+@pytest.mark.asyncio
+async def test_reconcile_payments_refreshes_cached_invoice(env):
+    """An explicit reprocessing run calls Ignite again for the same invoice bytes."""
+    ws, calls = env
+    path = ws / "factura1.pdf"
+    path.write_bytes(b"%PDF-1 factura")
+    await docs.extract_document(str(path))
+
+    await docs.reconcile_payments(invoices=[str(path)], refresh_extractions=True)
+
+    assert calls == [(path.name, "Invoice_Standard")] * 2
 
 
 @pytest.mark.asyncio
@@ -211,7 +225,7 @@ async def test_reconcile_recovers_cached_receipt_and_matches_invoice(env):
     ledger["documents"][sha] = {
         "sha": sha, "name": receipt.name, "path": str(receipt), "type": "comprobante_pago",
         "rows": [{"Monto_Total": "NO_ENCONTRADO", "Referencia_Pago": "PAGO-F001-123",
-                  "Concepto": "Pago factura F001-123", "Fecha_Pago": "05/10/2026"}],
+                  "Concepto": "Pago factura F001-123", "Fecha_Pago": "05/10/2026", "Moneda": "PEN"}],
         "via": "ignite",
     }
     docs.save_ledger(ledger)

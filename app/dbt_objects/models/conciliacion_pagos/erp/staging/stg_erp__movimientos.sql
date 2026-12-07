@@ -11,6 +11,7 @@ select
     m.monto,
     m.tipo,
     m.conciliado,
-    m.clave_movimiento
+    m.clave_movimiento,
+    c.moneda
 from {{ source('erp', 'movimientos_bancarios') }} m
 join {{ ref('stg_erp__cuentas_bancarias') }} c on c.cuenta_id = m.cuenta_id

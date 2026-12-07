@@ -51,6 +51,14 @@ app/
 - `app/backend/integrations/notifier.py` — Gmail SMTP/IMAP with an app password (`AUTOPILOT-SMTP-PASSWORD` in Key Vault). Missing password = warning, never a crash.
 - Data dir: `%LOCALAPPDATA%\IgniteAutopilot` (threads, activity.db, logs, backups, token, optional `.env` and `mcp_servers.json` overrides).
 
+## Reconciliation tests and corrections
+
+- Run file reconciliation tests through `documents__reconcile_payments` with `test_label` and explicit invoice and payment inputs. A test registers in Neon before processing, and returns the run ID and Azure SQL mirror status. Reuse the same test_run_id and inputs for a retry. Synthetic runs share `ignite_flow.reconciliation_runs` and `reconciliation_matches`, carry `es_prueba=true`, and never write live settlement identities. A generated Excel report alone does not complete the test.
+- Use cached extractions and local payment tables for file tests. The shared Ignite API can persist uploads that the operational importer later adopts. A cache miss or refresh request must fail with a recorded Neon test result; do not fall back to live reconciliation.
+- Retry a requested Azure test publication with `documents__retry_reconciliation_test_mirror` and its existing run ID. It writes to the existing Azure mirror with `is_test=1` and acknowledges Neon only after committing and verifying the same result version and payload in Azure. Apply the Azure mirror DDL before an authorized end-to-end test.
+- Confirmation requires equal currency and amount to the cent, an eligible outgoing movement or receipt, valid dates, and invoice reference or supplier evidence. Ambiguous or incomplete candidates go to review.
+- To apply an explicitly requested single-invoice correction, replace the extraction if needed, then call `documents__reconcile_flow(invoice_document_id=...)`. The successful correction writes the new result and supersedes only earlier outcomes for that document in the same transaction. Historical queries still see both versions. Apply the additive Neon and Azure migrations, rebuild dbt views, and upgrade all flow writers before running 05_enable_invoice_corrections.sql to remove the legacy indexes.
+
 ## Own MCP servers
 
 | Server | Tools (risk) |

@@ -71,6 +71,7 @@ seeds:
             descripcion: varchar(256)
             referencia: varchar(64)
             direccion: varchar(16)
+            moneda: varchar(3)
 
 data_tests:
   ignite_dbt:
