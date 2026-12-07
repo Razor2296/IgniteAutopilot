@@ -57,6 +57,16 @@ filas as (
     select * from facturas
     union all
     select * from sin_factura
+),
+estados as (
+    select *, case resultado_codigo
+        when 'MATCHED' then 'matched'
+        when 'BANK_CHARGE' then 'bank_charge_recognized'
+        when 'REVIEW_FUTURE_DATE' then 'match_needs_review'
+        when 'UNIDENTIFIED' then 'unidentified'
+        else 'awaiting_payment'
+    end as motivo_estado_negocio
+    from filas
 )
 
 select
@@ -82,5 +92,7 @@ select
     dias_hasta_pago, dias_vencida, saldo_pendiente,
     palabra_gasto,
     factura_id,
-    movimiento_id
-from filas
+    movimiento_id,
+    {{ estado_negocio('motivo_estado_negocio') }} as estado_negocio,
+    motivo_estado_negocio
+from estados

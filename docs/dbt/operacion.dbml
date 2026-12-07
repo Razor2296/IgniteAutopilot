@@ -344,6 +344,8 @@ Ref: rpt_conciliacion.stg_flow__cruces.fuente_pago_id > rpt_conciliacion.stg_flo
 // ───────────────────────── Marts (vistas rpt_conciliacion.rpt_flow_*) ─────────────────────────
 
 Table rpt_conciliacion.rpt_flow_documentos {
+  estado_negocio text
+  motivo_estado_negocio text
   documento_id uuid [pk]
   archivo text
   origen text
@@ -368,6 +370,11 @@ Table rpt_conciliacion.rpt_flow_documentos {
 }
 
 Table rpt_conciliacion.rpt_flow_cruce_erp {
+  estado_negocio text
+  motivo_estado_negocio text
+  documento_factura_id uuid
+  documento_pago_id uuid
+  corrida_id uuid
   conciliado_en timestamptz
   resultado text [not null, note: 'Texto legible (report_language)']
   resultado_codigo text [note: 'Código estable (outcome)']
@@ -477,6 +484,43 @@ Table rpt_conciliacion.rpt_flow_lotes_publicables {
   Note: 'Corridas terminadas y pendientes de enviar a Azure SQL que pasan el control de duplicados.'
 }
 
+Table rpt_conciliacion.int_flow_factura_versiones {
+  documento_version_id uuid [pk]
+  documento_original_id uuid
+  lote_original_id uuid
+  factura_original text
+  extraido_en timestamptz
+  es_version_vigente boolean
+}
+
+Table rpt_conciliacion.int_flow_calidad_extraccion {
+  document_id uuid [pk]
+  motivo_calidad text
+}
+
+Table rpt_conciliacion.rpt_flow_factura_detalle {
+  documento_id uuid
+  lote_id uuid
+  factura text
+  renglon bigint
+  descripcion text
+  cantidad text
+  precio_unitario text
+  monto_individual text
+  moneda text
+  documento_extraccion_id uuid
+  ignite_extraction_id uuid
+  extraido_en timestamptz
+  estado_negocio text
+  motivo_estado_negocio text
+  indexes {
+    (documento_id, renglon) [pk]
+  }
+}
+
+Ref: rpt_conciliacion.rpt_flow_factura_detalle.documento_id > rpt_conciliacion.rpt_flow_documentos.documento_id
+Ref: rpt_conciliacion.int_flow_factura_versiones.documento_version_id - ignite_flow.documents.id
+Ref: rpt_conciliacion.int_flow_calidad_extraccion.document_id - ignite_flow.documents.id
 Ref: rpt_conciliacion.stg_flow__estadisticas.(dia, servicio, proveedor, modelo, paso) > rpt_conciliacion.rpt_flow_estadisticas.(dia, servicio, proveedor, modelo, paso)
 Ref: rpt_conciliacion.rpt_flow_archivos.documento_id - rpt_conciliacion.stg_flow__documentos.documento_id
 Ref: rpt_conciliacion.rpt_flow_documentos.documento_id - rpt_conciliacion.stg_flow__documentos.documento_id
@@ -511,11 +555,17 @@ TableGroup flujo_staging [note: 'dbt staging (vistas)'] {
 }
 
 TableGroup flujo_reportes [note: 'dbt marts: lo que leen las personas e Ignite Chat'] {
+  rpt_conciliacion.rpt_flow_factura_detalle
   rpt_conciliacion.rpt_flow_documentos
   rpt_conciliacion.rpt_flow_cruce_erp
   rpt_conciliacion.rpt_flow_lotes
   rpt_conciliacion.rpt_flow_duplicados_confirmados
   rpt_conciliacion.rpt_flow_lotes_publicables
+}
+
+TableGroup flujo_intermedio {
+  rpt_conciliacion.int_flow_factura_versiones
+  rpt_conciliacion.int_flow_calidad_extraccion
 }
 
 TableGroup flujo_estadisticas [note: 'Estadísticas de procesamiento (tokens, duración) y metadata de archivos'] {
