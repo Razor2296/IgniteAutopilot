@@ -157,6 +157,27 @@ def test_gateway_oauth_probes_return_a_string_error_without_requiring_the_token(
         assert "X-Autopilot-Token" in body.get("error_description", "")
 
 
+def test_engine_root_oauth_probes_return_a_string_error():
+    """Cursor Customize probes `/.well-known/...` on the host root; FastAPI must not answer with `detail` only."""
+
+    async def scenario():
+        """Hit host-root discovery paths on the engine app (middleware, no gateway mount needed)."""
+        transport = httpx2.ASGITransport(app=server.app)
+        async with httpx2.AsyncClient(transport=transport, base_url="http://engine") as client:
+            well_known = await client.get("/.well-known/oauth-authorization-server")
+            authorize = await client.get("/authorize")
+            health = await client.get("/health")
+        return well_known, authorize, health
+
+    well_known, authorize, health = asyncio.run(scenario())
+    assert health.status_code == 200 and health.json().get("ok") is True
+    for response in (well_known, authorize):
+        assert response.status_code == 404
+        body = response.json()
+        assert isinstance(body.get("error"), str) and body["error"] == "invalid_request"
+        assert "detail" not in body
+
+
 def test_gateway_accepts_authorization_bearer_as_token_alias():
     """MCP clients that only send Authorization: Bearer still reach the agent tools."""
     gateway = MCPGateway(FakeHost(), ["agent"], lambda: "t" * 43, {

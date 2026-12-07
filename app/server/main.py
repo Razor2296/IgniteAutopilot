@@ -16,6 +16,7 @@ from typing import Any, Callable
 import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.responses import JSONResponse
+from starlette.requests import Request
 
 from backend.core.activity import ActivityLog
 from backend.core.attachments import AttachmentError, grant, save_upload
@@ -31,7 +32,7 @@ from backend.integrations.notifier import EmailNotifier
 from backend.integrations.watchers import WatcherManager
 from backend.processors.agent import AgentRunner
 from backend.processors.brains import model_catalog
-from backend.tools.mcp_gateway import MCPGateway
+from backend.tools.mcp_gateway import MCPGateway, OAUTH_NOT_SUPPORTED, is_oauth_probe
 from backend.tools.mcp_host import MCPHost
 from backend.tools.memory import MemoryStore
 from backend.voice.voice_processor import TranscriptionError, decode_audio, load_voice_note, save_voice_note, transcribe
@@ -146,6 +147,15 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Ignite Autopilot engine", version=ENGINE_VERSION, lifespan=lifespan, docs_url=None, redoc_url=None)
+
+
+@app.middleware("http")
+async def reject_oauth_probes(request: Request, call_next: Callable) -> Any:
+    """Cursor Customize probes OAuth on the host root (outside `/mcp`); return RFC-shaped JSON, not FastAPI `detail`."""
+    if is_oauth_probe(request.url.path):
+        logger.info("Rejected OAuth probe on engine path %s", request.url.path)
+        return JSONResponse(OAUTH_NOT_SUPPORTED, status_code=404)
+    return await call_next(request)
 
 
 async def mcp_gateway(scope: dict, receive: Callable, send: Callable) -> None:
