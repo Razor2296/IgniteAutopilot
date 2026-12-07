@@ -21,6 +21,7 @@ from starlette.responses import JSONResponse
 from starlette.types import Receive, Scope, Send
 
 from backend.core.logging_setup import get_logger
+from backend.core.module_config import module_value
 from backend.tools.mcp_host import MCPHost
 
 logger = get_logger("mcp_gateway")
@@ -28,16 +29,13 @@ logger = get_logger("mcp_gateway")
 TOKEN_HEADER = b"x-autopilot-token"  # noqa: S105
 """ASGI (lower-case) name of the header that carries the engine token."""
 
-AUTHORIZATION_HEADER = b"authorization"
+AUTHORIZATION_HEADER = module_value("mcp_gateway", "authorization_header").encode("ascii")
 """ASGI name for the optional Bearer alias of the engine token."""
 
-OAUTH_PATH_MARKERS = ("/.well-known/", "/authorize", "/register", "/token", "/revoke", "/introspect")
+OAUTH_PATH_MARKERS = tuple(module_value("mcp_gateway", "oauth_path_markers"))
 """Path fragments Cursor/other MCP clients probe for OAuth; Autopilot uses a static token header instead."""
 
-OAUTH_NOT_SUPPORTED = {
-    "error": "invalid_request",
-    "error_description": "OAuth is not supported. Authenticate with the X-Autopilot-Token header (or Authorization: Bearer).",
-}
+OAUTH_NOT_SUPPORTED = module_value("mcp_gateway", "oauth_not_supported")
 """RFC 6749-shaped body so MCP clients that require a string `error` field stop the OAuth flow cleanly."""
 
 

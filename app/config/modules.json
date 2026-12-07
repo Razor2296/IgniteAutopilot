@@ -428,6 +428,21 @@
       "description": "One short sentence for a non-technical user, in their language, saying what this action will do and why (e.g. 'Leer tu documento para ver qué fórmulas tiene'). No commands, code or jargon. Shown on the approval card."
     }
   },
+  "mcp_gateway": {
+    "authorization_header": "authorization",
+    "oauth_path_markers": [
+      "/.well-known/",
+      "/authorize",
+      "/register",
+      "/token",
+      "/revoke",
+      "/introspect"
+    ],
+    "oauth_not_supported": {
+      "error": "invalid_request",
+      "error_description": "OAuth is not supported. Authenticate with the X-Autopilot-Token header (or Authorization: Bearer)."
+    }
+  },
   "memory": {
     "embed_batch_size": 64,
     "embed_timeout_seconds": 60,
