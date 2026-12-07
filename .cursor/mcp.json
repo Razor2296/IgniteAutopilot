@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "ignite-autopilot": {
+      "type": "http",
+      "url": "https://ignite-autopilot.orangefield-53e31d49.eastus2.azurecontainerapps.io/mcp/agent",
+      "headers": {
+        "X-Autopilot-Token": "${env:AUTOPILOT_MCP_AUTH}"
+      }
+    }
+  }
+}
