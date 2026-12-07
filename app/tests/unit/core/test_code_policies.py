@@ -259,6 +259,7 @@ CODE_INVARIANTS = {
     ("mcp_servers/business/reconciliation.py", "REASON_DATE"): "data contract: reason codes stored in Neon",
     ("mcp_servers/business/reconciliation.py", "REASON_LATE"): "data contract: reason codes stored in Neon",
     ("mcp_servers/business/reconciliation.py", "FUTURE_PAYMENT_REASON"): "data contract: reason codes stored in Neon",
+    ("mcp_servers/business/reconciliation.py", "MISSING_REQUIRED_FIELDS"): "data contract: reason code read by dbt",
     ("backend/core/attachments.py", "UNSAFE_NAME_CHARS"): "security: characters never allowed in a saved file name",
     ("backend/core/runs.py", "SAFE_ID"): "security: id format accepted in file paths",
     ("backend/tools/mcp_host.py", "_SAFE_NAME"): "tool-name characters the model APIs accept",

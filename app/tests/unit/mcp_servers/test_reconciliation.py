@@ -67,9 +67,9 @@ def test_reconcile_one_to_one_with_review_and_pending():
     partial = rec.invoice_from_rows(invoice_rows(number="F001-200", lines=(("500.00",),), tax="", issued="02/10/2026"), "f2.pdf")
     unpaid = rec.invoice_from_rows(invoice_rows(number="F001-300", lines=(("999.00",),), tax="", issued="03/10/2026"), "f3.pdf")
     payments = [
-        rec.Payment(177.0, date(2026, 10, 5), "TRANSF SERVICIOS ANDINOS F001-123", "", "egreso", "eecc"),
-        rec.Payment(250.0, date(2026, 10, 9), "abono parcial F001-200", "", "egreso", "eecc"),
-        rec.Payment(42.0, date(2026, 10, 9), "yape amigo", "", "egreso", "eecc"),
+        rec.Payment(177.0, date(2026, 10, 5), "TRANSF SERVICIOS ANDINOS F001-123", "", "egreso", "eecc", currency="PEN"),
+        rec.Payment(250.0, date(2026, 10, 9), "abono parcial F001-200", "", "egreso", "eecc", currency="PEN"),
+        rec.Payment(42.0, date(2026, 10, 9), "yape amigo", "", "egreso", "eecc", currency="PEN"),
     ]
     result = rec.reconcile([paid, partial, unpaid], payments)
     assert [m["invoice"].number for m in result["matched"]] == ["F001-123"] and result["matched"][0]["confidence"] == "high"

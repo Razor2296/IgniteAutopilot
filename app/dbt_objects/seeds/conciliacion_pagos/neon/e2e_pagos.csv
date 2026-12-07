@@ -1,5 +1,5 @@
-fecha,monto,descripcion,referencia,direccion
-2026-11-10,1180.00,Pago de factura FAC-2026-001,PAGO-FAC-2026-001,egreso
-2026-11-22,2360.00,Pago de factura FAC-2026-002,PAGO-FAC-2026-002,egreso
-2026-11-24,885.00,Pago de factura FAC-2026-003,PAGO-FAC-2026-003,egreso
-2026-11-27,480.00,Pago de factura FAC-2026-004,PAGO-FAC-2026-004,egreso
+fecha,monto,descripcion,referencia,direccion,moneda
+2026-11-10,1180.00,Pago de factura FAC-2026-001,PAGO-FAC-2026-001,egreso,PEN
+2026-11-22,2360.00,Pago de factura FAC-2026-002,PAGO-FAC-2026-002,egreso,PEN
+2026-11-24,885.00,Pago de factura FAC-2026-003,PAGO-FAC-2026-003,egreso,PEN
+2026-11-27,480.00,Pago de factura FAC-2026-004,PAGO-FAC-2026-004,egreso,PEN

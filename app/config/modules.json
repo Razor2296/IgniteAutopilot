@@ -916,6 +916,14 @@
     "auth_failure_pattern": "\\b(dmarc|spf)=fail\\b"
   },
   "reconciliation": {
+    "currency_aliases": {
+      "sol": "PEN",
+      "soles": "PEN",
+      "dolar estadounidense": "USD",
+      "dolares estadounidenses": "USD",
+      "euro": "EUR",
+      "euros": "EUR"
+    },
     "score_amount": 50,
     "score_reference": 35,
     "score_party": 10,
@@ -943,7 +951,19 @@
       "none",
       "null"
     ],
+    "invoice_line_mandatory_text_fields": [
+      "Descripcion"
+    ],
+    "invoice_line_mandatory_amount_fields": [
+      "Cantidad",
+      "Precio_Unitario",
+      "Importe_Total"
+    ],
+    "invoice_line_identity_amount_fields": [
+      "Importe_Total"
+    ],
     "spreadsheet_columns": {
+      "currency": ["moneda", "currency", "divisa"],
       "date": [
         "fecha",
         "date",

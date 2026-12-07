@@ -91,6 +91,10 @@ create table if not exists ignite_flow.reconciliation_runs (
 
 -- Queue newly completed runs for publication to Azure SQL.
 alter table ignite_flow.reconciliation_runs add column if not exists azure_mirror_pending boolean not null default false;
+alter table ignite_flow.reconciliation_runs add column if not exists report_ready boolean not null default true;
+alter table ignite_flow.reconciliation_runs add column if not exists es_prueba boolean not null default false;
+alter table ignite_flow.reconciliation_runs add column if not exists mirror_version bigint not null default 0;
+alter table ignite_flow.reconciliation_runs add column if not exists source_snapshots jsonb not null default '{}';
 
 -- Create table run_sources
 create table if not exists ignite_flow.run_sources (
@@ -122,11 +126,15 @@ alter table ignite_flow.reconciliation_sources add column if not exists role tex
 alter table ignite_flow.reconciliation_matches add column if not exists invoice_source_id uuid;
 alter table ignite_flow.reconciliation_matches add column if not exists invoice_identity text;
 alter table ignite_flow.reconciliation_matches add column if not exists payment_identity text;
+alter table ignite_flow.reconciliation_matches add column if not exists details jsonb not null default '{}';
+alter table ignite_flow.reconciliation_matches add column if not exists superseded_by_run_id uuid;
 
-create unique index if not exists matches_invoice_identity_uidx
-    on ignite_flow.reconciliation_matches (invoice_identity) where outcome = 'matched' and invoice_identity is not null;
-create unique index if not exists matches_payment_identity_uidx
-    on ignite_flow.reconciliation_matches (payment_identity) where outcome = 'matched' and payment_identity is not null;
+create unique index if not exists active_matches_invoice_identity_uidx
+    on ignite_flow.reconciliation_matches (invoice_identity)
+    where outcome = 'matched' and invoice_identity is not null and superseded_by_run_id is null;
+create unique index if not exists active_matches_payment_identity_uidx
+    on ignite_flow.reconciliation_matches (payment_identity)
+    where outcome = 'matched' and payment_identity is not null and superseded_by_run_id is null;
 
 create table if not exists ignite_flow.mailbox_state (
     mailbox      text,

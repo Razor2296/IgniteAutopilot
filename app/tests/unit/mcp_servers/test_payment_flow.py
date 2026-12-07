@@ -9,6 +9,7 @@ import subprocess
 from datetime import date
 from email.message import EmailMessage
 from pathlib import Path
+from unittest.mock import Mock
 
 import openpyxl
 import pytest
@@ -20,6 +21,12 @@ logger = logging.getLogger(__name__)
 
 APP_DIR = Path(__file__).resolve().parents[3]
 """The `app/` folder."""
+
+
+@pytest.fixture(autouse=True)
+def mock_report_ready_acknowledgment(monkeypatch):
+    """Keep the flow tests offline when recording a completed export."""
+    monkeypatch.setattr(flow_store, "mark_reconciliation_report_ready", Mock())
 
 
 def mail(subject: str, body: str = "", attachments: tuple[tuple[str, bytes], ...] = (), headers: dict | None = None) -> bytes:
@@ -417,8 +424,11 @@ def test_the_cloud_node_leaves_local_sources_to_the_pc(monkeypatch):
     monkeypatch.setattr(flow_store, "pending_blob_documents", lambda conn, batch: [])
     monkeypatch.setattr(flow_store, "incomplete_batch_documents", lambda conn, batch: [])
     monkeypatch.setattr(flow_store, "reconcilable_documents", lambda conn, batch: pytest.fail("the cloud must not reconcile without the ERP"))
+    waiting = []
+    monkeypatch.setattr(flow_store, "save_run", lambda conn, run, source_ids, matches: waiting.append((run, source_ids, matches)))
     text = asyncio.run(documents_server.reconcile_in_flow(FakeConn(), None, {"documents": {}}, language="en"))
     assert text.startswith("Reconciliation waits for your PC") and "rpt_facturas_para_conciliar" in text
+    assert waiting[0][0]["status"] == "waiting" and waiting[0][1:] == (["s1", "s2"], [])
     assert documents_server.unreachable_sources([neon]) == []
     monkeypatch.setenv("AUTOPILOT_FLOW_READS_LOCAL_SOURCES", "true")
     documents_server.get_settings.cache_clear()
@@ -436,7 +446,7 @@ def test_end_to_end_reconciliation_completes_batch_and_tracks_unusable_documents
         "Referencia_Pago": "PAGO-FAC-2026-001", "Monto_Total": "NO_ENCONTRADO",
     }]}
     payment = reconciliation.Payment(1180.0, reconciliation.parse_date("02/11/2026"), "FAC-2026-001 Demo SAC",
-                                     "PAGO-FAC-2026-001", "egreso", "Bank [source]")
+                                     "PAGO-FAC-2026-001", "egreso", "Bank [source]", currency="PEN")
     monkeypatch.setattr(flow_store, "list_sources", lambda conn: [source])
     monkeypatch.setattr(flow_store, "pending_blob_documents", lambda conn, batch: [])
     monkeypatch.setattr(flow_store, "incomplete_batch_documents", lambda conn, batch: [])
@@ -472,6 +482,7 @@ def test_end_to_end_reconciliation_completes_batch_and_tracks_unusable_documents
     # The supplier sends the same invoice as a new file in a subsequent batch.
     resent = {**invoice_doc, "id": "new-file-id", "file_name": "resent-invoice.pdf"}
     monkeypatch.setattr(flow_store, "reconcilable_documents", lambda conn, batch: [resent])
+    monkeypatch.setattr(documents_server, "default_report", lambda language="": tmp_path / "resent.xlsx")
     summary = asyncio.run(documents_server.reconcile_in_flow(FakeConn(), "batch-2", {"documents": {}}, language="en"))
     assert "0 matched" in summary and "Already reconciled items skipped: 2." in summary
     assert runs[-1][2] == [] and runs[-1][3] == ["new-file-id"]
@@ -506,6 +517,7 @@ def test_batch_reconciliation_never_cross_matches_unregistered_invoice_to_live_r
     monkeypatch.setattr(documents_server, "default_report", lambda language="": tmp_path / "report.xlsx")
     monkeypatch.setattr(documents_server, "write_report", lambda *args, **kwargs: tmp_path / "report.xlsx")
     monkeypatch.setattr(documents_server, "summarize", lambda *args, **kwargs: "No valid registered match.")
+    monkeypatch.setattr(flow_store, "matched_identities", lambda *args: (set(), set()))
     runs = []
     monkeypatch.setattr(flow_store, "save_run", lambda conn, run, source_ids, matches, completed_document_ids=None:
                         runs.append((run, matches, completed_document_ids)))
@@ -579,7 +591,8 @@ def test_invoice_pdf_and_ubl_are_one_pending_invoice_without_payment(monkeypatch
     """Complete invoice-only batches and keep one outcome for paired PDF and UBL inputs."""
     documents = [
         {"id": suffix, "file_name": f"invoice.{suffix}", "doc_kind": "factura",
-         "rows": [{"Numero_Factura": "B001-123", "Importe_Total": "42.50"}]}
+         "rows": [{"Numero_Factura": "B001-123", "Importe_Total": "42.50", "Emisor": "Supplier",
+                   "Fecha_Factura": "01/10/2025", "Moneda": "PEN"}]}
         for suffix in ("pdf", "xml")
     ]
     monkeypatch.setattr(flow_store, "list_sources", lambda conn: [])
@@ -611,7 +624,7 @@ def test_reconcile_pending_runs_only_for_new_documents_and_reports_once(monkeypa
     monkeypatch.setattr(flow_store, "release_lease", lambda conn, name, holder: None)
     pending = [False]
     monkeypatch.setattr(flow_store, "needs_reconciliation", lambda conn: pending[0])
-    monkeypatch.setattr(flow_store, "pending_batch_id", lambda conn, preferred=None: "batch-1")
+    monkeypatch.setattr(flow_store, "pending_batch_id", lambda conn, preferred=None, ready_only=False: "batch-1")
     runs = []
 
     async def reconcile(conn, batch_id, ledger, allow_future=False, language=""):
@@ -782,10 +795,12 @@ def test_upsert_document_copy_increments_hash_count_without_insert():
 
 
 def test_zero_total_invoices_are_listed_but_never_pending():
-    """Usage invoices that round to 0.00 have nothing to pay; an invoice without any total is still pending as before."""
-    zero = reconciliation.invoice_from_rows([{"Numero_Factura": "B54U-LKD2-D786", "Importe_Total": "0.00", "Subtotal": "0.00", "Moneda": "USD"}], "a")
+    """A complete zero-total invoice has nothing to pay, unlike an incomplete extraction or an unpaid invoice."""
+    zero = reconciliation.invoice_from_rows([{"Numero_Factura": "B54U-LKD2-D786", "Importe_Total": "0.00", "Subtotal": "0.00",
+                                             "Moneda": "USD", "Emisor": "Supplier", "Fecha_Factura": "01/10/2025"}], "a")
     unknown = reconciliation.invoice_from_rows([{"Numero_Factura": "X-1", "Importe_Total": "", "Moneda": "USD"}], "b")
-    due = reconciliation.invoice_from_rows([{"Numero_Factura": "EPK8-XXA4-D786", "Importe_Total": "0.24", "Moneda": "USD"}], "c")
+    due = reconciliation.invoice_from_rows([{"Numero_Factura": "EPK8-XXA4-D786", "Importe_Total": "0.24",
+                                             "Moneda": "USD", "Emisor": "Supplier", "Fecha_Factura": "01/10/2025"}], "c")
     assert zero.amounts == [0.0] and zero.no_charge and not unknown.amounts and not unknown.no_charge and not due.no_charge
     result = reconciliation.reconcile([zero, due], [reconciliation.Payment(99.0, None, "otro", "", "ingreso", "banco")])
     assert result["no_charge"] == [zero] and result["pending"] == [due]

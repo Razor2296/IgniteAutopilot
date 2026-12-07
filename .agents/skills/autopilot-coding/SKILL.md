@@ -41,6 +41,10 @@ Most rules are enforced by `app/tests/unit/core/test_code_policies.py` over ever
 10. **Privacy (from Ignite Chat's PIIShield)** — memory written to Neon goes through `backend/tools/guardrails.redact_for_memory` (emails, phones, DNI, Luhn-valid cards, API keys / DB URLs / bearer tokens → `[REDACTED_*]`; amounts, dates, RUC and invoice numbers are kept). The agent still sees real values while working. Toggle: `AUTOPILOT_MEMORY_REDACT_PII`.
 11. **Dependencies** — `requirements-server.txt` is the portable engine (Linux image); `requirements.txt` = `-r requirements-server.txt` + desktop (pywebview, pythonnet, pyodbc, pywin32) + dev. Patched floors: `cryptography>=50.0.2` (ARM64-only cap `<47`), `pypdf>=6.21.2`; PyPDF2 is banned. Run `pip-audit` in an isolated venv against `pip freeze` of the app venv during maintenance (target: 0 known vulnerabilities; last run 2026-11-04: 0). *(core/test_dependency_floors.py)*
 
+## Payment-flow regression coverage
+
+When changing reconciliation, use local mocked tests for the Neon audit creation and completion, Azure commit-before-acknowledgment and same-ID retry, required-field match gating, single-invoice supersession, stale extraction rejection, and preservation of existing report files. Include currency, direction, and tied-candidate regressions. Any authorized functional test with business files must have a Neon run ID and a verified audit result. Keep schema changes in the existing dbt-owned DDL and reflect new relationships in `docs/dbt/operacion.dbml`. Synthetic settlements must stay out of operational reports and de-duplication.
+
 ## Mandatory tests
 
 Tests live in `app/tests/unit/<layer>/`, one folder per backend layer (same as Ignite Chat) plus `dbt_objects/`; a new module gets its test in the matching folder.

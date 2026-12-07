@@ -24,10 +24,10 @@ ERP_VIEW = [
 """Rows as pyodbc returns them from rpt.rpt_facturas_para_conciliar (Decimal totals, date objects, primary key last)."""
 
 BANK_VIEW = [
-    ["fecha", "monto", "descripcion", "referencia", "banco", "cuenta", "tipo", "movimiento_id"],
-    [date(2026, 11, 4), Decimal("2340.00"), "TRANSF. A DISTRIBUIDORA ANDINA SAC - PAGO F001-000888", "7781234", "BCP", "191", "egreso", 1],
-    [date(2026, 10, 31), Decimal("1003.00"), "TRANSF. LOGISTICA SUR EIRL", "6659912", "BCP", "191", "egreso", 3],
-    [date(2026, 11, 2), Decimal("25.00"), "COMISION MANTENIMIENTO DE CUENTA", "", "BCP", "191", "egreso", 4],
+    ["fecha", "monto", "descripcion", "referencia", "banco", "cuenta", "tipo", "movimiento_id", "moneda"],
+    [date(2026, 11, 4), Decimal("2340.00"), "TRANSF. A DISTRIBUIDORA ANDINA SAC - PAGO F001-000888", "7781234", "BCP", "191", "egreso", 1, "PEN"],
+    [date(2026, 10, 31), Decimal("1003.00"), "TRANSF. LOGISTICA SUR EIRL", "6659912", "BCP", "191", "egreso", 3, "PEN"],
+    [date(2026, 11, 2), Decimal("25.00"), "COMISION MANTENIMIENTO DE CUENTA", "", "BCP", "191", "egreso", 4, "PEN"],
 ]
 """Rows of rpt.rpt_movimientos_para_conciliar (outgoing movements with their stated direction, primary key last)."""
 
@@ -93,7 +93,7 @@ def test_direction_comes_from_the_column_when_there_is_one():
 def test_future_dated_payments_go_to_review_unless_allowed():
     """A payment dated after today never confirms a match automatically; the rule can be lifted on request."""
     invoice = reconciliation.Invoice("F001-000901", date(2026, 11, 5), "Distribuidora Andina SAC", "", "", "PEN", [590.0], "ERP")
-    payment = reconciliation.Payment(590.0, date(2026, 11, 7), "PAGO F001-000901 ANDINA", "7790345", "egreso", "banco")
+    payment = reconciliation.Payment(590.0, date(2026, 11, 7), "PAGO F001-000901 ANDINA", "7790345", "egreso", "banco", currency="PEN")
     held = reconciliation.reconcile([invoice], [payment], today=TODAY)
     assert held["matched"] == [] and held["review"][0]["reasons"][-1] == reconciliation.FUTURE_PAYMENT_REASON
     allowed = reconciliation.reconcile([invoice], [payment], today=TODAY, allow_future=True)

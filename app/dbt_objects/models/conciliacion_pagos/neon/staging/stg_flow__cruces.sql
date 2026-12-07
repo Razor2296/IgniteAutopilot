@@ -1,4 +1,4 @@
--- Every reconciliation outcome with its run, flagged when it belongs to the latest run.
+-- Operational reconciliation outcomes, flagged when they belong to the latest operational run.
 select
     m.id as cruce_id,
     m.run_id as corrida_id,
@@ -18,3 +18,4 @@ select
     m.payment_source_id as fuente_pago_id
 from {{ source('ignite_flow', 'reconciliation_matches') }} m
 join {{ source('ignite_flow', 'reconciliation_runs') }} r on r.id = m.run_id
+where not r.es_prueba

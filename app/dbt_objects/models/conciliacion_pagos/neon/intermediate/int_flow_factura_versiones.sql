@@ -6,6 +6,7 @@ with facturas as (
         x.doc_number,
         d.created_at,
         coalesce(e.created_at, x.created_at) as extraido_en,
+        md5(jsonb_build_array(x.ignite_extraction_id, x.rows)::text) as extraction_revision,
         regexp_replace(upper(x.doc_number), '[^A-Z0-9]', '', 'g') as numero_normalizado,
         regexp_replace(upper(btrim(x.counterparty)), '[[:space:][:punct:]]+', '', 'g') as emisor_normalizado
     from {{ source('ignite_flow', 'extractions') }} x
@@ -36,5 +37,6 @@ select
     row_number() over (
         partition by documento_original_id
         order by extraido_en desc nulls last, created_at desc, document_id desc
-    ) = 1 as es_version_vigente
+    ) = 1 as es_version_vigente,
+    extraction_revision
 from identidades

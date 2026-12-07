@@ -6,6 +6,8 @@ with cruces as (
         c.resultado as resultado_codigo,
         coalesce(v.documento_original_id, c.documento_factura_id) as documento_factura_original_id,
         v.factura_original,
+        m.details->>'invoice_revision' as evaluated_revision,
+        coalesce(m.details->>'validated_outcome' = 'true', false) as validated_outcome,
         case
             when c.documento_factura_id is not null then
                 jsonb_build_array('invoice_document', coalesce(v.documento_original_id, c.documento_factura_id))
@@ -20,8 +22,9 @@ with cruces as (
         r.finished_at
     from {{ ref('stg_flow__cruces') }} c
     join {{ source('ignite_flow', 'reconciliation_runs') }} r on r.id = c.corrida_id
+    join {{ source('ignite_flow', 'reconciliation_matches') }} m on m.id = c.cruce_id
     left join {{ ref('int_flow_factura_versiones') }} v on v.documento_version_id = c.documento_factura_id
-    where r.status = 'done'
+    where r.status = 'done' and m.superseded_by_run_id is null
 ),
 vigentes as (
     select *,
@@ -34,15 +37,19 @@ vigentes as (
 estados as (
     select c.*,
         case
+            when c.evaluated_revision is not null and v.extraction_revision is distinct from c.evaluated_revision
+                then 'awaiting_processing'
+            when c.evaluated_revision is null and v.extraido_en > c.conciliado_en then 'awaiting_processing'
             when fi.motivo_calidad = 'invalid_extraction' or pa.motivo_calidad = 'invalid_extraction'
                 then 'invalid_extraction'
-            when fi.motivo_calidad is not null or pa.motivo_calidad is not null
+            when not c.validated_outcome and (fi.motivo_calidad is not null or pa.motivo_calidad is not null)
                 then 'missing_required_fields'
-            when v.extraido_en > c.conciliado_en then 'awaiting_processing'
             when c.resultado_codigo = 'matched' then 'matched'
             when c.resultado_codigo = 'bank_charge' then 'bank_charge_recognized'
+            when c.resultado_codigo = 'no_charge' then 'no_amount_due'
             when c.resultado_codigo in ('pending', 'validated') then 'awaiting_payment'
             when c.resultado_codigo = 'unusable' then 'missing_required_fields'
+            when c.resultado_codigo = 'review' and c.motivos like '%missing required fields%' then 'missing_required_fields'
             when c.resultado_codigo = 'review' then 'match_needs_review'
             else c.resultado_codigo
         end as motivo_estado_negocio
@@ -62,6 +69,7 @@ select
         when 'pending' then {{ rpt_text('Pending payment', 'Pendiente de pago') }}
         when 'unidentified' then {{ rpt_text('Unidentified payment', 'Pago sin identificar') }}
         when 'bank_charge' then {{ rpt_text('Bank charge', 'Gasto bancario') }}
+        when 'no_charge' then {{ rpt_text('No amount due', 'Sin importe a pagar') }}
         when 'validated' then {{ rpt_text('Extracted invoice confirmed in the ERP', 'Factura extraída confirmada en el ERP') }}
         when 'not_in_registry' then {{ rpt_text('Extracted invoice NOT registered in the ERP', 'Factura extraída NO registrada en el ERP') }}
         when 'unusable' then {{ rpt_text('Missing extraction data', 'Faltan datos de extracción') }}
