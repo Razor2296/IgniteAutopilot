@@ -5,7 +5,7 @@ alwaysApply: true
 
 # Git branches (hard rule)
 
-- Do **not** create new branches (`fix/…`, `ci/…`, `feat/…`, `cursor/…`, etc.).
-- Put every change, commit, and PR on **`Develop`**.
-- Use another branch **only** if the user explicitly asks for it in the message.
-- Prefer updating skills that already document this over inventing a one-off workflow.
+- Do **not** create new branches (`fix/…`, `ci/…`, `feat/…`, `cursor/…`, etc.) and do **not** open PRs unless the user explicitly asks for that branch/PR in the message.
+- Work **directly** on the branch the user names (default **`Develop`**): commit and push there; no side branches “for cleanliness”.
+- Use another branch **only** if the user explicitly asks for it in the message; after merge, delete remote + local and return to `Develop`.
+- Prefer updating skills that already document this (`autopilot-coding` rule 0) over inventing a one-off workflow.
