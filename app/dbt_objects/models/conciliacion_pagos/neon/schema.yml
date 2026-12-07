@@ -3,6 +3,22 @@ version: 2
 # Primary key of every Neon model (unique + not_null); natural keys are enforced by Autopilot's DDL
 # (documents by sha256, messages by Message-ID, one extraction per document) and tested here too.
 models:
+  - name: int_flow_calidad_extraccion
+    description: "Per-document validation of the extraction fields required for reconciliation."
+    columns:
+      - name: document_id
+        data_tests: [unique, not_null]
+  - name: int_flow_factura_versiones
+    description: "Maps each invoice extraction document to its original invoice document and identifies its current version."
+    columns:
+      - name: documento_version_id
+        data_tests: [unique, not_null]
+  - name: rpt_flow_factura_detalle
+    description: "Latest extraction lines for each supplier invoice, identified by its original document and batch."
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [documento_id, renglon]
   - name: stg_flow__documentos
     columns:
       - name: documento_id
@@ -74,17 +90,29 @@ models:
                 values: ["image", "video", "audio", "pdf", "office", "spreadsheet", "text", "other"]
 
   - name: rpt_flow_documentos
-    description: "Every flow document: origin, sender, extracted data and whether Ignite API's RAG has it."
+    description: "Flow documents with the latest invoice extraction under the original intake document."
     columns:
       - name: documento_id
         data_tests: [unique, not_null]
+      - name: estado_negocio
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['pending', 'conciliated', 'review', 'rejected']
   - name: rpt_flow_cruce_erp
-    description: "Latest reconciliation: extracted documents crossed with the ERP and the bank, in plain words."
+    description: "Latest completed reconciliation per affected invoice or payment, including items from earlier runs."
     columns:
       - name: cruce_id
         data_tests: [unique, not_null]
       - name: resultado
         data_tests: [not_null]
+      - name: estado_negocio
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['pending', 'conciliated', 'review', 'rejected']
   - name: rpt_flow_lotes
     description: "Each batch with its mail, documents, rejections and reasons (what Ignite Chat reports)."
     columns:

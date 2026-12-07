@@ -56,7 +56,9 @@ def test_project_layout():
     assert sorted(p.name for p in SHARED_MACROS.glob("*.sql")) == ["generate_schema_name.sql", "report_language.sql", "unique_combination.sql"]
     for item in ("01_crear_base_y_datos.sql", "02_ejemplo_nuevas_facturas.sql", "03_consultas_reporte.sql"):
         assert (SQL / item).is_file(), item
-    assert sorted(p.name for p in MACROS.glob("*.sql")) == ["crear_llaves_erp.sql", "crear_procedimientos_erp.sql", "registrar_fuentes_e2e_neon.sql"]
+    assert sorted(p.name for p in MACROS.glob("*.sql")) == [
+        "crear_llaves_erp.sql", "crear_procedimientos_erp.sql", "estado_negocio.sql", "registrar_fuentes_e2e_neon.sql",
+    ]
     assert sorted(p.name for p in SEEDS.glob("*.csv")) == ["criterios_cruce.csv", "palabras_gasto_bancario.csv"]
     assert sorted(p.name for p in MODELS.iterdir() if p.is_dir()) == ["erp", "neon"]
     ignored = (DBT / ".gitignore").read_text(encoding="utf-8")
@@ -153,7 +155,9 @@ def test_report_values_are_english_unless_spanish_is_asked_for():
     for path in MODELS.rglob("*.sql"):
         text = path.read_text(encoding="utf-8")
         assert not re.search(r"resultado\s*(=|in)\s*\(?\s*'", text), f"{path.name} filters on the translated label"
-        assert not re.search(r"then '[^']*[a-záéíóúñ]{3}", text, re.IGNORECASE) or "rpt_text" in text, f"{path.name} has an untranslated label"
+        values = re.findall(r"then '([^']*[a-záéíóúñ]{3}[^']*)'", text, re.IGNORECASE)
+        labels = [value for value in values if not re.fullmatch(r"[a-z]+(?:_[a-z]+)+", value)]
+        assert not labels or "rpt_text" in text, f"{path.name} has an untranslated label"
     seed = (SEEDS / "criterios_cruce.csv").read_text(encoding="utf-8").splitlines()[0]
     assert seed == "puntaje,criterion,criterio,description,descripcion"
 
@@ -178,13 +182,15 @@ PRIMARY_KEYS = {
              "stg_ignite__extracciones": "ignite_extraction_id", "rpt_flow_documentos": "documento_id",
              "rpt_flow_cruce_erp": "cruce_id", "rpt_flow_lotes": "lote_id",
              "stg_flow__estadisticas": "estadistica_id", "rpt_flow_archivos": "documento_id",
-             "rpt_flow_lotes_publicables": "run_id"},
+             "rpt_flow_lotes_publicables": "run_id", "int_flow_calidad_extraccion": "document_id",
+             "int_flow_factura_versiones": "documento_version_id"},
 }
 """Primary key every model must expose and test (unique), so a duplicated row fails dbt build."""
 
 COMPOSITE_KEYS = {"erp": {"rpt_antiguedad_saldos": "[ruc, moneda]"},
                   "neon": {"rpt_flow_estadisticas": "[dia, servicio, proveedor, modelo, paso]",
-                           "rpt_flow_duplicados_confirmados": "[item_type, identity]"}}
+                           "rpt_flow_duplicados_confirmados": "[item_type, identity]",
+                           "rpt_flow_factura_detalle": "[documento_id, renglon]"}}
 """Models keyed by several columns (tested with unique_combination)."""
 
 NATURAL_KEYS = {
