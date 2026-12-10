@@ -61,7 +61,7 @@ def test_table_without_amount_column_is_an_error():
         rec.payments_from_table([["Nombre", "Edad"], ["Ana", 30]], "x.xlsx")
 
 
-def test_reconcile_one_to_one_with_review_and_pending():
+def test_reconcile_one_to_one_with_review_and_pending(reconciliation_sql):
     """Exact pay → matched (high), reference-only → review, unpaid → pending, unknown movement → unidentified."""
     paid = rec.invoice_from_rows(invoice_rows(), "f1.pdf")
     partial = rec.invoice_from_rows(invoice_rows(number="F001-200", lines=(("500.00",),), tax="", issued="02/10/2026"), "f2.pdf")
@@ -78,7 +78,7 @@ def test_reconcile_one_to_one_with_review_and_pending():
     assert [p.amount for p in result["unidentified"]] == [42.0]
 
 
-def test_payment_far_outside_window_is_not_matched_on_amount_alone():
+def test_payment_far_outside_window_is_not_matched_on_amount_alone(reconciliation_sql):
     """Same amount but a payment a year later loses the date points and is not auto-matched."""
     invoice = rec.invoice_from_rows(invoice_rows(number="X", lines=(("300.00",),), tax="", issuer="Otro"), "f.pdf")
     late = rec.Payment(300.0, date(2027, 12, 1), "pago", "", "egreso", "eecc")

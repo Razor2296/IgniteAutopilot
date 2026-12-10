@@ -298,14 +298,26 @@ def set_blob_metadata(conn: psycopg.Connection, document_id: str, container: str
     )
 
 
+def _clean_extraction_text(value: Any) -> Any:
+    """Replace embedded NULs with spaces before sending extraction text to PostgreSQL."""
+    if isinstance(value, str):
+        return value.replace("\x00", " ")
+    if isinstance(value, dict):
+        return {_clean_extraction_text(key): _clean_extraction_text(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_clean_extraction_text(item) for item in value]
+    return value
+
+
 def save_extraction(conn: psycopg.Connection, document_id: str, data: dict[str, Any]) -> None:
     """Insert or replace the extraction of a document (key fields, rows, insights)."""
     values = {
         "document_id": document_id, "ignite_extraction_id": None, "template": "", "doc_kind": "otro", "amount": None,
         "currency": "", "doc_date": None, "counterparty": "", "doc_number": "", "via": "", **data,
     }
-    values["rows"] = Jsonb(data.get("rows") or [], dumps=to_json)
-    values["insights"] = Jsonb(data.get("insights") or {}, dumps=to_json)
+    values = _clean_extraction_text(values)
+    values["rows"] = Jsonb(values.get("rows") or [], dumps=to_json)
+    values["insights"] = Jsonb(values.get("insights") or {}, dumps=to_json)
     conn.execute(
         """insert into ignite_flow.extractions
                (document_id, ignite_extraction_id, template, doc_kind, amount, currency, doc_date, counterparty, doc_number, via, rows, insights)

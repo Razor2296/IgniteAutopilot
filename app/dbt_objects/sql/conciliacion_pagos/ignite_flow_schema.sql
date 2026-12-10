@@ -228,4 +228,5 @@ select b.id, b.origin, b.product, b.label, b.status, b.created_at,
        count(d.id) filter (where d.status = 'failed')           as failed
 from ignite_flow.batches b
 left join ignite_flow.documents d on d.batch_id = b.id
-group by b.id;
+-- The table bootstrap runs before the primary-key constraints are installed.
+group by b.id, b.origin, b.product, b.label, b.status, b.created_at;

@@ -251,7 +251,6 @@ CODE_INVARIANTS = {
     ("backend/processors/agent.py", "ACTION_STATUS_KEYS"): "code ↔ i18n key mapping",
     ("backend/processors/agent.py", "RUN_OUTCOME_KEYS"): "code ↔ i18n key mapping",
     ("backend/processors/brains.py", "PROVIDERS"): "providers that have a brain class in this code",
-    ("mcp_servers/business/reconciliation.py", "NO_CHARGE_TOTAL"): "rounding fact: a total below half a cent prints as 0.00",
     ("mcp_servers/business/reconciliation.py", "REASON_AMOUNT"): "data contract: reason codes stored in Neon",
     ("mcp_servers/business/reconciliation.py", "REASON_NUMBER"): "data contract: reason codes stored in Neon",
     ("mcp_servers/business/reconciliation.py", "REASON_TAX_ID"): "data contract: reason codes stored in Neon",
@@ -264,6 +263,9 @@ CODE_INVARIANTS = {
     ("backend/core/runs.py", "SAFE_ID"): "security: id format accepted in file paths",
     ("backend/tools/mcp_host.py", "_SAFE_NAME"): "tool-name characters the model APIs accept",
     ("backend/voice/voice_processor.py", "VOICE_ID"): "security: voice-note id format accepted in file paths",
+    ("mcp_servers/business/reconciliation.py", "DBT_RULES"): "loads report settings from the dbt project",
+    ("mcp_servers/business/reconciliation.py", "DBT_PROJECT"): "bootstrap: path of the bundled dbt project",
+    ("mcp_servers/business/reconciliation.py", "REQUEST_SCHEMA_SQL"): "loads transient handoff DDL from the dbt project",
     ("mcp_servers/business/database_server.py", "WRITE_KEYWORDS"): "security: the read-only SQL validator",
     ("mcp_servers/business/database_server.py", "SAFE_NAME"): "security: identifiers accepted in generated SQL",
     ("mcp_servers/business/documents_server.py", "SQL_IDENTIFIER"): "security: identifiers accepted in generated SQL",
@@ -319,7 +321,7 @@ def hardcoded_constants(path: Path) -> list[str]:
             continue
         if target.id.endswith("_ENV") or (relative, target.id) in CODE_INVARIANTS:
             continue
-        reads_config = any(isinstance(n, ast.Call) and dotted(n.func) in ("module_value", *CONFIG_READERS) for n in ast.walk(value))
+        reads_config = any(isinstance(n, ast.Call) and dotted(n.func) in ("module_value", "dbt_score", *CONFIG_READERS) for n in ast.walk(value))
         if literal_data(value) or (has_text(value) and not reads_config):
             found.append(f"{target.id}:{node.lineno}")
     return found

@@ -270,6 +270,16 @@ def from_responses(data: dict[str, Any]) -> BrainReply:
     return BrainReply(blocks, "max_tokens" if data.get("status") == "incomplete" else "end_turn")
 
 
+def _azure_brain_error(exc: Exception) -> BrainError:
+    """Log Azure failures and return a localized message for throttling."""
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == httpx.codes.TOO_MANY_REQUESTS:
+        logger.warning("Azure OpenAI rate limited the model call")
+        return BrainError(tr("brain_rate_limited", name="Azure OpenAI"))
+    detail = exc.response.text if isinstance(exc, httpx.HTTPStatusError) else str(exc)
+    logger.error("Azure OpenAI call failed: %s", detail[:200])
+    return BrainError(tr("brain_failed", name="Azure OpenAI", detail=detail[:200]))
+
+
 class OpenAIBrain:
     """Azure OpenAI (Foundry) with function calling; model id = deployment name.
 
@@ -299,9 +309,7 @@ class OpenAIBrain:
             response.raise_for_status()
             message = response.json()["choices"][0]["message"]
         except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
-            detail = exc.response.text[:200] if isinstance(exc, httpx.HTTPStatusError) else str(exc)
-            logger.error("Azure OpenAI call failed: %s", detail)
-            raise BrainError(tr("brain_failed", name="Azure OpenAI", detail=detail[:200])) from exc
+            raise _azure_brain_error(exc) from exc
         return from_openai(message)
 
     async def _responses_step(
@@ -323,9 +331,7 @@ class OpenAIBrain:
             response.raise_for_status()
             data = response.json()
         except (httpx.HTTPError, ValueError) as exc:
-            detail = exc.response.text[:200] if isinstance(exc, httpx.HTTPStatusError) else str(exc)
-            logger.error("Azure OpenAI Responses call failed: %s", detail)
-            raise BrainError(tr("brain_failed", name="Azure OpenAI", detail=detail[:200])) from exc
+            raise _azure_brain_error(exc) from exc
         return from_responses(data)
 
 

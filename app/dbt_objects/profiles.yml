@@ -21,8 +21,8 @@ ignite_dbt:
       host: "{{ env_var('DBT_NEON_HOST', '') }}"
       user: "{{ env_var('DBT_NEON_USER', '') }}"
       password: "{{ env_var('DBT_NEON_PASSWORD', '') }}"
-      port: 5432
+      port: "{{ env_var('DBT_NEON_PORT', '5432') | int }}"
       dbname: "{{ env_var('DBT_NEON_DBNAME', 'neondb') }}"
       schema: rpt_conciliacion
-      sslmode: require
+      sslmode: "{{ env_var('DBT_NEON_SSLMODE', 'require') }}"
       threads: 4

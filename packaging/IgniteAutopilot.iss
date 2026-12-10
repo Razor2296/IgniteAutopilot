@@ -61,6 +61,10 @@ english.StartupGroup=Startup
 spanish.StartupGroup=Inicio
 english.InstallWebView2=Install Microsoft Edge WebView2 Runtime (missing)
 spanish.InstallWebView2=Instalar Microsoft Edge WebView2 Runtime (falta)
+english.DbtVenvStatus=Preparing the reconciliation dbt environment
+spanish.DbtVenvStatus=Preparando el entorno dbt de conciliación
+english.DbtVenvFailed=The dbt environment could not be prepared. Reconciliation needs %LOCALAPPDATA%\IgniteAutopilot\dbt-venv. See logs\dbt-venv-install.log in that folder.
+spanish.DbtVenvFailed=No se pudo preparar el entorno dbt. La conciliación necesita %LOCALAPPDATA%\IgniteAutopilot\dbt-venv. Revisa logs\dbt-venv-install.log en esa carpeta.
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: checkedonce
@@ -71,6 +75,7 @@ Name: "{localappdata}\IgniteAutopilot"
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion; Excludes: ".env,.env.*"
+Source: "Install-DbtVenv.ps1"; Flags: dontcopy
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
@@ -113,9 +118,25 @@ begin
     Result := 'en';
 end;
 
+procedure EnsureDbtVenv;
+var
+  ResultCode: Integer;
+begin
+  { Same folder the MCP and run_dbt.ps1 already use. The script keeps an existing dbt.exe. }
+  WizardForm.StatusLabel.Caption := CustomMessage('DbtVenvStatus');
+  ExtractTemporaryFile('Install-DbtVenv.ps1');
+  if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+      '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\Install-DbtVenv.ps1') + '"',
+      '', SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
+    MsgBox(CustomMessage('DbtVenvFailed'), mbError, MB_OK);
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   { The engine applies this once (AUTOPILOT_LANGUAGE in the user .env) and deletes the file. }
   if CurStep = ssPostInstall then
+  begin
     SaveStringToFile(ExpandConstant('{localappdata}\IgniteAutopilot\install_language'), AppLanguageCode, False);
+    EnsureDbtVenv;
+  end;
 end;

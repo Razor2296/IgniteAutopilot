@@ -131,7 +131,11 @@ def test_layer_files_are_generated_from_the_complete_model():
 def test_operations_side_is_documented():
     """docs/dbt/operacion.dbml (shared by every case) holds every Neon model and declared source."""
     tables = dbml_tables(REPO / "docs" / "dbt" / "operacion.dbml")
-    missing = [name for case in (DBT / "models").iterdir() if case.is_dir() for name in dbt_objects(case / "neon") if name not in tables]
+    execution_objects = {"int_ejecutar_conciliacion", "reconciliation_requests"}
+    operations = (REPO / "docs" / "dbt" / "operacion.dbml").read_text(encoding="utf-8")
+    assert all(name in operations for name in execution_objects)
+    missing = [name for case in (DBT / "models").iterdir() if case.is_dir()
+               for name in dbt_objects(case / "neon") if name not in tables and name not in execution_objects]
     assert not missing, f"document these dbt objects in docs/dbt/operacion.dbml: {missing}"
 
 
@@ -147,12 +151,13 @@ def test_local_artifacts_are_ignored():
         assert pattern in ignored, pattern
 
 
-def test_container_image_skips_desktop_and_dbt_models_but_keeps_runtime_ddl():
-    """The Linux image skips desktop/dbt models but includes the two dbt-owned runtime schema files."""
+def test_container_image_includes_dbt_runtime_without_desktop_or_build_artifacts():
+    """The cloud can run the reconciliation dbt project without desktop files or local dbt artifacts."""
     ignored = (REPO / ".dockerignore").read_text(encoding="utf-8").splitlines()
-    assert "app/desktop" in ignored and "app/dbt_objects" in ignored
-    assert "!app/dbt_objects/sql/conciliacion_pagos/ignite_flow_schema.sql" in ignored
-    assert "!app/dbt_objects/sql/conciliacion_pagos/ignite_flow_constraints.sql" in ignored
+    dockerfile = (REPO / "Dockerfile").read_text(encoding="utf-8")
+    assert "app/desktop" in ignored and "app/dbt_objects" not in ignored
+    assert {"app/dbt_objects/target", "app/dbt_objects/logs"}.issubset(ignored)
+    assert "dbt-postgres" in dockerfile and "/opt/dbt/bin/dbt /usr/local/bin/dbt" in dockerfile
 
 
 def test_unit_tests_mirror_the_layers():

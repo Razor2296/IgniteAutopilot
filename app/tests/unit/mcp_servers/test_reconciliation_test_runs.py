@@ -2,23 +2,28 @@
 
 import json
 import logging
-from datetime import datetime
+import shutil
+from datetime import date, datetime
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import psycopg
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
-from mcp_servers.business import documents_server, flow_store, ignite_client, reconciliation_mirror
-from mcp_servers.business.reconciliation import Invoice, reconcile
+from mcp_servers.business import documents_server, flow_store, ignite_client, reconciliation, reconciliation_mirror
+from mcp_servers.business.reconciliation import Invoice, Payment, reconcile, validate_invoices
 
 logger = logging.getLogger(__name__)
 
 
-def test_audit_preserves_a_formatted_invoice_number():
+def test_audit_preserves_a_formatted_invoice_number(monkeypatch):
     """Whitespace around an invoice separator cannot trigger personal-ID redaction."""
     invoice = Invoice("F004 - 00006392", datetime(2025, 10, 3).date(), "Supplier", "", "", "PEN", [50], "invoice.pdf")
+    rows = [
+        {"outcome": "pending", "invoice_index": 0, "payment_index": None},
+    ]
+    monkeypatch.setattr(reconciliation, "_execute_dbt", Mock(return_value=rows))
     result = reconcile([invoice], [])
     result["unusable"] = []
     assert documents_server.reconciliation_test_outcomes(result)[0]["invoice_number"] == "F004-00006392"
@@ -42,6 +47,11 @@ def test_inputs(tmp_path, monkeypatch):
     monkeypatch.setattr(documents_server, "load_ledger", Mock(return_value=ledger))
     monkeypatch.setattr(documents_server, "save_ledger", Mock(side_effect=AssertionError("Test touched the live ledger")))
     monkeypatch.setattr(ignite_client, "extract", Mock(side_effect=AssertionError("Test uploaded to Ignite")))
+    rows = [
+        {"outcome": "matched", "invoice_index": 0, "payment_index": 0,
+         "score": 90, "reasons": ["amount", "invoice number", "date"], "confidence": "high"},
+    ]
+    monkeypatch.setattr(reconciliation, "_execute_dbt", Mock(return_value=rows))
     return {"invoices": [str(invoice)], "payments": [str(payments)], "output_path": str(tmp_path / "report.xlsx"),
             "test_label": "Invoice smoke test", "language": "en"}
 
@@ -187,3 +197,141 @@ async def test_retry_of_completed_request_reuses_existing_neon_run(test_inputs, 
     assert start.call_args.args[0] == run_id
     mirror.assert_called_once_with(run_id)
     finish.assert_not_called()
+
+def test_dbt_handoff_uses_same_id_and_cleans_up_after_failure(monkeypatch):
+    """A failed dbt run is surfaced and only its own transient payload is deleted."""
+    database = MagicMock()
+    launch = Mock(side_effect=RuntimeError("dbt failed"))
+    monkeypatch.setattr(reconciliation, "_run_dbt_model", launch)
+
+    with pytest.raises(RuntimeError, match="dbt failed"):
+        reconciliation._execute_dbt("match", {"invoices": [], "payments": []}, database)
+
+    stage, purge, cleanup = [call.args for call in database.execute.call_args_list]
+    assert "for update skip locked" in purge[0]
+    request_id = stage[1][0]
+    assert stage[1][1] == "match"
+    launch.assert_called_once_with(request_id.hex)
+    assert cleanup[0].startswith("delete from ignite_flow.reconciliation_requests")
+    assert cleanup[1] == (request_id,)
+
+
+def test_dbt_cli_runs_only_the_request_model(monkeypatch):
+    """Use a real dbt run command and carry the connection password outside its arguments."""
+    launch = Mock(return_value=Mock(returncode=0))
+    monkeypatch.setattr(reconciliation.shutil, "which", Mock(return_value="dbt"))
+    monkeypatch.setattr(reconciliation, "database_url", lambda: "postgresql://test:example@localhost:5555/autopilot_test?sslmode=disable")
+    monkeypatch.setattr(reconciliation.subprocess, "run", launch)
+
+    request_id = "12345678123412341234123456789012"
+    reconciliation._run_dbt_model(request_id)
+
+    args = launch.call_args.args[0]
+    env = launch.call_args.kwargs["env"]
+    assert args[:4] == ["dbt", "run", "--target", "neon"]
+    assert args[args.index("--select") + 1] == "int_ejecutar_conciliacion"
+    assert args[args.index("--vars") + 1] == f"reconciliation_request_id: '{request_id}'"
+    assert all("example" not in arg for arg in args)
+    assert env["DBT_NEON_PASSWORD"] == "example"
+    assert env["DBT_NEON_PORT"] == "5555"
+    assert env["DBT_NEON_SSLMODE"] == "disable"
+
+
+def test_dbt_cli_keeps_ssl_negotiable_when_the_url_omits_it(monkeypatch):
+    """The CI Postgres service has no certificate, so a missing sslmode must not force one."""
+    launch = Mock(return_value=Mock(returncode=0, stdout=b"", stderr=b""))
+    monkeypatch.setattr(reconciliation.shutil, "which", Mock(return_value="dbt"))
+    monkeypatch.setattr(reconciliation, "database_url", lambda: "postgresql://postgres:test-only@127.0.0.1:5432/autopilot_test")
+    monkeypatch.setattr(reconciliation.subprocess, "run", launch)
+
+    reconciliation._run_dbt_model("12345678123412341234123456789012")
+
+    assert launch.call_args.kwargs["env"]["DBT_NEON_SSLMODE"] == "prefer"
+
+
+def test_dbt_cli_completes_validation_and_payment_match(reconciliation_dsn, monkeypatch):
+    """Run the actual CLI twice against synthetic data and verify the shared handoff is removed.
+
+    Raises:
+        RuntimeError: dbt could not complete a reconciliation request.
+        psycopg.Error: The local test database was unavailable.
+    """
+    if not shutil.which("dbt"):
+        pytest.skip("The actual dbt integration test requires dbt on PATH")
+    monkeypatch.setattr(flow_store, "database_url", lambda: reconciliation_dsn)
+    monkeypatch.setattr(reconciliation, "database_url", lambda: reconciliation_dsn)
+    date_paid = date(2026, 12, 2)
+    invoice = Invoice("F001-123", date(2026, 12, 1), "Supplier", "", "12345678901", "PEN", [100.0], "invoice")
+    payment = Payment(100.0, date_paid, "Supplier F001-123", "F001-123", "egreso", "bank", currency="PEN")
+    validated, missing = validate_invoices([invoice], [invoice])
+    assert len(validated) == 1 and not missing
+    result = reconcile([invoice], [payment], today=date_paid)
+    assert result["matched"][0]["score"] == 100
+    with flow_store.connect() as database:
+        remaining = database.execute("select count(*) as total from ignite_flow.reconciliation_requests").fetchone()
+    assert remaining["total"] == 0
+
+
+def test_flow_schema_bootstraps_the_batch_summary_before_constraints(reconciliation_dsn):
+    """Initialize a fresh flow schema and verify that its summary view can be queried.
+
+    Raises:
+        psycopg.Error: The local test database could not execute the real bootstrap.
+    """
+    with psycopg.connect(reconciliation_dsn) as database:
+        try:
+            flow_store.ensure_schema(database)
+            database.execute("select id, origin, documents from ignite_flow.v_batch_summary limit 0")
+        finally:
+            database.rollback()
+
+
+def test_save_extraction_cleans_nuls_in_postgres(reconciliation_dsn):
+    """Save and replace an extraction with NULs without changing its identity or amount.
+
+    Raises:
+        psycopg.Error: The local database could not persist the extraction.
+    """
+    with psycopg.connect(reconciliation_dsn, row_factory=psycopg.rows.dict_row) as database:
+        try:
+            flow_store.ensure_schema(database)
+            document_id = database.execute(
+                """insert into ignite_flow.documents(sha256, file_name, origin, product, status)
+                   values ('test-nul-extraction', 'invoice.pdf', 'manual', 'autopilot', 'extracted') returning id"""
+            ).fetchone()["id"]
+            flow_store.save_extraction(database, document_id, {"doc_kind": "factura", "doc_number": "F001-123", "amount": 100})
+            before = database.execute("select id from ignite_flow.extractions where document_id = %s", (document_id,)).fetchone()
+            payload = {
+                "doc_kind": "factura", "doc_number": "F001-123", "amount": 100, "currency": "PEN",
+                "counterparty": "Empresa\x00SAC",
+                "rows": [{"Descripcion": "Papel\x00couché", "Cantidad": 2}],
+                "insights": {"notes": [{"tag\x00name": "raw\x00text", "literal": r"\u0000"}]},
+            }
+            flow_store.save_extraction(database, document_id, payload)
+            actual = database.execute(
+                "select id, doc_number, amount, currency, counterparty, rows, insights from ignite_flow.extractions where document_id = %s",
+                (document_id,),
+            ).fetchone()
+            assert actual == {
+                "id": before["id"], "doc_number": "F001-123", "amount": 100, "currency": "PEN",
+                "counterparty": "Empresa SAC", "rows": [{"Descripcion": "Papel couché", "Cantidad": 2}],
+                "insights": {"notes": [{"tag name": "raw text", "literal": r"\u0000"}]},
+            }
+            assert payload["rows"][0]["Descripcion"] == "Papel\x00couché"
+        finally:
+            database.rollback()
+
+def test_dbt_purges_only_expired_handoffs(reconciliation_sql):
+    """Preserve fresh requests and remove abandoned inputs and results."""
+    with reconciliation_sql.transaction(force_rollback=True):
+        reconciliation_sql.execute(
+            """insert into ignite_flow.reconciliation_requests (id, operation, payload, result, created_at)
+               values ('10000000-0000-0000-0000-000000000001', 'match', '{}', '[]', now() - interval '7 days'),
+                      ('10000000-0000-0000-0000-000000000002', 'validate', '{}', null, now())"""
+        )
+        reconciliation._purge_stale_dbt_requests(reconciliation_sql)
+        remaining = reconciliation_sql.execute(
+            """select id::text from ignite_flow.reconciliation_requests
+               where id in ('10000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000002')"""
+        ).fetchall()
+        assert remaining == [{"id": "10000000-0000-0000-0000-000000000002"}]

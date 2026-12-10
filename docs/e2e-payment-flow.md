@@ -5,6 +5,29 @@ Function, Ignite API and Neon, then verifies both a deterministic match and a Fo
 Autopilot desktop. It does not send messages or deploy resources; an operator performs those actions after checking
 the target mailbox and subscription.
 
+## Reconcile one existing invoice
+
+Use this sequence for a single-invoice operational run. The Gmail procedure below is for synthetic batches.
+
+1. Deploy the reviewed Autopilot release to Azure Container Apps, Cloud Run and each desktop that writes to the
+   shared flow. Verify the active traffic revisions and image commit tags, and verify each desktop release.
+   A successful health check alone does not identify the running commit. The Windows installer creates the
+   per-user dbt virtual environment when `dbt.exe` is missing and keeps one that already exists. Reconciliation
+   also accepts `dbt` on PATH. The cloud image includes the CLI.
+2. Verify that the additive Neon and Azure SQL schema changes and Neon reporting views are present. Keep the legacy
+   settlement indexes until every writer supports superseded results. Then apply
+   [the compatibility migration](../app/dbt_objects/sql/conciliacion_pagos/05_enable_invoice_corrections.sql).
+3. Resolve the exact invoice number to its current document ID. Call
+   `documents__reconcile_flow(invoice_document_id="<document UUID>")` without a batch ID. The tool launches the
+   [dbt request model](../app/dbt_objects/README.md) for the invoice. A batch may contain other invoices.
+
+   For a manual reprocess, retain the existing document ID. If the extracted fields changed, replace the current
+   extraction for that ID in place (SCD Type 1) before rerunning dbt. If the extraction is still current, reuse it.
+   Preserve previous reconciliation runs in the audit history and supersede the earlier results for that invoice
+   only after the new run succeeds.
+4. Verify the new run ID, outcome, amount and any payment reference in Neon. Verify the Excel report is ready and
+   check whether Azure SQL publication was confirmed or remains pending.
+
 ## What must be ready
 
 1. The Autopilot and Ignite Chat PRs are merged to `main`. The Autopilot ACA deployment for that commit is healthy;

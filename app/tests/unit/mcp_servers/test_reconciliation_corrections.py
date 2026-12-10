@@ -18,7 +18,7 @@ def test_parenthesized_currency_from_ignite_matches_explicit_bank_currency():
 
 
 @pytest.mark.parametrize("missing", ["payment_date", "invoice_line"])
-def test_missing_required_fields_prevent_confirmation(missing):
+def test_missing_required_fields_prevent_confirmation(missing, reconciliation_sql):
     """An exact amount and reference cannot turn incomplete extraction data into a match."""
     row = {"Numero_Factura": "F001-123", "Fecha_Factura": "01/10/2025", "Emisor": "Supplier",
            "Moneda": "PEN", "Descripcion": "Service", "Cantidad": "1", "Precio_Unitario": "100", "Importe_Total": "100"}
@@ -35,7 +35,7 @@ def test_missing_required_fields_prevent_confirmation(missing):
     assert reconciliation.MISSING_REQUIRED_FIELDS in result["review"][0]["reasons"]
 
 
-def test_header_carrier_rows_do_not_block_complete_line_items():
+def test_header_carrier_rows_do_not_block_complete_line_items(reconciliation_sql):
     """Ignite header/summary carriers without a line description are ignored for required-field checks."""
     rows = [
         {"Numero_Factura": "F003-00009184", "Fecha_Factura": "03/12/2026", "Emisor": "Editorial",
@@ -64,8 +64,8 @@ def test_header_carrier_rows_do_not_block_complete_line_items():
     assert result["matched"][0]["invoice"] is invoice
 
 
-def test_optional_no_encontrado_fields_do_not_block_a_complete_line():
-    """NO_ENCONTRADO on optional Invoice_Standard fields never marks a row incomplete."""
+def test_optional_extraction_fields_keep_line_complete_but_missing_header_requires_review(reconciliation_sql):
+    """Keep the line valid and send a candidate with missing invoice date and currency to review."""
     row = {
         "Numero_Factura": "F001-123", "Fecha_Factura": "NO_ENCONTRADO", "Emisor": "NO_ENCONTRADO",
         "Moneda": "NO_ENCONTRADO", "Codigo_Item": "NO_ENCONTRADO", "Subtotal": "NO_ENCONTRADO",
@@ -80,11 +80,11 @@ def test_optional_no_encontrado_fields_do_not_block_a_complete_line():
 
     assert not invoice.missing_required_fields and invoice.amounts == [100.0]
     assert invoice.issued is None and invoice.issuer == "" and invoice.currency == ""
-    assert result["matched"][0]["invoice"] is invoice
-    assert reconciliation.MISSING_REQUIRED_FIELDS not in result["matched"][0]["reasons"]
+    assert not result["matched"] and result["review"][0]["invoice"] is invoice
+    assert reconciliation.MISSING_REQUIRED_FIELDS in result["review"][0]["reasons"]
 
 
-def test_valid_payment_is_matched_before_a_higher_scoring_incomplete_candidate():
+def test_valid_payment_is_matched_before_a_higher_scoring_incomplete_candidate(reconciliation_sql):
     """A missing-date candidate cannot claim the invoice before a complete payment."""
     invoice = reconciliation.Invoice("F001-123", date(2025, 10, 1), "Supplier", "", "1", "PEN", [100], "invoice.pdf")
     incomplete = reconciliation.Payment(100, None, "Supplier F001-123", "F001-123", "egreso", "unclear.csv", currency="PEN")
@@ -96,7 +96,7 @@ def test_valid_payment_is_matched_before_a_higher_scoring_incomplete_candidate()
 
 
 @pytest.mark.parametrize(("currency", "direction"), [("USD", "egreso"), ("PEN", "ingreso")])
-def test_wrong_currency_and_incoming_payments_never_settle_payables(currency, direction):
+def test_wrong_currency_and_incoming_payments_never_settle_payables(currency, direction, reconciliation_sql):
     """A matching reference and amount cannot override currency or direction."""
     invoice = reconciliation.Invoice("F001-123", date(2025, 10, 1), "Supplier", "", "1", "PEN", [100], "invoice.pdf")
     payment = reconciliation.Payment(100, date(2025, 10, 2), "Supplier", "F001-123", direction, "bank.csv", currency=currency)
@@ -107,7 +107,17 @@ def test_wrong_currency_and_incoming_payments_never_settle_payables(currency, di
     assert result["pending"] == [invoice]
 
 
-def test_tied_payment_candidates_require_review():
+@pytest.mark.parametrize(("currency", "issued"), [("", date(2025, 10, 1)), ("PEN", None)])
+def test_invoice_without_currency_or_date_requires_review(currency, issued, reconciliation_sql):
+    """Even exact payment evidence requires an explicit invoice currency and date."""
+    invoice = reconciliation.Invoice("F001-123", issued, "Supplier", "", "1", currency, [100], "invoice.pdf")
+    payment = reconciliation.Payment(100, date(2025, 10, 2), "Supplier F001-123", "F001-123", "egreso", "bank", currency="PEN")
+    result = reconciliation.reconcile([invoice], [payment])
+    assert not result["matched"]
+    assert result["review"][0]["reasons"][-1] == reconciliation.MISSING_REQUIRED_FIELDS
+
+
+def test_tied_payment_candidates_require_review(reconciliation_sql):
     """Two same-score transfers leave the invoice for review regardless of input order."""
     invoice = reconciliation.Invoice("F001-123", date(2025, 10, 1), "Supplier", "", "1", "PEN", [100], "invoice.pdf")
     payments = [reconciliation.Payment(100, date(2025, 10, 2), "Supplier F001-123", ref, "egreso", "bank.csv", currency="PEN")
@@ -119,7 +129,7 @@ def test_tied_payment_candidates_require_review():
     assert "ambiguous payment candidates" in result["review"][0]["reasons"]
 
 
-def test_unpaired_invoice_without_amounts_is_not_awaiting_payment():
+def test_unpaired_invoice_without_amounts_is_not_awaiting_payment(reconciliation_sql):
     """An invoice with no matchable amount is incomplete, not an unpaid payable."""
     invoice = reconciliation.Invoice("F001-123", date(2025, 10, 1), "Supplier", "", "1", "PEN", [], "invoice.pdf")
 
@@ -129,7 +139,7 @@ def test_unpaired_invoice_without_amounts_is_not_awaiting_payment():
     assert result["incomplete"] == [{"invoice": invoice}]
 
 
-def test_optional_header_no_encontrado_still_leaves_an_unpaid_invoice_pending():
+def test_optional_header_no_encontrado_still_leaves_an_unpaid_invoice_pending(reconciliation_sql):
     """Optional header gaps do not send a complete line-item invoice to the incomplete bucket."""
     invoice = reconciliation.Invoice("", None, "", "", "", "", [100], "invoice.pdf")
 
@@ -140,7 +150,7 @@ def test_optional_header_no_encontrado_still_leaves_an_unpaid_invoice_pending():
 
 
 @pytest.mark.asyncio
-async def test_single_invoice_rerun_does_not_record_unrelated_payments(tmp_path, monkeypatch):
+async def test_single_invoice_rerun_does_not_record_unrelated_payments(tmp_path, monkeypatch, reconciliation_sql):
     """The scoped run replaces the target invoice result and leaves the batch and unrelated payments alone."""
     invoice_id = "49955d5d-12fc-4c28-9983-a52ffaa5ccaa"
     documents = [
@@ -170,7 +180,7 @@ async def test_single_invoice_rerun_does_not_record_unrelated_payments(tmp_path,
     monkeypatch.setattr(flow_store, "mark_reconciliation_report_ready", events.ready)
     monkeypatch.setattr(documents_server.reconciliation_mirror, "enabled", lambda: True)
     monkeypatch.setattr(documents_server.reconciliation_mirror, "publish_pending", events.mirror)
-    conn = object()
+    conn = reconciliation_sql
 
     await documents_server.reconcile_in_flow(conn, None, {"documents": {}}, invoice_document_id=invoice_id)
 

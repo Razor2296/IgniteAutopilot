@@ -24,7 +24,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $dbt = Join-Path $env:LOCALAPPDATA 'IgniteAutopilot\dbt-venv\Scripts\dbt.exe'
-if (-not (Test-Path $dbt)) { throw "dbt is not installed: create $dbt (pip install dbt-core dbt-sqlserver dbt-postgres)" }
+if (-not (Test-Path $dbt)) { throw "dbt is not installed at $dbt. The Windows installer creates this environment when dbt.exe is missing." }
 Set-Location $PSScriptRoot
 if ($EmailOnFailure -and -not $DuplicateAudit) { throw 'EmailOnFailure requires DuplicateAudit.' }
 

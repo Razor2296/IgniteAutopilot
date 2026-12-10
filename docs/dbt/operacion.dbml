@@ -1,3 +1,6 @@
+// Reconciliation execution: int_ejecutar_conciliacion reads and updates ignite_flow.reconciliation_requests.
+// The request is transient, has no foreign keys and produces no reporting relation.
+
 // Ignite · dbt · Conciliación de pagos — OPERACIÓN
 // Registro operativo del flujo de pagos en Neon (Postgres): lo que Ignite Autopilot leyó del correo, extrajo con
 // Ignite API y concilió (esquema ignite_flow), el RAG de Ignite API (esquema ignite) y los modelos dbt que lo resumen

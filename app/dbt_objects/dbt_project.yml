@@ -28,6 +28,19 @@ vars:
   esquema_reporte: rpt
   # conciliacion_pagos: rounding tolerance (ap.usp_registrar_pago refuses payments above the invoice total + this).
   tolerancia_monto: 0.01
+  # Document-flow thresholds for relative amount evidence and totals that round to zero.
+  tolerancia_relativa_flujo: 0.001
+  umbral_sin_importe_flujo: 0.005
+  criterios_flujo:
+    score_amount: 50
+    score_reference: 35
+    score_party: 10
+    score_date: 5
+    penalty_date: 20
+    match_threshold: 50
+    review_threshold: 35
+    high_confidence: 85
+  cargos_bancarios_flujo: [comision, mantenimiento de cuenta, itf, portes, interes, cargo bancario, gastos bancarios, impuesto a las transacciones, bank fee]
 
 models:
   ignite_dbt:

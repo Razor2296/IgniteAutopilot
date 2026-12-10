@@ -6,6 +6,7 @@ on:
     branches: [main, Develop]
     paths:
       - "app/**"
+      - "functions/**"
       - "scripts/**"
       - "requirements*.txt"
       - "pyproject.toml"
@@ -51,9 +52,45 @@ jobs:
   autopilot-container-smoke:
     name: Autopilot — Container smoke (Linux)
     runs-on: ubuntu-latest
+    services:
+      reconciliation-postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: autopilot_test
+          POSTGRES_PASSWORD: test-only
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres -d autopilot_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Test reconciliation rules in PostgreSQL
+        env:
+          RECONCILIATION_TEST_DSN: postgresql://postgres:test-only@127.0.0.1:${{ job.services.reconciliation-postgres.ports[5432] }}/autopilot_test
+        run: |
+          python -m pip install -r requirements-server.txt pytest pytest-asyncio ruff jinja2 "dbt-core>=1.12,<1.13" "dbt-postgres>=1.11,<1.12"
+          python -m pytest --tb=short \
+            app/tests/unit/mcp_servers/test_documents.py \
+            app/tests/unit/mcp_servers/test_foundry_reconciliation.py \
+            app/tests/unit/mcp_servers/test_payment_flow.py \
+            app/tests/unit/mcp_servers/test_reconciliation*.py \
+            app/tests/unit/mcp_servers/test_registry_reconciliation.py
+
+      - name: Test payment ingestion
+        run: |
+          python -m pip install -r functions/payment_ingestion/requirements.txt
+          python -m ruff check functions
+          python -m pytest functions/payment_ingestion/tests --tb=short
 
       - name: Build image
         run: docker build -t ignite-autopilot:ci .

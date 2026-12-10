@@ -57,7 +57,8 @@ def test_project_layout():
     for item in ("01_crear_base_y_datos.sql", "02_ejemplo_nuevas_facturas.sql", "03_consultas_reporte.sql"):
         assert (SQL / item).is_file(), item
     assert sorted(p.name for p in MACROS.glob("*.sql")) == [
-        "crear_llaves_erp.sql", "crear_procedimientos_erp.sql", "estado_negocio.sql", "registrar_fuentes_e2e_neon.sql",
+        "crear_llaves_erp.sql", "crear_procedimientos_erp.sql", "estado_negocio.sql",
+        "instalar_reglas_flujo_neon.sql", "registrar_fuentes_e2e_neon.sql",
     ]
     assert sorted(p.name for p in SEEDS.glob("*.csv")) == ["criterios_cruce.csv", "palabras_gasto_bancario.csv"]
     assert sorted(p.name for p in MODELS.iterdir() if p.is_dir()) == ["erp", "neon"]
@@ -214,7 +215,9 @@ def test_every_model_declares_and_selects_its_primary_key(folder):
     for model, columns in COMPOSITE_KEYS[folder].items():
         block = schema.split(f"- name: {model}\n", 1)[1].split("\n  - name: ", 1)[0]
         assert "unique_combination" in block and f"columns: {columns}" in block, model
-    assert sum(1 for _ in MODELS.joinpath(folder).rglob("*.sql")) == len(PRIMARY_KEYS[folder]) + len(COMPOSITE_KEYS[folder])
+    models = {path.stem for path in MODELS.joinpath(folder).rglob("*.sql")}
+    side_effect_models = {"int_ejecutar_conciliacion"} if folder == "neon" else set()
+    assert models == set(PRIMARY_KEYS[folder]) | set(COMPOSITE_KEYS[folder]) | side_effect_models
 
 
 def test_erp_tables_have_natural_keys_in_the_database_and_in_dbt_tests():

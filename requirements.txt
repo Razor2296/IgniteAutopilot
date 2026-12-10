@@ -6,6 +6,7 @@ pyodbc>=5.1
 pywin32>=306
 
 # dev
+jinja2>=3.1.6
 pytest>=8
 pytest-asyncio>=0.24
 ruff>=0.6
