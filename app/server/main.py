@@ -32,7 +32,7 @@ from backend.integrations.notifier import EmailNotifier
 from backend.integrations.watchers import WatcherManager
 from backend.processors.agent import AgentRunner
 from backend.processors.brains import model_catalog
-from backend.tools.mcp_gateway import MCPGateway, OAUTH_NOT_SUPPORTED, is_oauth_probe
+from backend.tools.mcp_gateway import OAUTH_NOT_SUPPORTED, MCPGateway, is_oauth_probe
 from backend.tools.mcp_host import MCPHost
 from backend.tools.memory import MemoryStore
 from backend.voice.voice_processor import TranscriptionError, decode_audio, load_voice_note, save_voice_note, transcribe

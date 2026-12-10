@@ -78,7 +78,7 @@ async def test_extraction_is_cached_by_hash(env):
 
 
 @pytest.mark.asyncio
-async def test_reconcile_payments_refreshes_cached_invoice(env):
+async def test_reconcile_payments_refreshes_cached_invoice(env, reconciliation_sql):
     """An explicit reprocessing run calls Ignite again for the same invoice bytes."""
     ws, calls = env
     path = ws / "factura1.pdf"
@@ -141,7 +141,7 @@ async def test_extractions_preserve_documents_from_another_ledger_snapshot(env):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("invoice_first", [True, False])
-async def test_reconciliation_matches_counterpart_arriving_in_later_batch(env, invoice_first):
+async def test_reconciliation_matches_counterpart_arriving_in_later_batch(env, invoice_first, reconciliation_sql):
     """One-sided batches produce a report and match when the counterpart arrives later."""
     ws, calls = env
     invoice = ws / "factura.pdf"
@@ -170,7 +170,7 @@ async def test_reconciliation_matches_counterpart_arriving_in_later_batch(env, i
 
 
 @pytest.mark.asyncio
-async def test_reconcile_payments_writes_excel_report(env):
+async def test_reconcile_payments_writes_excel_report(env, reconciliation_sql):
     """An invoice and a statement that pays it produce a matched row in the Excel report (English unless asked for Spanish)."""
     ws, _ = env
     (ws / "factura.pdf").write_bytes(b"inv")
@@ -210,7 +210,7 @@ async def test_missing_cached_receipt_amount_is_recovered_from_label(env):
 
 
 @pytest.mark.asyncio
-async def test_reconcile_recovers_cached_receipt_and_matches_invoice(env):
+async def test_reconcile_recovers_cached_receipt_and_matches_invoice(env, reconciliation_sql):
     """A cached NO_ENCONTRADO amount recovered from the receipt text participates in matching."""
     ws, calls = env
     invoice = ws / "factura F001-123.txt"
@@ -238,7 +238,7 @@ async def test_reconcile_recovers_cached_receipt_and_matches_invoice(env):
 
 
 @pytest.mark.asyncio
-async def test_unreadable_receipt_is_listed_when_amount_cannot_be_recovered(env):
+async def test_unreadable_receipt_is_listed_when_amount_cannot_be_recovered(env, reconciliation_sql):
     """Receipts without a usable amount appear in the Excel instead of disappearing silently."""
     ws, _ = env
     invoice = ws / "factura.pdf"
@@ -268,7 +268,7 @@ async def test_unreadable_receipt_is_listed_when_amount_cannot_be_recovered(env)
 
 
 @pytest.mark.asyncio
-async def test_reconcile_payments_counts_identical_files_once(env):
+async def test_reconcile_payments_counts_identical_files_once(env, reconciliation_sql):
     """Copies in both input folders reuse extraction and do not duplicate report rows."""
     ws, calls = env
     invoices, payments = ws / "Facturas", ws / "Pagos"
@@ -293,7 +293,7 @@ async def test_reconcile_payments_counts_identical_files_once(env):
 
 
 @pytest.mark.asyncio
-async def test_manual_reconciliation_skips_confirmed_items_after_reexport(env, monkeypatch):
+async def test_manual_reconciliation_skips_confirmed_items_after_reexport(env, monkeypatch, reconciliation_sql):
     """A new export with the same business evidence does not confirm the same settlement twice."""
     ws, calls = env
     monkeypatch.setitem(INVOICE["row_1"], "RFC_Emisor", {"value": "20123456789"})
@@ -311,7 +311,7 @@ async def test_manual_reconciliation_skips_confirmed_items_after_reexport(env, m
 
 
 @pytest.mark.asyncio
-async def test_reconcile_payments_sends_review_candidates_to_foundry_and_reports_advice(env, monkeypatch):
+async def test_reconcile_payments_sends_review_candidates_to_foundry_and_reports_advice(env, monkeypatch, reconciliation_sql):
     """The local reconciliation path calls Foundry only for uncertain pairs and records advisory results in the report."""
     ws, _ = env
     invoice = ws / "factura F001-123.pdf"
@@ -343,7 +343,7 @@ async def test_reconcile_payments_sends_review_candidates_to_foundry_and_reports
 
 
 @pytest.mark.asyncio
-async def test_inbox_processes_new_files_once_and_registers_contracts(env):
+async def test_inbox_processes_new_files_once_and_registers_contracts(env, reconciliation_sql):
     """New inbox files are processed (contract registered, invoice + statement reconciled), then ignored."""
     ws, _ = env
     inbox = ws / "Entrada"

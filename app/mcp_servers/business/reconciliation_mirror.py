@@ -92,6 +92,25 @@ def _write_snapshot(cursor, run: dict, is_test: bool) -> None:
         raise RuntimeError("Azure SQL did not confirm the requested reconciliation snapshot.")
 
 
+def _commit_snapshots(runs: list[dict], *, is_test: bool) -> None:
+    """Write and verify an Azure batch before allowing the caller to acknowledge it in Neon.
+
+    Raises:
+        RuntimeError: The stored snapshot differs from the source.
+        ValueError: Azure returned malformed JSON.
+        pyodbc.Error: The connection, write, or commit failed.
+        AzureError: The Azure credential could not be obtained.
+    """
+    azure = _connect_azure()
+    try:
+        cursor = azure.cursor()
+        for run in runs:
+            _write_snapshot(cursor, run, is_test=is_test)
+        azure.commit()
+    finally:
+        azure.close()
+
+
 def publish_test_run(neon: psycopg.Connection, run_id: str) -> bool:
     """Mirror or re-verify one explicitly selected test by its existing run ID."""
     if pyodbc is None or not enabled():
@@ -110,12 +129,7 @@ def publish_test_run(neon: psycopg.Connection, run_id: str) -> bool:
         ).fetchone()
         if run is None:
             return False
-        azure = _connect_azure()
-        try:
-            _write_snapshot(azure.cursor(), run, is_test=True)
-            azure.commit()
-        finally:
-            azure.close()
+        _commit_snapshots([run], is_test=True)
         neon.execute(
             """update ignite_flow.reconciliation_runs set azure_mirror_pending = false
                where id = %s and es_prueba and mirror_version = %s""",
@@ -140,14 +154,7 @@ def publish_pending(neon: psycopg.Connection) -> None:
         ).fetchall()
         if not runs:
             return
-        azure = _connect_azure()
-        try:
-            cursor = azure.cursor()
-            for run in runs:
-                _write_snapshot(cursor, run, is_test=False)
-            azure.commit()
-        finally:
-            azure.close()
+        _commit_snapshots(runs, is_test=False)
         for run in runs:
             neon.execute(
                 """update ignite_flow.reconciliation_runs r set azure_mirror_pending = false

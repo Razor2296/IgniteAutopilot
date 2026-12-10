@@ -83,7 +83,7 @@ def test_installer_offers_english_and_spanish_and_hands_the_choice_to_the_app():
     assert languages.index('"english"') < languages.index('"spanish"')
     assert "ShowLanguageDialog=yes" in ISS and "UsePreviousLanguage=no" in ISS
     assert "install_language" in ISS and "ActiveLanguage = 'spanish'" in ISS
-    for key in ("AutostartTask", "StartupGroup", "InstallWebView2"):
+    for key in ("AutostartTask", "StartupGroup", "InstallWebView2", "DbtVenvStatus", "DbtVenvFailed"):
         assert f"english.{key}=" in ISS and f"spanish.{key}=" in ISS
 
 

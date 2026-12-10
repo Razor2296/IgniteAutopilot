@@ -5,6 +5,8 @@ sources:
     description: "Flujo de pagos compartido (Neon), escrito por Ignite Autopilot: correos, documentos, extracciones y conciliaciones."
     schema: ignite_flow
     tables:
+      - name: reconciliation_requests
+        description: "Short-lived input and output for a dbt reconciliation execution."
       - name: batches
         description: "Lotes (pilas de documentos procesados juntos)."
         columns:

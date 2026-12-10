@@ -3,6 +3,8 @@ version: 2
 # Primary key of every Neon model (unique + not_null); natural keys are enforced by Autopilot's DDL
 # (documents by sha256, messages by Message-ID, one extraction per document) and tested here too.
 models:
+  - name: int_ejecutar_conciliacion
+    description: "Executes business rules for one request and stores its result without creating a reporting relation."
   - name: int_flow_calidad_extraccion
     description: "Per-document validation of the extraction fields required for reconciliation."
     columns:

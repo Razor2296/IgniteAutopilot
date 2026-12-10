@@ -86,7 +86,7 @@
     "not_in_system": "not in your system",
     "rules": [
       [
-        "Amount equals an invoice total (tolerance 0.01 or 0.1%)",
+        "Amount equals an invoice total (tolerance {tolerance} or {relative_tolerance}%)",
         "+{score_amount}"
       ],
       [
@@ -98,7 +98,7 @@
         "+{score_party}"
       ],
       [
-        "Payment date inside the window (5 days before to 60 after the invoice)",
+        "Payment date inside the window ({days_before} days before to {days_after} after the invoice)",
         "+{score_date}"
       ],
       [
@@ -263,7 +263,7 @@
     "not_in_system": "no existe en tu sistema",
     "rules": [
       [
-        "Monto igual a un total de la factura (tolerancia 0.01 o 0.1 %)",
+        "Monto igual a un total de la factura (tolerancia {tolerance} o {relative_tolerance} %)",
         "+{score_amount}"
       ],
       [
@@ -275,7 +275,7 @@
         "+{score_party}"
       ],
       [
-        "Fecha de pago dentro de la ventana (5 días antes a 60 después de la factura)",
+        "Fecha de pago dentro de la ventana ({days_before} días antes a {days_after} después de la factura)",
         "+{score_date}"
       ],
       [

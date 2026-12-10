@@ -63,7 +63,7 @@ def test_filters_spam_missing_attachments_and_non_payment_mail():
     assert by_name.reject_reason is None
 
 
-def test_synthetic_e2e_sources_provide_match_and_foundry_review_cases(monkeypatch):
+def test_synthetic_e2e_sources_provide_match_and_foundry_review_cases(monkeypatch, reconciliation_sql):
     """The E2E sources include three deterministic matches and one deliberate human-review candidate."""
     fixtures = APP_DIR / "dbt_objects" / "seeds" / "conciliacion_pagos" / "neon"
     monkeypatch.setenv("AUTOPILOT_WORKSPACE_ROOTS", str(fixtures))
@@ -435,7 +435,7 @@ def test_the_cloud_node_leaves_local_sources_to_the_pc(monkeypatch):
     assert documents_server.unreachable_sources([erp]) == []
 
 
-def test_end_to_end_reconciliation_completes_batch_and_tracks_unusable_documents(tmp_path, monkeypatch):
+def test_end_to_end_reconciliation_completes_batch_and_tracks_unusable_documents(tmp_path, monkeypatch, reconciliation_sql):
     """A batch-specific run waits for no remote work, matches available evidence, and records a receipt missing its amount."""
     source = {"id": "source-1", "kind": "database", "location": "neon:payments.bank", "label": "Bank", "role": "payments"}
     invoice_doc = {"id": "doc-invoice", "file_name": "invoice.txt", "doc_kind": "factura", "rows": [{
@@ -463,7 +463,7 @@ def test_end_to_end_reconciliation_completes_batch_and_tracks_unusable_documents
                         runs.append((run, source_ids, matches, completed_document_ids)))
     monkeypatch.setattr(flow_store, "close_batch", lambda conn, batch_id, status: batches.append((batch_id, status)))
 
-    summary = asyncio.run(documents_server.reconcile_in_flow(FakeConn(), "batch-1", {"documents": {}}, language="en"))
+    summary = asyncio.run(documents_server.reconcile_in_flow(reconciliation_sql, "batch-1", {"documents": {}}, language="en"))
 
     assert "1 matched" in summary
     assert report.is_file()
@@ -483,12 +483,12 @@ def test_end_to_end_reconciliation_completes_batch_and_tracks_unusable_documents
     resent = {**invoice_doc, "id": "new-file-id", "file_name": "resent-invoice.pdf"}
     monkeypatch.setattr(flow_store, "reconcilable_documents", lambda conn, batch: [resent])
     monkeypatch.setattr(documents_server, "default_report", lambda language="": tmp_path / "resent.xlsx")
-    summary = asyncio.run(documents_server.reconcile_in_flow(FakeConn(), "batch-2", {"documents": {}}, language="en"))
+    summary = asyncio.run(documents_server.reconcile_in_flow(reconciliation_sql, "batch-2", {"documents": {}}, language="en"))
     assert "0 matched" in summary and "Already reconciled items skipped: 2." in summary
     assert runs[-1][2] == [] and runs[-1][3] == ["new-file-id"]
 
 
-def test_batch_reconciliation_never_cross_matches_unregistered_invoice_to_live_rows(tmp_path, monkeypatch):
+def test_batch_reconciliation_never_cross_matches_unregistered_invoice_to_live_rows(tmp_path, monkeypatch, reconciliation_sql):
     """A synthetic invoice outside the ERP cannot be matched to another registered invoice or bank movement."""
     source = {"id": "source-1", "kind": "database", "location": "neon:erp.invoices", "label": "ERP", "role": "invoices"}
     invoice_doc = {"id": "doc-invoice", "file_name": "test-invoice.txt", "doc_kind": "factura", "rows": [{
@@ -523,7 +523,7 @@ def test_batch_reconciliation_never_cross_matches_unregistered_invoice_to_live_r
                         runs.append((run, matches, completed_document_ids)))
     monkeypatch.setattr(flow_store, "close_batch", lambda *args: None)
 
-    asyncio.run(documents_server.reconcile_in_flow(FakeConn(), "batch-test", {"documents": {}}))
+    asyncio.run(documents_server.reconcile_in_flow(reconciliation_sql, "batch-test", {"documents": {}}))
 
     assert captured["invoices"] == []
     assert len(captured["payments"]) == 1 and captured["payments"][0].reference == "PAGO-FAC-TEST-900"
@@ -587,7 +587,7 @@ def test_unusable_documents_are_terminal_and_complete_the_batch(monkeypatch, tmp
     assert runs[0][1][0]["outcome"] == "unusable"
 
 
-def test_invoice_pdf_and_ubl_are_one_pending_invoice_without_payment(monkeypatch, tmp_path):
+def test_invoice_pdf_and_ubl_are_one_pending_invoice_without_payment(monkeypatch, tmp_path, reconciliation_sql):
     """Complete invoice-only batches and keep one outcome for paired PDF and UBL inputs."""
     documents = [
         {"id": suffix, "file_name": f"invoice.{suffix}", "doc_kind": "factura",
@@ -606,7 +606,8 @@ def test_invoice_pdf_and_ubl_are_one_pending_invoice_without_payment(monkeypatch
     monkeypatch.setattr(flow_store, "save_run", lambda conn, run, source_ids, matches, completed_document_ids=None:
                         runs.append((run, matches, completed_document_ids)))
 
-    asyncio.run(documents_server.reconcile_in_flow(FakeConn(), "batch-1", {"documents": {}}))
+    monkeypatch.setattr(flow_store, "matched_identities", lambda *args, **kwargs: (set(), set()))
+    asyncio.run(documents_server.reconcile_in_flow(reconciliation_sql, "batch-1", {"documents": {}}))
 
     run, matches, evaluated = runs[0]
     assert run["status"] == "done" and run["pending"] == 1
@@ -794,14 +795,14 @@ def test_upsert_document_copy_increments_hash_count_without_insert():
     assert "times_received = times_received + 1" in conn.statements[1][0].lower()
 
 
-def test_zero_total_invoices_are_listed_but_never_pending():
+def test_zero_total_invoices_are_listed_but_never_pending(reconciliation_sql):
     """A complete zero-total invoice has nothing to pay, unlike an incomplete extraction or an unpaid invoice."""
     zero = reconciliation.invoice_from_rows([{"Numero_Factura": "B54U-LKD2-D786", "Importe_Total": "0.00", "Subtotal": "0.00",
                                              "Moneda": "USD", "Emisor": "Supplier", "Fecha_Factura": "01/10/2025"}], "a")
     unknown = reconciliation.invoice_from_rows([{"Numero_Factura": "X-1", "Importe_Total": "", "Moneda": "USD"}], "b")
     due = reconciliation.invoice_from_rows([{"Numero_Factura": "EPK8-XXA4-D786", "Importe_Total": "0.24",
                                              "Moneda": "USD", "Emisor": "Supplier", "Fecha_Factura": "01/10/2025"}], "c")
-    assert zero.amounts == [0.0] and zero.no_charge and not unknown.amounts and not unknown.no_charge and not due.no_charge
+    assert zero.amounts == [0.0] and not unknown.amounts
     result = reconciliation.reconcile([zero, due], [reconciliation.Payment(99.0, None, "otro", "", "ingreso", "banco")])
     assert result["no_charge"] == [zero] and result["pending"] == [due]
     assert documents_server.key_fields("factura", [{"Numero_Factura": "B54U", "Importe_Total": "0.00"}], "a")["amount"] == 0.0

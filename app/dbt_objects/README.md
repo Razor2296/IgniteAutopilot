@@ -41,8 +41,11 @@ Two databases, each folder enabled only on its own target (one dbt run talks to 
 
 ### Run it
 
+The Windows installer runs `packaging/Install-DbtVenv.ps1` and creates this environment only when `dbt.exe` is missing.
+A source checkout can create the same folder by hand:
+
 ```powershell
-# once: dbt in its own venv (not in Autopilot's)
+# once, when the installer has not already created it: dbt in its own venv (not in Autopilot's)
 py -3.11 -m venv "$env:LOCALAPPDATA\IgniteAutopilot\dbt-venv"
 & "$env:LOCALAPPDATA\IgniteAutopilot\dbt-venv\Scripts\pip" install "dbt-core>=1.12,<1.13" "dbt-sqlserver>=1.12,<1.13" "dbt-postgres>=1.11"
 
@@ -53,6 +56,41 @@ sqlcmd -S . -E -C -I -i sql\conciliacion_pagos\02_ejemplo_nuevas_facturas.sql  #
 .\run_dbt.ps1 -Language es                                                    # report values in Spanish (English by default)
 .\run_dbt.ps1 -Command "docs generate"; .\run_dbt.ps1 -Target erp -Command "docs serve"   # lineage graph
 ```
+
+For each document reconciliation stage, the MCP stages its normalized inputs under a UUID,
+runs dbt and reads the results. A run with registered ERP invoices validates them first and
+then runs the payment cross. The same command applies to both stages:
+
+```text
+dbt run --target neon --select int_ejecutar_conciliacion --vars '{reconciliation_request_id: "<request UUID without hyphens>"}'
+```
+
+The model runs the SQL in a session private to that dbt invocation and writes the outcome to
+`ignite_flow.reconciliation_requests`. The MCP removes the handoff row after reading it and
+persists outcomes through the existing audit path. Each new request also purges abandoned handoffs older
+than the configured retention plus the dbt timeout, skipping rows that are locked. The cloud image includes
+the dbt CLI.
+Windows uses `dbt` on PATH or `%LOCALAPPDATA%\IgniteAutopilot\dbt-venv\Scripts\dbt.exe`
+with the PostgreSQL adapter installed. The installer creates that folder when the executable is missing.
+Business defaults are defined in `dbt_project.yml`.
+
+### Reprocess one invoice
+
+Preserve the existing `document_id`. When the extraction changes, the MCP updates its existing extraction row
+in place (SCD Type 1), then invokes dbt for that invoice. The extraction writer replaces embedded NUL characters
+with spaces before persisting text and JSONB in PostgreSQL. dbt computes the new outcome. The audit transaction
+writes the new run and marks prior results for that invoice as superseded. Both outcomes remain queryable.
+
+The local E2E used five original PDFs and the five original movements from the PEN test fixture. The initial
+batch and each manual reprocess matched at 100 points. The audit confirmed five stable document IDs, five
+superseded outcomes and five current outcomes. This verifies the local flow. The
+[deployment and migration sequence](../../docs/e2e-payment-flow.md#reconcile-one-existing-invoice) applies to shared environments.
+
+
+To run the Python reconciliation regressions locally, set `RECONCILIATION_TEST_DSN` to a
+disposable PostgreSQL database named `autopilot_test` on `127.0.0.1` and run
+`python -m pytest app/tests/unit/mcp_servers`. The SQL fixture runs the production model in a transaction and rolls it back. Put dbt with the PostgreSQL
+adapter on PATH to include the real CLI integration test.
 
 For the isolated synthetic reconciliation records, follow [`docs/e2e-payment-flow.md`](../../docs/e2e-payment-flow.md); the E2E seed command uses target `neon` only and writes to `autopilot_e2e`.
 

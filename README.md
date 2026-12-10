@@ -91,6 +91,20 @@ Approval policy: reads and reversible writes run on their own; destructive and e
 | Folders | 1 min | new or changed files in Downloads |
 | Health | 1 min | disk or RAM above threshold (6 h cooldown) |
 
+## Payment reconciliation and manual reprocessing
+
+For each reconciliation stage, Autopilot prepares the input and runs
+`dbt run --target neon --select int_ejecutar_conciliacion` with a request ID. The dbt project owns the ERP validation,
+matching criteria, scoring and business defaults. The MCP consumes the result, writes the audit and exports Excel.
+The cloud image includes dbt. On Windows the installer creates `%LOCALAPPDATA%\IgniteAutopilot\dbt-venv`
+when `dbt.exe` is missing and leaves an existing environment in place. Reconciliation also accepts `dbt` on PATH.
+See the [dbt project guide](app/dbt_objects/README.md).
+
+For a manual reprocess, Autopilot keeps the invoice's existing `document_id` and replaces its current extraction
+in place (SCD Type 1) when the extraction changes. dbt recalculates that invoice against eligible payments. The
+successful run supersedes the previous outcome and preserves it in the audit history. See the
+[single-invoice deployment and verification sequence](docs/e2e-payment-flow.md#reconcile-one-existing-invoice).
+
 ## What is tracked
 
 Every activity lands in `activity.db` (Actividad view) and in your email (`AUTOPILOT_USER_EMAIL`, sent through Gmail):

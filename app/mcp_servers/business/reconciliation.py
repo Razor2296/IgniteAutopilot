@@ -1,51 +1,81 @@
-"""Payment reconciliation: invoices (Ignite API Invoice_Standard rows) against payments.
-
-Payments come from bank statements (Bank_Statement rows), payment receipts (Payment_Receipt)
-or spreadsheets (xlsx/csv with date / amount / description / reference columns). Each
-invoice/payment pair is scored on amount, invoice number in the payment text, counterparty
-names and dates; pairs are assigned one-to-one from the best score down.
-"""
+"""Normalize payment evidence and run the reconciliation model through dbt."""
 
 import hashlib
 import json
 import logging
+import os
 import re
+import shutil
+import subprocess
 import unicodedata
+from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from decimal import Decimal
-from typing import Any
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any, TypeVar
+from uuid import uuid4
+
+import psycopg
+import yaml
+from psycopg.conninfo import conninfo_to_dict
+from psycopg.types.json import Jsonb
 
 from backend.core.module_config import module_value
+from backend.core.paths import APP_DIR, DATA_FOLDER_NAME, LOCAL_APPDATA_ENV
+from backend.core.settings import NO_WINDOW, database_url
+from mcp_servers.business import flow_store
 
 logger = logging.getLogger("autopilot.mcp.documents.reconciliation")
 
-SCORE_AMOUNT = module_value("reconciliation", "score_amount")
+DBT_PROJECT = APP_DIR / "dbt_objects"
+"""The bundled project that defines and runs document reconciliation."""
+
+REQUEST_SCHEMA_SQL = (DBT_PROJECT / "sql" / "conciliacion_pagos" / "reconciliation_requests.sql").read_text(encoding="utf-8")
+"""DDL for the short-lived reconciliation handoff, applied only when the table is missing."""
+
+DBT_TIMEOUT_SECONDS = module_value("reconciliation", "dbt_timeout_seconds")
+"""Maximum duration of one targeted dbt invocation."""
+
+DBT_REQUEST_RETENTION_HOURS = module_value("reconciliation", "dbt_request_retention_hours")
+"""Age at which an unattended reconciliation handoff may be purged."""
+
+DBT_RULES = yaml.safe_load((DBT_PROJECT / "dbt_project.yml").read_text(encoding="utf-8"))["vars"]
+"""Business configuration read by the report from the same project that calculates outcomes."""
+
+_Record = TypeVar("_Record")
+
+
+def dbt_score(key: str) -> int:
+    """Read a score from the dbt project for display in the workbook."""
+    return DBT_RULES["criterios_flujo"][key]
+
+
+SCORE_AMOUNT = dbt_score("score_amount")
 """Points when the payment amount matches one of the invoice totals."""
 
-SCORE_REFERENCE = module_value("reconciliation", "score_reference")
+SCORE_REFERENCE = dbt_score("score_reference")
 """Points when the invoice number appears in the payment description/reference."""
 
-SCORE_PARTY = module_value("reconciliation", "score_party")
+SCORE_PARTY = dbt_score("score_party")
 """Points when a counterparty name appears in the payment text."""
 
-SCORE_DATE = module_value("reconciliation", "score_date")
+SCORE_DATE = dbt_score("score_date")
 """Points when the payment date falls in the invoice's payment window."""
 
-PENALTY_DATE = module_value("reconciliation", "penalty_date")
+PENALTY_DATE = dbt_score("penalty_date")
 """Points removed when both dates are known and the payment is outside the window."""
 
-MATCH_THRESHOLD = module_value("reconciliation", "match_threshold")
+MATCH_THRESHOLD = dbt_score("match_threshold")
 """Minimum score to call a pair reconciled."""
 
-REVIEW_THRESHOLD = module_value("reconciliation", "review_threshold")
+REVIEW_THRESHOLD = dbt_score("review_threshold")
 """Pairs between this and MATCH_THRESHOLD are proposed for manual review."""
 
-HIGH_CONFIDENCE = module_value("reconciliation", "high_confidence")
+HIGH_CONFIDENCE = dbt_score("high_confidence")
 """Score from which a match is reported as high confidence."""
-
-NO_CHARGE_TOTAL = 0.005
-"""Invoices with a stated total below this have nothing to pay (usage invoices that round to 0.00)."""
 
 DATE_FORMATS = tuple(module_value("reconciliation", "date_formats"))
 """Accepted date formats, tried in order (day-first, as in Ignite API templates)."""
@@ -184,11 +214,6 @@ class Invoice:
     def total(self) -> float:
         """The largest candidate total (with tax when the invoice states it)."""
         return max(self.amounts) if self.amounts else 0.0
-
-    @property
-    def no_charge(self) -> bool:
-        """True when the invoice states a total and it is zero (nothing to collect)."""
-        return bool(self.amounts) and self.total < NO_CHARGE_TOTAL
 
 
 @dataclass
@@ -339,12 +364,6 @@ def currency_code(value: str) -> str:
     return explicit[1].upper() if explicit else ""
 
 
-def is_bank_charge(payment: Payment, keywords: list[str] | tuple[str, ...]) -> bool:
-    """True when a movement contains one of the configured bank-charge words (AUTOPILOT_BANK_CHARGE_KEYWORDS)."""
-    text = f" {fold(f'{payment.text} {payment.reference}')}"
-    return any(f" {fold(keyword).strip()}" in text for keyword in keywords if keyword.strip())
-
-
 def invoices_from_table(rows: list[list[Any]], source: str) -> list[Invoice]:
     """Turn an invoices table (first row with a number and a total column = header) into invoices, one per row.
 
@@ -376,51 +395,41 @@ def invoices_from_table(rows: list[list[Any]], source: str) -> list[Invoice]:
     return invoices
 
 
-def validate_invoices(extracted: list[Invoice], registered: list[Invoice], tolerance: float = 0.01) -> tuple[list[dict[str, Any]], list[Invoice]]:
-    """Cross extracted invoices with the ones registered in the user's system.
+def validate_invoices(extracted: list[Invoice], registered: list[Invoice], tolerance: float | None = None, *,
+                      conn: psycopg.Connection | None = None) -> tuple[list[dict[str, Any]], list[Invoice]]:
+    """Validate extracted invoices against the ERP through the dbt-installed rules.
 
-    Same number plus same total or same tax id = validated; same tax id and total with a misread number also
-    validates. Returns (validated pairs with reasons, extracted invoices not found in the registry).
+    Raises:
+        RuntimeError: Neon is not configured.
+        psycopg.Error: The dbt rules could not be executed.
     """
-    validated, missing, used = [], [], set()
-    for invoice in extracted:
-        best: tuple[int, int, list[str]] | None = None
-        for index, known in enumerate(registered):
-            if index in used:
-                continue
-            if invoice.currency and known.currency and currency_code(invoice.currency) != currency_code(known.currency):
-                continue
-            if invoice.tax_id and known.tax_id and compact(invoice.tax_id) != compact(known.tax_id):
-                continue
-            reasons = []
-            if len(compact(invoice.number)) >= 3 and compact(invoice.number) == compact(known.number):
-                reasons.append(REASON_NUMBER)
-            if any(abs(a - b) <= tolerance for a in invoice.amounts for b in known.amounts):
-                reasons.append(REASON_AMOUNT)
-            if invoice.tax_id and compact(invoice.tax_id) == compact(known.tax_id):
-                reasons.append(REASON_TAX_ID)
-            strong = REASON_NUMBER in reasons and len(reasons) >= 2 or {REASON_AMOUNT, REASON_TAX_ID} <= set(reasons)
-            if strong and (best is None or len(reasons) > len(best[2])):
-                best = (len(reasons), index, reasons)
-        if best is None:
-            missing.append(invoice)
-            continue
-        used.add(best[1])
-        validated.append({"extracted": invoice, "registered": registered[best[1]], "reasons": best[2]})
+    if not extracted or not registered:
+        return [], extracted.copy()
+    rows = _execute_dbt("validate", {
+        "invoices": _registry_rows(extracted), "registered": _registry_rows(registered), "tolerance": tolerance,
+    }, conn)
+    validated = [
+        {"extracted": extracted[row["extracted_index"]], "registered": registered[row["registered_index"]],
+         "reasons": row["reasons"]}
+        for row in rows if row["registered_index"] is not None
+    ]
+    missing = [extracted[row["extracted_index"]] for row in rows if row["registered_index"] is None]
     return validated, missing
+
+
+def _registry_rows(invoices: list[Invoice]) -> list[dict[str, Any]]:
+    """Serialize the invoice fields used by the ERP validation function."""
+    return [
+        {"idx": index, "number": compact(invoice.number), "tax_id": compact(invoice.tax_id),
+         "has_tax_id": bool(invoice.tax_id), "currency": currency_code(invoice.currency),
+         "has_currency": bool(invoice.currency), "amounts": invoice.amounts}
+        for index, invoice in enumerate(invoices)
+    ]
 
 
 def dedupe_payments(payments: list[Payment]) -> list[Payment]:
     """Drop repeated evidence of a payment with a reference, amount and date; first wins."""
-    seen: set[str] = set()
-    unique = []
-    for payment in payments:
-        key = payment_identity(payment)
-        if key and key in seen:
-            continue
-        seen.add(key)
-        unique.append(payment)
-    return unique
+    return _dedupe_by_identity(payments, payment_identity)
 
 
 def invoice_identity(invoice: Invoice) -> str:
@@ -448,40 +457,20 @@ def _fingerprint(*fields: str) -> str:
 
 def dedupe_invoices(invoices: list[Invoice]) -> list[Invoice]:
     """Retain the first copy of each consistent invoice, preserving uncertain ones."""
+    return _dedupe_by_identity(invoices, invoice_identity)
+
+
+def _dedupe_by_identity(records: list[_Record], identity: Callable[[_Record], str]) -> list[_Record]:
+    """Keep the first record with each usable identity and retain records without one."""
     seen: set[str] = set()
     unique = []
-    for invoice in invoices:
-        key = invoice_identity(invoice)
+    for record in records:
+        key = identity(record)
         if key and key in seen:
             continue
         seen.add(key)
-        unique.append(invoice)
+        unique.append(record)
     return unique
-
-
-def score(invoice: Invoice, payment: Payment, tolerance: float, days_window: int) -> tuple[int, list[str]]:
-    """Score how likely `payment` pays `invoice`; returns (score, reasons)."""
-    points, reasons = 0, []
-    if any(abs(amount - payment.amount) <= max(tolerance, amount * 0.001) for amount in invoice.amounts):
-        points += SCORE_AMOUNT
-        reasons.append(REASON_AMOUNT)
-    haystack = compact(f"{payment.text} {payment.reference}")
-    number = compact(invoice.number)
-    if len(number) >= 3 and number in haystack:
-        points += SCORE_REFERENCE
-        reasons.append(REASON_NUMBER)
-    party_words = {w for w in fold(f"{invoice.issuer} {invoice.receiver}").split() if len(w) >= 4}
-    if party_words and party_words & set(fold(payment.text).split()):
-        points += SCORE_PARTY
-        reasons.append(REASON_PARTY)
-    if invoice.issued and payment.paid:
-        if invoice.issued - timedelta(days=5) <= payment.paid <= invoice.issued + timedelta(days=days_window):
-            points += SCORE_DATE
-            reasons.append(REASON_DATE)
-        else:
-            points -= PENALTY_DATE
-            reasons.append(REASON_LATE)
-    return points, reasons
 
 
 def invoice_fields_complete(invoice: Invoice) -> bool:
@@ -489,70 +478,144 @@ def invoice_fields_complete(invoice: Invoice) -> bool:
     return not invoice.missing_required_fields and bool(invoice.amounts)
 
 
-def reconcile(invoices: list[Invoice], payments: list[Payment], tolerance: float = 0.01, days_window: int = 60,
+def reconcile(invoices: list[Invoice], payments: list[Payment], tolerance: float | None = None, days_window: int | None = None,
               today: date | None = None, allow_future: bool = False,
-              bank_charge_words: list[str] | tuple[str, ...] = ()) -> dict[str, list[dict[str, Any]]]:
-    """Match invoices and payments one-to-one; return matched, review, pending invoices, unidentified payments,
-    bank_charges (unmatched movements with one of `bank_charge_words`) and no_charge invoices (total 0.00: listed,
-    never pending nor matched).
+              bank_charge_words: list[str] | tuple[str, ...] | None = None, *,
+              conn: psycopg.Connection | None = None) -> dict[str, list[Any]]:
+    """Send normalized inputs to the dbt-installed Neon rules and hydrate their result.
 
-    A payment dated after `today` is never matched automatically (its pair goes to review) unless `allow_future`.
+    Raises:
+        RuntimeError: Neon is not configured.
+        psycopg.Error: The dbt rules could not be executed.
     """
-    today = today or date.today()
-    no_charge = [invoice for invoice in invoices if invoice.no_charge and invoice_fields_complete(invoice)]
-    invoices = [invoice for invoice in invoices if invoice not in no_charge]
-    pairs = []
-    invoice_candidates: dict[int, list[int]] = {}
-    payment_candidates: dict[int, list[int]] = {}
-    for i, invoice in enumerate(invoices):
-        if not invoice.amounts:
-            continue
-        for p, payment in enumerate(payments):
-            invoice_currency, payment_currency = currency_code(invoice.currency), currency_code(payment.currency)
-            if payment.direction == "ingreso" or (invoice_currency and payment_currency and invoice_currency != payment_currency):
-                continue
-            points, reasons = score(invoice, payment, tolerance, days_window)
-            if not allow_future and payment.paid and payment.paid > today:
-                reasons = [*reasons, FUTURE_PAYMENT_REASON]
-            if not invoice_fields_complete(invoice) or not payment.paid or not payment_currency or payment.direction not in ("egreso", "comprobante"):
-                reasons.append(MISSING_REQUIRED_FIELDS)
-            if points >= REVIEW_THRESHOLD:
-                exact_amount = any(round(amount, 2) == round(payment.amount, 2) for amount in invoice.amounts)
-                confirmable = (points >= MATCH_THRESHOLD and exact_amount and REASON_AMOUNT in reasons
-                               and (REASON_NUMBER in reasons or REASON_PARTY in reasons)
-                               and FUTURE_PAYMENT_REASON not in reasons and MISSING_REQUIRED_FIELDS not in reasons)
-                pairs.append((confirmable, points, i, p, reasons))
-                if confirmable:
-                    invoice_candidates.setdefault(i, []).append(points)
-                    payment_candidates.setdefault(p, []).append(points)
-    for index, (confirmable, points, i, p, reasons) in enumerate(pairs):
-        if confirmable and (max(invoice_candidates[i]) != points or invoice_candidates[i].count(points) != 1
-                            or max(payment_candidates[p]) != points or payment_candidates[p].count(points) != 1):
-            pairs[index] = (False, points, i, p, [*reasons, "ambiguous payment candidates"])
-    pairs.sort(key=lambda item: (item[0], item[1]), reverse=True)
-    used_invoices, used_payments = set(), set()
-    matched, review = [], []
-    for confirmable, points, i, p, reasons in pairs:
-        if i in used_invoices or p in used_payments:
-            continue
-        used_invoices.add(i)
-        used_payments.add(p)
-        entry = {"invoice": invoices[i], "payment": payments[p], "score": points, "reasons": reasons}
-        if confirmable:
-            entry["confidence"] = "high" if points >= HIGH_CONFIDENCE else "medium"
-            matched.append(entry)
-        else:
-            review.append(entry)
-    unmatched_invoices = [inv for i, inv in enumerate(invoices) if i not in used_invoices]
-    unmatched_payments = [pay for p, pay in enumerate(payments) if p not in used_payments]
-    pending = [inv for inv in unmatched_invoices if invoice_fields_complete(inv)]
-    leftover = [pay for pay in unmatched_payments if pay.direction == "ingreso" or (pay.paid and currency_code(pay.currency))]
-    incomplete = [{"invoice": inv} for inv in unmatched_invoices if not invoice_fields_complete(inv)] + [
-        {"payment": pay} for pay in unmatched_payments if pay.direction != "ingreso" and (not pay.paid or not currency_code(pay.currency))
+    result = {key: [] for key in ("matched", "review", "pending", "unidentified", "bank_charges", "no_charge", "incomplete")}
+    if not invoices and not payments:
+        return result
+    invoice_rows = [
+        {"idx": index, "amounts": invoice.amounts, "rounded_amounts": [round(amount, 2) for amount in invoice.amounts],
+         "number": compact(invoice.number), "parties": fold(f"{invoice.issuer} {invoice.receiver}").split(),
+         "issued": invoice.issued.isoformat() if invoice.issued else None, "currency": currency_code(invoice.currency),
+         "missing_required_fields": invoice.missing_required_fields}
+        for index, invoice in enumerate(invoices)
     ]
-    bank_charges = [pay for pay in leftover if is_bank_charge(pay, bank_charge_words)]
-    unidentified = [pay for pay in leftover if not is_bank_charge(pay, bank_charge_words)]
-    logger.info("Reconciliation: %d matched, %d review, %d pending, %d unidentified, %d bank charges, %d no charge",
-                len(matched), len(review), len(pending), len(unidentified), len(bank_charges), len(no_charge))
-    return {"matched": matched, "review": review, "pending": pending, "unidentified": unidentified,
-            "bank_charges": bank_charges, "no_charge": no_charge, "incomplete": incomplete}
+    payment_rows = [
+        {"idx": index, "amount": payment.amount, "rounded_amount": round(payment.amount, 2),
+         "search_reference": compact(f"{payment.text} {payment.reference}"),
+         "search_text": fold(f"{payment.text} {payment.reference}"), "words": fold(payment.text).split(),
+         "paid": payment.paid.isoformat() if payment.paid else None, "currency": currency_code(payment.currency),
+         "direction": payment.direction}
+        for index, payment in enumerate(payments)
+    ]
+    keywords = [fold(word).strip() for word in bank_charge_words if word.strip()] if bank_charge_words is not None else None
+    rows = _execute_dbt("match", {
+        "invoices": invoice_rows, "payments": payment_rows, "tolerance": tolerance, "days_window": days_window,
+        "as_of": (today or date.today()).isoformat(), "allow_future": allow_future, "bank_keywords": keywords,
+    }, conn)
+    for row in rows:
+        outcome = row["outcome"]
+        invoice_index, payment_index = row["invoice_index"], row["payment_index"]
+        references = {}
+        if invoice_index is not None:
+            references["invoice"] = invoices[invoice_index]
+        if payment_index is not None:
+            references["payment"] = payments[payment_index]
+        if outcome in ("matched", "review"):
+            references.update(score=row["score"], reasons=row["reasons"])
+            if outcome == "matched":
+                references["confidence"] = row["confidence"]
+            result[outcome].append(references)
+        elif outcome == "incomplete":
+            result[outcome].append(references)
+        else:
+            result[outcome].append(next(iter(references.values())))
+    return result
+
+
+def _run_dbt_model(request_id: str) -> None:
+    """Run only the request model, with separate artifacts for concurrent invocations.
+
+    Raises:
+        RuntimeError: dbt is absent, is unconfigured, or cannot complete the request.
+    """
+    executable = shutil.which("dbt")
+    if not executable and os.name == "nt":
+        local = Path(os.getenv(LOCAL_APPDATA_ENV) or Path.home()) / DATA_FOLDER_NAME / "dbt-venv" / "Scripts" / "dbt.exe"
+        if local.is_file():
+            executable = str(local)
+    url = database_url()
+    if not executable or not url:
+        raise RuntimeError("The reconciliation dbt executable or Neon connection is unavailable.")
+
+    try:
+        options = conninfo_to_dict(url)
+        env = os.environ.copy()
+        env.update({
+            "DBT_NEON_HOST": options["host"], "DBT_NEON_USER": options["user"],
+            "DBT_NEON_PASSWORD": options.get("password", ""), "DBT_NEON_DBNAME": options["dbname"],
+            "DBT_NEON_PORT": options.get("port", "5432"), "DBT_NEON_SSLMODE": options.get("sslmode", "require"),
+            "DBT_SEND_ANONYMOUS_USAGE_STATS": "false",
+        })
+        with TemporaryDirectory(prefix="autopilot-dbt-") as artifacts:
+            completed = subprocess.run(
+                [executable, "run", "--target", "neon", "--threads", "1", "--select", "int_ejecutar_conciliacion",
+                 "--project-dir", str(DBT_PROJECT), "--profiles-dir", str(DBT_PROJECT),
+                 "--target-path", artifacts, "--log-path", artifacts, "--vars", f"reconciliation_request_id: '{request_id}'"],
+                env=env, capture_output=True, timeout=DBT_TIMEOUT_SECONDS, check=False, creationflags=NO_WINDOW,
+            )
+    except (OSError, KeyError, psycopg.Error, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError("The reconciliation dbt process could not complete.") from exc
+    if completed.returncode:
+        logger.error("dbt reconciliation request %s exited with code %d", request_id, completed.returncode)
+        raise RuntimeError("The reconciliation dbt model failed.")
+
+
+def _purge_stale_dbt_requests(database: psycopg.Connection) -> None:
+    """Remove expired handoffs while skipping rows still locked by another writer."""
+    try:
+        with database.transaction():
+            database.execute(
+                """delete from ignite_flow.reconciliation_requests
+                   where id in (
+                       select id from ignite_flow.reconciliation_requests
+                       where created_at < now() - make_interval(hours => %s, secs => %s)
+                       for update skip locked
+                   )""",
+                (DBT_REQUEST_RETENTION_HOURS, DBT_TIMEOUT_SECONDS),
+            )
+    except psycopg.Error as exc:
+        logger.warning("Could not purge expired reconciliation requests (%s)", type(exc).__name__)
+
+
+def _execute_dbt(operation: str, payload: dict[str, Any], conn: psycopg.Connection | None = None) -> list[dict[str, Any]]:
+    """Stage normalized inputs and read the result written by dbt.
+
+    Raises:
+        RuntimeError: dbt failed or did not write the result.
+        psycopg.Error: The request or its result could not be accessed.
+    """
+    request_id = uuid4()
+    with nullcontext(conn) if conn is not None else flow_store.connect() as database:
+        insert = "insert into ignite_flow.reconciliation_requests (id, operation, payload) values (%s, %s, %s)"
+        params = (request_id, operation, Jsonb(payload))
+        try:
+            database.execute(insert, params)
+        except (psycopg.errors.UndefinedTable, psycopg.errors.InvalidSchemaName):
+            logger.info("Initializing the dbt reconciliation request table")
+            with database.transaction(), database.cursor() as cursor:
+                cursor.execute("select pg_advisory_xact_lock(hashtext('ignite_flow.reconciliation_requests'))")
+                cursor.execute(REQUEST_SCHEMA_SQL)
+            database.execute(insert, params)
+        try:
+            _purge_stale_dbt_requests(database)
+            _run_dbt_model(request_id.hex)
+            row = database.execute(
+                "select result from ignite_flow.reconciliation_requests where id = %s", (request_id,),
+            ).fetchone()
+            if row is None or row["result"] is None:
+                raise RuntimeError("dbt did not write a reconciliation result.")
+            return row["result"]
+        finally:
+            try:
+                database.execute("delete from ignite_flow.reconciliation_requests where id = %s", (request_id,))
+            except psycopg.Error as exc:
+                logger.warning("Could not clean reconciliation request %s (%s)", request_id, type(exc).__name__)

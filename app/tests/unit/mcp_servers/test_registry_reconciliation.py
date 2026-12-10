@@ -46,7 +46,7 @@ def test_invoices_from_an_erp_view():
         reconciliation.invoices_from_table([["fecha", "monto"], ["01/11/2026", "10"]], "x")
 
 
-def test_extracted_invoices_are_validated_against_the_registry():
+def test_extracted_invoices_are_validated_against_the_registry(reconciliation_sql):
     """Number + total (or RUC) confirms; RUC + total confirms a misread number; anything else is not registered."""
     registered = reconciliation.invoices_from_table(ERP_VIEW, "ERP")
     exact = reconciliation.Invoice("F001-000777", None, "Ferreteria", "", "20123456789", "PEN", [1250.40], "mail-a")
@@ -69,13 +69,13 @@ def test_voucher_and_bank_movement_of_one_transfer_count_once():
     assert len(reconciliation.dedupe_payments(unique + [no_reference])) == 4
 
 
-def test_erp_and_bank_reconcile_with_every_outcome():
+def test_erp_and_bank_reconcile_with_every_outcome(reconciliation_sql):
     """ERP invoices vs bank movements: matched by reference, matched by amount and supplier, pending, and the account
     maintenance commission as a bank charge (outgoing, as the view states), not an unidentified payment."""
     invoices = reconciliation.invoices_from_table(ERP_VIEW, "ERP")
     payments = reconciliation.payments_from_table(BANK_VIEW, "banco")
     assert {p.direction for p in payments} == {"egreso"}
-    result = reconciliation.reconcile(invoices, payments, today=TODAY, bank_charge_words=get_settings().bank_charge_keywords)
+    result = reconciliation.reconcile(invoices, payments, today=TODAY, bank_charge_words=get_settings().bank_charge_keywords or None)
     matched = {m["invoice"].number: (m["confidence"], m["score"]) for m in result["matched"]}
     assert matched == {"F001-000888": ("high", 100), "F002-004512": ("medium", 65)}
     assert [i.number for i in result["pending"]] == ["F001-000777"]
@@ -90,7 +90,7 @@ def test_direction_comes_from_the_column_when_there_is_one():
     assert [p.direction for p in reconciliation.payments_from_table([r[:3] for r in rows], "b")] == ["ingreso", "egreso", "ingreso"]
 
 
-def test_future_dated_payments_go_to_review_unless_allowed():
+def test_future_dated_payments_go_to_review_unless_allowed(reconciliation_sql):
     """A payment dated after today never confirms a match automatically; the rule can be lifted on request."""
     invoice = reconciliation.Invoice("F001-000901", date(2026, 11, 5), "Distribuidora Andina SAC", "", "", "PEN", [590.0], "ERP")
     payment = reconciliation.Payment(590.0, date(2026, 11, 7), "PAGO F001-000901 ANDINA", "7790345", "egreso", "banco", currency="PEN")
@@ -100,27 +100,28 @@ def test_future_dated_payments_go_to_review_unless_allowed():
     assert [m["invoice"].number for m in allowed["matched"]] == ["F001-000901"]
 
 
-def test_bank_charges_are_recognized_by_the_configured_words(monkeypatch):
-    """Commissions, maintenance, ITF, fees and interest (AUTOPILOT_BANK_CHARGE_KEYWORDS) are bank charges; a supplier
-    transfer is not; the word list is configuration, not code."""
-    def pay(text: str) -> reconciliation.Payment:
-        """A movement with this description."""
-        return reconciliation.Payment(10.0, None, text, "", "egreso", "b")
-
-    words = get_settings().bank_charge_keywords
-    assert all(reconciliation.is_bank_charge(pay(t), words) for t in ("COMISION MANTENIMIENTO DE CUENTA", "ITF 0.005%", "Intereses por sobregiro"))
-    assert not reconciliation.is_bank_charge(pay("TRANSF. A DISTRIBUIDORA ANDINA SAC"), words)
-    assert not reconciliation.is_bank_charge(pay("COMISION"), [])
+def test_bank_charges_are_recognized_by_the_configured_words(monkeypatch, reconciliation_sql):
+    """Recognize configured bank charges and keep unrelated movements unidentified."""
+    charges = [
+        reconciliation.Payment(10.0, TODAY, text, "", "egreso", "b", currency="PEN")
+        for text in ("COMISION MANTENIMIENTO DE CUENTA", "ITF 0.005%", "Intereses por sobregiro")
+    ]
+    transfer = reconciliation.Payment(10.0, TODAY, "TRANSF. A DISTRIBUIDORA ANDINA SAC", "", "egreso", "b", currency="PEN")
+    result = reconciliation.reconcile([], charges + [transfer])
+    assert result["bank_charges"] == charges and result["unidentified"] == [transfer]
+    assert reconciliation.reconcile([], charges, bank_charge_words=[])["unidentified"] == charges
     monkeypatch.setenv("AUTOPILOT_BANK_CHARGE_KEYWORDS", "seguro desgravamen")
     get_settings.cache_clear()
-    assert reconciliation.is_bank_charge(pay("SEGURO DESGRAVAMEN NOV"), get_settings().bank_charge_keywords)
+    insurance = reconciliation.Payment(10.0, TODAY, "SEGURO DESGRAVAMEN NOV", "", "egreso", "b", currency="PEN")
+    result = reconciliation.reconcile([], [insurance], bank_charge_words=get_settings().bank_charge_keywords or None)
+    assert result["bank_charges"] == [insurance]
 
 
-def test_report_is_english_with_scores_and_criteria_and_spanish_on_request(tmp_path):
+def test_report_is_english_with_scores_and_criteria_and_spanish_on_request(tmp_path, reconciliation_sql):
     """The workbook carries the numeric score, the reasons and a Criteria sheet; Spanish only when asked for."""
     invoices = reconciliation.invoices_from_table(ERP_VIEW, "ERP")
     result = reconciliation.reconcile(invoices, reconciliation.payments_from_table(BANK_VIEW, "banco"), today=TODAY,
-                                      bank_charge_words=get_settings().bank_charge_keywords)
+                                      bank_charge_words=get_settings().bank_charge_keywords or None)
     book = openpyxl.load_workbook(documents_server.write_report(result, tmp_path / "en.xlsx", language="en"))
     assert book.sheetnames == ["Executive summary", "Matched", "Review", "Pending invoices", "Unidentified payments", "Bank charges", "Criteria"]
     header = [c.value for c in book["Matched"][1]]

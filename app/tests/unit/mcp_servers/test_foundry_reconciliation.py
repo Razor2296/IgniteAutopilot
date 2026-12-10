@@ -50,7 +50,7 @@ def test_build_cases_minimizes_fields_and_keeps_document_ids_local():
         assert private_value not in serialized
 
 
-def test_synthetic_amount_mismatch_enters_review_and_builds_foundry_case():
+def test_synthetic_amount_mismatch_enters_review_and_builds_foundry_case(reconciliation_sql):
     """The E2E review fixture scores into the deterministic review band without becoming an automatic match."""
     invoice = reconciliation.Invoice(
         number="FAC-2026-004", issued=date(2026, 11, 25), issuer="Servicios de Revisión E2E S.A.C.",

@@ -128,16 +128,22 @@ REPORT_LANGUAGES = tuple(module_value("documents_server", "report_languages"))
 
 
 
-def report_texts(texts: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """Report texts (config/reports/reconciliation.json) with the configured scores written into the Criteria rows."""
+def report_texts(texts: dict[str, dict[str, Any]], tolerance: float | None = None,
+                 days_window: int | None = None) -> dict[str, dict[str, Any]]:
+    """Format the workbook criteria with the dbt defaults and request overrides."""
+    defaults = reconciliation.DBT_RULES
     scores = {
+        "tolerance": defaults["tolerancia_monto"] if tolerance is None else tolerance,
+        "relative_tolerance": defaults["tolerancia_relativa_flujo"] * 100,
+        "days_before": defaults["ventana_dias_antes"],
+        "days_after": defaults["ventana_dias_despues"] if days_window is None else days_window,
         "score_amount": reconciliation.SCORE_AMOUNT, "score_reference": reconciliation.SCORE_REFERENCE,
         "score_party": reconciliation.SCORE_PARTY, "score_date": reconciliation.SCORE_DATE, "penalty_date": reconciliation.PENALTY_DATE,
         "match_threshold": reconciliation.MATCH_THRESHOLD, "match_threshold_below": reconciliation.MATCH_THRESHOLD - 1,
         "review_threshold": reconciliation.REVIEW_THRESHOLD, "high_confidence": reconciliation.HIGH_CONFIDENCE,
     }
     for text in texts.values():
-        text["rules"] = [[label, value.format(**scores)] for label, value in text["rules"]]
+        text["rules"] = [[label.format(**scores), value.format(**scores)] for label, value in text["rules"]]
     return texts
 
 
@@ -416,21 +422,33 @@ def ledger_payments(entries: list[dict[str, Any]]) -> list[reconciliation.Paymen
     """Payments from ledger entries (statements, receipts and payment spreadsheets)."""
     payments: list[reconciliation.Payment] = []
     for entry in entries:
-        kind = entry.get("type")
+        if entry.get("type") not in ("estado_cuenta", "comprobante_pago", "pagos_excel"):
+            continue
         try:
-            if kind == "estado_cuenta":
-                found = reconciliation.payments_from_statement(entry.get("rows") or [], entry["name"])
-            elif kind == "comprobante_pago":
-                found = reconciliation.payments_from_receipt(entry.get("rows") or [], entry["name"])
-            elif kind == "pagos_excel":
-                found = reconciliation.payments_from_table(entry.get("table") or [], entry["name"])
-            else:
-                continue
+            payments.extend(_document_payments(
+                entry.get("type"), entry.get("rows") or [], entry["name"], entry.get("sha", ""), entry.get("table") or [],
+            ))
         except ValueError as exc:
             logger.warning("Payments not read from %s: %s", entry.get("name"), exc)
-            continue
-        fingerprint_payments(found, entry.get("sha", ""), single_receipt=kind == "comprobante_pago")
-        payments.extend(found)
+    return payments
+
+
+def _document_payments(kind: str | None, rows: list[dict[str, Any]], label: str, sha256: str,
+                       table: list[list[Any]] | None = None) -> list[reconciliation.Payment]:
+    """Parse payment evidence and preserve its identity across both document flows.
+
+    Raises:
+        ValueError: The spreadsheet does not have a usable amount column.
+    """
+    if kind == "estado_cuenta":
+        payments = reconciliation.payments_from_statement(rows, label)
+    elif kind == "comprobante_pago":
+        payments = reconciliation.payments_from_receipt(rows, label)
+    elif kind == "pagos_excel":
+        payments = reconciliation.payments_from_table(table if table is not None else [row.get("_row", []) for row in rows], label)
+    else:
+        return []
+    fingerprint_payments(payments, sha256, single_receipt=kind == "comprobante_pago")
     return payments
 
 
@@ -466,7 +484,8 @@ def say_all(language: str, words: list[str]) -> str:
 
 
 def write_report(result: dict[str, list[Any]], target: Path, validation: tuple[list[dict[str, Any]], list[Any]] | None = None,
-                 language: str = "", foundry_result: dict[str, Any] | None = None) -> Path:
+                 language: str = "", foundry_result: dict[str, Any] | None = None, *,
+                 tolerance: float | None = None, days_window: int | None = None) -> Path:
     """Write the reconciliation to an Excel workbook (matched, review, pending invoices, unidentified payments, bank charges,
     no amount due, criteria, plus validation when extracted invoices were crossed with the user's registered invoices).
     English unless `language` is 'es'."""
@@ -499,7 +518,10 @@ def write_report(result: dict[str, list[Any]], target: Path, validation: tuple[l
     if result.get("unusable"):
         sheets[names["needs_data"]] = (text["needs_data_header"],
                                         [[item["file_name"], item["doc_kind"], item["reason"]] for item in result["unusable"]])
-    sheets[names["rules"]] = (text["rules_header"], text["rules"])
+    rules = text["rules"]
+    if tolerance is not None or days_window is not None:
+        rules = report_texts(config_json("reports/reconciliation.json"), tolerance, days_window)[lang]["rules"]
+    sheets[names["rules"]] = (text["rules_header"], rules)
     if validation is not None:
         validated, missing = validation
         sheets[names["validation"]] = (
@@ -667,7 +689,7 @@ def summarize(result: dict[str, list[Any]], report: Path, validation: tuple[list
     return "\n".join(lines)
 
 
-async def run_reconciliation(entries: list[dict[str, Any]], output: Path, tolerance: float, days_window: int,
+async def run_reconciliation(entries: list[dict[str, Any]], output: Path, tolerance: float | None, days_window: int | None,
                              language: str = "", settled: dict[str, list[str]] | None = None, check_shared: bool = False,
                              *, write_output: bool = True,
                              ) -> tuple[dict[str, list[Any]], Path, dict[str, Any]]:
@@ -697,14 +719,24 @@ async def run_reconciliation(entries: list[dict[str, Any]], output: Path, tolera
     already_paid = [item for item in payments if reconciliation.payment_identity(item) in settled_payments]
     invoices = [invoice for invoice in invoices if reconciliation.invoice_identity(invoice) not in settled_invoices]
     payments = [payment for payment in payments if reconciliation.payment_identity(payment) not in settled_payments]
-    result = reconciliation.reconcile(invoices, payments, tolerance, days_window, bank_charge_words=get_settings().bank_charge_keywords)
+    try:
+        result = await asyncio.to_thread(
+            reconciliation.reconcile, invoices, payments, tolerance, days_window,
+            bank_charge_words=get_settings().bank_charge_keywords or None,
+        )
+    except (psycopg.Error, RuntimeError) as exc:
+        logger.warning("Could not run the Neon reconciliation rules (%s)", type(exc).__name__)
+        raise ToolError("Payment reconciliation could not reach the rules in Neon.") from exc
     result["already_settled"] = already_settled + already_paid
     result["unusable"] = unreadable_receipts + incomplete_reconciliation_items(result, language=language)
     cases = foundry_reconciliation.build_cases(result["review"], {})
     foundry_result = {"status": "not_applicable", "agent": "", "recommendations": []}
     if cases:
         foundry_result = await asyncio.to_thread(foundry_reconciliation.review_candidates, cases)
-    report = write_report(result, output, language=language, foundry_result=foundry_result) if write_output else output
+    report = output
+    if write_output:
+        report = write_report(result, output, language=language, foundry_result=foundry_result,
+                              tolerance=tolerance, days_window=days_window)
     return result, report, foundry_result
 
 
@@ -794,10 +826,11 @@ def mirror_reconciliation_test(run_id: str) -> bool:
 
 async def export_saved_reconciliation(run_id: str, result: dict[str, list[Any]], report: Path, language: str,
                                       foundry: dict[str, Any],
-                                      validation: tuple[list[dict[str, Any]], list[Any]] | None = None) -> None:
+                                      validation: tuple[list[dict[str, Any]], list[Any]] | None = None, *,
+                                      tolerance: float | None = None, days_window: int | None = None) -> None:
     """Export the committed results before marking the run eligible for mirroring."""
     try:
-        write_report(result, report, validation, language, foundry_result=foundry)
+        write_report(result, report, validation, language, foundry_result=foundry, tolerance=tolerance, days_window=days_window)
     except ToolError as exc:
         raise ToolError(f"Run {run_id} was saved in Neon, but its Excel export failed: {exc}") from exc
     try:
@@ -807,8 +840,8 @@ async def export_saved_reconciliation(run_id: str, result: dict[str, list[Any]],
         raise ToolError(f"Run {run_id} and its Excel report were saved. Neon could not queue the Azure SQL mirror.") from exc
 
 
-async def reconcile_payment_test(label: str, invoices: list[str], payments: list[str], output_path: str, tolerance: float,
-                                 days_window: int, language: str, refresh_extractions: bool, request_id: str = "") -> str:
+async def reconcile_payment_test(label: str, invoices: list[str], payments: list[str], output_path: str, tolerance: float | None,
+                                 days_window: int | None, language: str, refresh_extractions: bool, request_id: str = "") -> str:
     """Run a file-scoped test with a Neon audit record and Azure SQL mirror status."""
     if not invoices or not payments:
         raise ToolError("Provide explicit invoice and payment inputs for a reconciliation test.")
@@ -820,7 +853,10 @@ async def reconcile_payment_test(label: str, invoices: list[str], payments: list
     if not invoice_paths or not payment_paths:
         raise ToolError("The test requires supported files on both input lists.")
     manifest = [[file_hash(path) for path in paths] for paths in (invoice_paths, payment_paths)]
-    fingerprint = hashlib.sha256(json.dumps([label, manifest, tolerance, days_window, refresh_extractions]).encode()).hexdigest()
+    defaults = reconciliation.DBT_RULES
+    parameters = [tolerance if tolerance is not None else defaults["tolerancia_monto"],
+                  days_window if days_window is not None else defaults["ventana_dias_despues"]]
+    fingerprint = hashlib.sha256(json.dumps([label, manifest, *parameters, refresh_extractions]).encode()).hexdigest()
     try:
         recorded = await asyncio.to_thread(flow_store.start_reconciliation_test, run_id, redact(label)[0],
                                            [redact(path.name)[0] for path in payment_paths], fingerprint)
@@ -867,7 +903,7 @@ async def reconcile_payment_test(label: str, invoices: list[str], payments: list
     except (psycopg.Error, RuntimeError) as exc:
         logger.error("Cannot save reconciliation test results for %s (%s)", run_id, type(exc).__name__)
         raise ToolError(f"Test {run_id} is incomplete: its results could not be confirmed in Neon.") from exc
-    await export_saved_reconciliation(run_id, result, report, language, foundry)
+    await export_saved_reconciliation(run_id, result, report, language, foundry, tolerance=tolerance, days_window=days_window)
     summary = summarize(result, report, language=language, foundry_status=foundry["status"], foundry_agent=foundry["agent"])
     mirrored = await asyncio.to_thread(mirror_reconciliation_test, run_id)
     return f"{summary}\n{text['test_recorded'].format(run_id=run_id)}\n{text['test_mirrored' if mirrored else 'test_mirror_pending']}"
@@ -887,7 +923,7 @@ async def retry_reconciliation_test_mirror(run_id: str) -> str:
 
 @server.tool(annotations=REVERSIBLE_WRITE)
 async def reconcile_payments(invoices: list[str] | None = None, payments: list[str] | None = None, output_path: str = "",
-                             tolerance: float = 0.01, days_window: int = 60, language: str = "",
+                             tolerance: float | None = None, days_window: int | None = None, language: str = "",
                              refresh_extractions: bool = False, test_label: str = "", test_run_id: str = "") -> str:
     """Reconcile invoices against payments and write an Excel report.
 
@@ -1603,32 +1639,24 @@ async def _reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, 
             else:
                 unusable.append({"document_id": str(doc["id"]), "file_name": doc["file_name"], "doc_kind": doc["doc_kind"],
                                  "reason": "No readable invoice total was extracted."})
-        elif doc["doc_kind"] == "estado_cuenta":
-            found = reconciliation.payments_from_statement(rows, label)
-            fingerprint_payments(found, doc.get("sha256", ""))
-            payments.extend(found)
-            if not found:
-                unusable.append({"document_id": str(doc["id"]), "file_name": doc["file_name"], "doc_kind": doc["doc_kind"],
-                                 "reason": "No payment movements with readable amounts were extracted."})
-        elif doc["doc_kind"] == "comprobante_pago":
-            found = reconciliation.payments_from_receipt(rows, label)
-            fingerprint_payments(found, doc.get("sha256", ""), single_receipt=True)
-            payments.extend(found)
-            if not found:
-                unusable.append({"document_id": str(doc["id"]), "file_name": doc["file_name"], "doc_kind": doc["doc_kind"],
-                                 "reason": "No readable Monto_Total was extracted from this receipt."})
-        elif doc["doc_kind"] == "pagos_excel":
+        elif doc["doc_kind"] in ("estado_cuenta", "comprobante_pago", "pagos_excel"):
+            reasons = {
+                "estado_cuenta": "No payment movements with readable amounts were extracted.",
+                "comprobante_pago": "No readable Monto_Total was extracted from this receipt.",
+                "pagos_excel": "No payment rows with readable amounts were extracted.",
+            }
             try:
-                found = reconciliation.payments_from_table([r.get("_row", []) for r in rows], label)
-                fingerprint_payments(found, doc.get("sha256", ""))
+                found = _document_payments(doc["doc_kind"], rows, label, doc.get("sha256", ""))
                 payments.extend(found)
-                if not found:
-                    unusable.append({"document_id": str(doc["id"]), "file_name": doc["file_name"], "doc_kind": doc["doc_kind"],
-                                     "reason": "No payment rows with readable amounts were extracted."})
+                reason = reasons[doc["doc_kind"]]
             except ValueError as exc:
+                if doc["doc_kind"] != "pagos_excel":
+                    raise
                 logger.info("Payment table %s skipped: %s", label, exc)
+                found, reason = [], str(exc)
+            if not found:
                 unusable.append({"document_id": str(doc["id"]), "file_name": doc["file_name"], "doc_kind": doc["doc_kind"],
-                                 "reason": str(exc)})
+                                 "reason": reason})
     source_ids: dict[str, str] = {}
     registered: list[reconciliation.Invoice] = []
     source_payments: list[reconciliation.Payment] = []
@@ -1660,7 +1688,11 @@ async def _reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, 
     registered = reconciliation.dedupe_invoices(registered)
     has_invoice_source = any(source.get("role") == "invoices" for source in sources)
     batch_has_invoices = bool(invoices) or bool(target)
-    validated, not_registered = reconciliation.validate_invoices(invoices, registered) if has_invoice_source and batch_has_invoices else ([], [])
+    validated, not_registered = [], []
+    if has_invoice_source and batch_has_invoices:
+        validated, not_registered = await asyncio.to_thread(
+            reconciliation.validate_invoices, invoices, registered, conn=conn,
+        )
     if has_invoice_source and batch_has_invoices:
         for pair in validated:
             labels[pair["registered"].source] = labels.get(pair["extracted"].source, "")
@@ -1699,8 +1731,10 @@ async def _reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, 
         (already_paid if settled else new_payments).append(payment)
     if target and already_settled:
         raise ToolError("A different invoice already holds this settlement. The existing reconciliation was preserved.")
-    result = reconciliation.reconcile(new_invoices, new_payments, 0.01, 60, allow_future=allow_future,
-                                      bank_charge_words=get_settings().bank_charge_keywords)
+    result = await asyncio.to_thread(
+        reconciliation.reconcile, new_invoices, new_payments, conn=conn, allow_future=allow_future,
+        bank_charge_words=get_settings().bank_charge_keywords or None,
+    )
     unusable.extend(incomplete_reconciliation_items(result, labels))
     result["unusable"] = unusable
     result["already_settled"] = already_settled + already_paid

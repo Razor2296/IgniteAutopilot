@@ -1,0 +1,180 @@
+{% macro instalar_reglas_flujo_neon_sql(schema='ignite_flow') %}
+create or replace function {{ schema }}.conciliar_documentos(
+    invoices jsonb, payments jsonb, tolerance double precision, days_window integer,
+    as_of date, allow_future boolean, bank_keywords text[], criteria jsonb
+)
+returns table(outcome text, invoice_index integer, payment_index integer, score integer, reasons text[], confidence text)
+language plpgsql stable as $rules$
+declare
+    candidate record;
+    used_invoices integer[] := '{}';
+    used_payments integer[] := '{}';
+begin
+    -- Confirm only a unique best match on both sides, then assign the remaining review pairs.
+    for candidate in
+        with evidence as (
+            select i.idx as invoice_idx, p.idx as payment_idx,
+                exists (select 1 from unnest(i.amounts) amount
+                        where abs(amount - p.amount) <= greatest(tolerance, amount * {{ var('tolerancia_relativa_flujo') }})) as same_amount,
+                p.rounded_amount = any(i.rounded_amounts) as exact_amount,
+                length(i.number) >= 3 and strpos(p.search_reference, i.number) > 0 as same_number,
+                exists (select 1 from unnest(i.parties) party
+                        where length(party) >= 4 and party = any(p.words)) as same_party,
+                i.issued is not null and p.paid is not null as has_dates,
+                coalesce(p.paid between i.issued - {{ var('ventana_dias_antes') }} and i.issued + days_window, false) as same_date,
+                not allow_future and coalesce(p.paid > as_of, false) as future,
+                i.missing_required_fields or i.issued is null or p.paid is null
+                    or i.currency = '' or p.currency = ''
+                    or p.direction not in ('egreso', 'comprobante') as incomplete
+            from jsonb_to_recordset(invoices) as i(
+                idx integer, amounts double precision[], rounded_amounts double precision[], number text,
+                parties text[], issued date, currency text, missing_required_fields boolean
+            )
+            cross join jsonb_to_recordset(payments) as p(
+                idx integer, amount double precision, rounded_amount double precision, search_reference text,
+                words text[], paid date, currency text, direction text
+            )
+            where cardinality(i.amounts) > 0
+                and (i.missing_required_fields or (select max(amount) from unnest(i.amounts) amount) >= {{ var('umbral_sin_importe_flujo') }})
+                and p.direction <> 'ingreso'
+                and (i.currency = '' or p.currency = '' or i.currency = p.currency)
+        ), scored as (
+            select *,
+                case when same_amount then (criteria->>'score_amount')::integer else 0 end
+                + case when same_number then (criteria->>'score_reference')::integer else 0 end
+                + case when same_party then (criteria->>'score_party')::integer else 0 end
+                + case when same_date then (criteria->>'score_date')::integer
+                       when has_dates then -(criteria->>'penalty_date')::integer else 0 end as points,
+                array_remove(array[
+                    case when same_amount then 'amount' end,
+                    case when same_number then 'invoice number' end,
+                    case when same_party then 'counterparty' end,
+                    case when same_date then 'date' when has_dates then 'date outside the window' end,
+                    case when future then 'future payment date' end,
+                    case when incomplete then 'missing required fields' end
+                ], null) as evidence_reasons
+            from evidence
+        ), eligible as (
+            select *,
+                points >= (criteria->>'match_threshold')::integer and exact_amount and same_amount
+                    and (same_number or same_party) and not future and not incomplete as confirmable
+            from scored
+            where points >= (criteria->>'review_threshold')::integer
+        ), ranked as (
+            select *,
+                rank() over (partition by invoice_idx, confirmable order by points desc) as invoice_rank,
+                count(*) over (partition by invoice_idx, confirmable, points) as invoice_ties,
+                rank() over (partition by payment_idx, confirmable order by points desc) as payment_rank,
+                count(*) over (partition by payment_idx, confirmable, points) as payment_ties
+            from eligible
+        ), decided as (
+            select *, confirmable and invoice_rank = 1 and invoice_ties = 1
+                and payment_rank = 1 and payment_ties = 1 as confirmed
+            from ranked
+        )
+        select * from decided order by confirmed desc, points desc, invoice_idx, payment_idx
+    loop
+        if candidate.invoice_idx = any(used_invoices) or candidate.payment_idx = any(used_payments) then
+            continue;
+        end if;
+        used_invoices := array_append(used_invoices, candidate.invoice_idx);
+        used_payments := array_append(used_payments, candidate.payment_idx);
+        outcome := case when candidate.confirmed then 'matched' else 'review' end;
+        invoice_index := candidate.invoice_idx;
+        payment_index := candidate.payment_idx;
+        score := candidate.points;
+        reasons := candidate.evidence_reasons;
+        if candidate.confirmable and not candidate.confirmed then
+            reasons := array_append(reasons, 'ambiguous payment candidates');
+        end if;
+        confidence := case when candidate.confirmed then
+            case when score >= (criteria->>'high_confidence')::integer then 'high' else 'medium' end
+        end;
+        return next;
+    end loop;
+
+    return query
+    select case
+            when i.missing_required_fields or cardinality(i.amounts) = 0 then 'incomplete'
+            when (select max(amount) from unnest(i.amounts) amount) < {{ var('umbral_sin_importe_flujo') }} then 'no_charge'
+            else 'pending'
+        end, i.idx, null::integer, null::integer, null::text[], null::text
+    from jsonb_to_recordset(invoices) as i(idx integer, amounts double precision[], missing_required_fields boolean)
+    where not (i.idx = any(used_invoices))
+    order by i.idx;
+
+    return query
+    select case
+            when p.direction <> 'ingreso' and (p.paid is null or p.currency = '') then 'incomplete'
+            when exists (select 1 from unnest(bank_keywords) keyword
+                         where strpos(' ' || p.search_text, ' ' || keyword) > 0) then 'bank_charges'
+            else 'unidentified'
+        end, null::integer, p.idx, null::integer, null::text[], null::text
+    from jsonb_to_recordset(payments) as p(idx integer, paid date, currency text, direction text, search_text text)
+    where not (p.idx = any(used_payments))
+    order by p.idx;
+end;
+$rules$;
+
+create or replace function {{ schema }}.validar_facturas(
+    extracted jsonb, registered jsonb, tolerance double precision
+)
+returns table(extracted_index integer, registered_index integer, reasons text[])
+language plpgsql stable as $rules$
+declare
+    invoice record;
+    used integer[] := '{}';
+begin
+    for invoice in
+        select * from jsonb_to_recordset(extracted) as i(
+            idx integer, number text, tax_id text, has_tax_id boolean,
+            currency text, has_currency boolean, amounts double precision[]
+        ) order by i.idx
+    loop
+        with comparisons as (
+            select r.idx,
+                length(invoice.number) >= 3 and invoice.number = r.number as same_number,
+                invoice.has_tax_id and invoice.tax_id = r.tax_id as same_tax_id,
+                exists (select 1 from unnest(invoice.amounts) a cross join unnest(r.amounts) b
+                        where abs(a - b) <= tolerance) as same_amount
+            from jsonb_to_recordset(registered) as r(
+                idx integer, number text, tax_id text, has_tax_id boolean,
+                currency text, has_currency boolean, amounts double precision[]
+            )
+            where not (r.idx = any(used))
+                and (not invoice.has_currency or not r.has_currency or invoice.currency = r.currency)
+                and (not invoice.has_tax_id or not r.has_tax_id or invoice.tax_id = r.tax_id)
+        ), candidates as (
+            select idx, array_remove(array[
+                case when same_number then 'invoice number' end,
+                case when same_amount then 'amount' end,
+                case when same_tax_id then 'tax ID' end
+            ], null) as candidate_reasons
+            from comparisons
+            where (same_number and (same_amount or same_tax_id)) or (same_amount and same_tax_id)
+        )
+        select c.idx, c.candidate_reasons into registered_index, reasons
+        from candidates c
+        order by cardinality(c.candidate_reasons) desc, c.idx
+        limit 1;
+
+        extracted_index := invoice.idx;
+        if registered_index is not null then
+            used := array_append(used, registered_index);
+        end if;
+        return next;
+    end loop;
+end;
+$rules$;
+{% endmacro %}
+
+{% materialization reconciliation_request, adapter='postgres' %}
+  {% if var('reconciliation_request_id', none) %}
+    {% call statement('main') %}
+      {{ instalar_reglas_flujo_neon_sql('pg_temp') }}
+      {{ sql }}
+    {% endcall %}
+    {{ adapter.commit() }}
+  {% endif %}
+  {{ return({'relations': []}) }}
+{% endmaterialization %}

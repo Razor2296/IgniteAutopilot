@@ -13,6 +13,8 @@ WORKDIR /build
 COPY requirements-server.txt .
 RUN pip install --upgrade pip && pip install --prefix=/install -r requirements-server.txt
 
+RUN python -m venv /opt/dbt && /opt/dbt/bin/pip install "dbt-postgres>=1.9,<2"
+
 FROM python:3.11-slim AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -36,6 +38,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && useradd --create-home --shell /bin/bash autopilot
 
 COPY --from=builder /install /usr/local
+COPY --from=builder /opt/dbt /opt/dbt
+RUN ln -s /opt/dbt/bin/dbt /usr/local/bin/dbt
 WORKDIR /app
 COPY app/ /app
 

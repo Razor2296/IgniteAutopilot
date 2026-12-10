@@ -931,6 +931,8 @@
     "auth_failure_pattern": "\\b(dmarc|spf)=fail\\b"
   },
   "reconciliation": {
+    "dbt_timeout_seconds": 180,
+    "dbt_request_retention_hours": 24,
     "currency_aliases": {
       "sol": "PEN",
       "soles": "PEN",
@@ -939,14 +941,6 @@
       "euro": "EUR",
       "euros": "EUR"
     },
-    "score_amount": 50,
-    "score_reference": 35,
-    "score_party": 10,
-    "score_date": 5,
-    "penalty_date": 20,
-    "match_threshold": 50,
-    "review_threshold": 35,
-    "high_confidence": 85,
     "date_formats": [
       "%d/%m/%Y",
       "%Y-%m-%d",
