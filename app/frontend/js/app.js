@@ -102,8 +102,16 @@
     }
 
     function setHeaderAvatar(modelId) {
-        $('#chat-avatar').innerHTML = providerIconHtml(modelId || (selectedModel() || {}).id, 'avatar-img');
-        $('#chat-avatar').classList.toggle('has-logo', !!providerOf(modelId || (selectedModel() || {}).id));
+        const activeModel = modelId || (selectedModel() || {}).id;
+        const avatar = $('#chat-avatar');
+        avatar.innerHTML = providerIconHtml(activeModel, 'avatar-img');
+        avatar.classList.toggle('has-logo', !!providerOf(activeModel));
+        avatar.title = modelLabel(activeModel);
+    }
+
+    function modelLabel(modelId) {
+        const models = (state.status && state.status.models) || [];
+        return models.find((model) => model.id === modelId)?.label || modelId || '';
     }
 
     function renderUserAvatar() {
@@ -1155,7 +1163,8 @@
         $('#chat-header').hidden = false;
         $('#chat-title-text').textContent = data.title || t('task');
         $('#chat-title-text').dataset.placeholder = '0';
-        setHeaderAvatar(data.model);
+        const activeRun = state.run?.threadId === threadId ? state.run : null;
+        setHeaderAvatar(activeRun?.model || data.model);
         setProject(data.project || '');
         renderTranscript(data.transcript);
         updateHeaderStatus();
@@ -1181,6 +1190,9 @@
         const running = state.run && state.run.threadId === state.threadId;
         sub.className = 'chat-sub' + (running ? (state.run.waiting ? ' waiting' : ' typing') : '');
         sub.textContent = running ? t(state.run.waiting ? 'waiting_approval' : 'typing') : (state.project ? baseName(state.project) : t('online'));
+        if (running && state.run.fallback && !state.run.waiting) {
+            sub.textContent = t('using_fallback_model', { model: modelLabel(state.run.model) });
+        }
         $('#cancel-run-btn').hidden = !running;
         const send = $('#send-btn');
         send.classList.toggle('stop', false);
@@ -1238,6 +1250,10 @@
             }
             for (const event of result.events || []) {
                 run.after = event.seq + 1;
+                if (event.type === 'status' && event.data?.model) {
+                    run.model = event.data.model;
+                    run.fallback = !!event.data.fallback;
+                }
                 if (run.threadId === state.threadId) handleEvent(run, event);
                 else if (event.type === 'assistant_text') state.prefs.unread[run.threadId] = (state.prefs.unread[run.threadId] || 0) + 1;
             }
@@ -1261,6 +1277,12 @@
     function handleEvent(run, event) {
         const data = event.data || {};
         switch (event.type) {
+            case 'status':
+                if (data.model) {
+                    setHeaderAvatar(run.model);
+                    updateHeaderStatus();
+                }
+                break;
             case 'assistant_text': run.lastText = data.text; appendBubble('ai', data.text); showTyping(); break;
             case 'tool_call': {
                 appendStep(data, false);
