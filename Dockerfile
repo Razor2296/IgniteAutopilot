@@ -13,7 +13,7 @@ WORKDIR /build
 COPY requirements-server.txt .
 RUN pip install --upgrade pip && pip install --prefix=/install -r requirements-server.txt
 
-RUN python -m venv /opt/dbt && /opt/dbt/bin/pip install "dbt-postgres>=1.9,<2"
+RUN python -m venv /opt/dbt && /opt/dbt/bin/pip install "dbt-core>=1.12,<1.13" "dbt-postgres>=1.11,<1.12"
 
 FROM python:3.11-slim AS runtime
 

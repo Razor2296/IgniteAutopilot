@@ -552,7 +552,8 @@ def _run_dbt_model(request_id: str) -> None:
         env.update({
             "DBT_NEON_HOST": options["host"], "DBT_NEON_USER": options["user"],
             "DBT_NEON_PASSWORD": options.get("password", ""), "DBT_NEON_DBNAME": options["dbname"],
-            "DBT_NEON_PORT": options.get("port", "5432"), "DBT_NEON_SSLMODE": options.get("sslmode", "require"),
+            # An omitted sslmode must stay negotiable: Neon URLs already say require, and the CI Postgres service has no SSL.
+            "DBT_NEON_PORT": options.get("port", "5432"), "DBT_NEON_SSLMODE": options.get("sslmode") or "prefer",
             "DBT_SEND_ANONYMOUS_USAGE_STATS": "false",
         })
         with TemporaryDirectory(prefix="autopilot-dbt-") as artifacts:
@@ -565,7 +566,11 @@ def _run_dbt_model(request_id: str) -> None:
     except (OSError, KeyError, psycopg.Error, subprocess.TimeoutExpired) as exc:
         raise RuntimeError("The reconciliation dbt process could not complete.") from exc
     if completed.returncode:
-        logger.error("dbt reconciliation request %s exited with code %d", request_id, completed.returncode)
+        secret = env.get("DBT_NEON_PASSWORD") or ""
+        detail = b"\n".join(part for part in (completed.stdout, completed.stderr) if part).decode("utf-8", errors="replace")
+        if secret:
+            detail = detail.replace(secret, "[REDACTED]")
+        logger.error("dbt reconciliation request %s exited with code %d: %s", request_id, completed.returncode, detail.strip())
         raise RuntimeError("The reconciliation dbt model failed.")
 
 

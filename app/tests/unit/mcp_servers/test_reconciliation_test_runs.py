@@ -234,6 +234,20 @@ def test_dbt_cli_runs_only_the_request_model(monkeypatch):
     assert all("example" not in arg for arg in args)
     assert env["DBT_NEON_PASSWORD"] == "example"
     assert env["DBT_NEON_PORT"] == "5555"
+    assert env["DBT_NEON_SSLMODE"] == "disable"
+
+
+def test_dbt_cli_keeps_ssl_negotiable_when_the_url_omits_it(monkeypatch):
+    """The CI Postgres service has no certificate, so a missing sslmode must not force one."""
+    launch = Mock(return_value=Mock(returncode=0, stdout=b"", stderr=b""))
+    monkeypatch.setattr(reconciliation.shutil, "which", Mock(return_value="dbt"))
+    monkeypatch.setattr(reconciliation, "database_url", lambda: "postgresql://postgres:test-only@127.0.0.1:5432/autopilot_test")
+    monkeypatch.setattr(reconciliation.subprocess, "run", launch)
+
+    reconciliation._run_dbt_model("12345678123412341234123456789012")
+
+    assert launch.call_args.kwargs["env"]["DBT_NEON_SSLMODE"] == "prefer"
+
 
 def test_dbt_cli_completes_validation_and_payment_match(reconciliation_dsn, monkeypatch):
     """Run the actual CLI twice against synthetic data and verify the shared handoff is removed.
