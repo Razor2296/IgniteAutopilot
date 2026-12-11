@@ -3,7 +3,7 @@
 # the cloud registry (app/config/mcp_servers.cloud.json) runs Gmail, memory (Neon) and documents (Ignite API).
 # It is the heavy half of remote mode: the payment-flow intake runs here 24/7 (ClamAV scans attachments) and
 # desktops call it through the MCP gateway at /mcp/documents (engine token).
-FROM python:3.11-slim AS builder
+FROM python:3.11-slim-bookworm AS builder
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -11,11 +11,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /build
 COPY requirements-server.txt .
-RUN pip install --upgrade pip && pip install --prefix=/install -r requirements-server.txt
+RUN pip install --upgrade pip && pip install --prefix=/install -r requirements-server.txt "pyodbc>=5.1"
 
 RUN python -m venv /opt/dbt && /opt/dbt/bin/pip install "dbt-core>=1.12,<1.13" "dbt-postgres>=1.11,<1.12"
 
-FROM python:3.11-slim AS runtime
+FROM python:3.11-slim-bookworm AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -33,6 +33,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 # ClamAV replaces Microsoft Defender for the payment-flow attachments; signatures are refreshed on every image build.
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates clamav \
+    && python -c "from urllib.request import urlretrieve; urlretrieve('https://packages.microsoft.com/config/debian/12/packages-microsoft-prod.deb', '/tmp/packages-microsoft-prod.deb')" \
+    && dpkg -i /tmp/packages-microsoft-prod.deb \
+    && rm /tmp/packages-microsoft-prod.deb \
+    && apt-get update && ACCEPT_EULA=Y apt-get install -y --no-install-recommends msodbcsql18 libgssapi-krb5-2 \
     && freshclam --stdout \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --shell /bin/bash autopilot

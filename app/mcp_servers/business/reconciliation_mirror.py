@@ -6,10 +6,11 @@ import struct
 
 import psycopg
 from azure.core.exceptions import AzureError
-from azure.identity import AzureCliCredential
+from azure.identity import AzureCliCredential, ManagedIdentityCredential
 from psycopg.types.json import Jsonb
 
 from backend.core.module_config import module_value
+from backend.core.paths import APP_DIR
 from mcp_servers.shared.common import setup_server_logging
 
 try:
@@ -21,6 +22,12 @@ logger = setup_server_logging("reconciliation_mirror")
 
 AZURE_SQL_ENV = "AUTOPILOT_RECONCILIATION_AZURE_SQL"
 """Encrypted Azure SQL ODBC connection string without authentication parameters."""
+
+MANAGED_IDENTITY_ENDPOINT_ENV = "IDENTITY_ENDPOINT"
+"""Azure Container Apps managed identity endpoint."""
+
+MANAGED_IDENTITY_CLIENT_ENV = "AZURE_CLIENT_ID"
+"""Client ID of the user-assigned identity attached to the cloud node."""
 
 TOKEN_SCOPE = module_value("reconciliation_mirror", "token_scope")
 """Microsoft Entra scope for Azure SQL."""
@@ -47,18 +54,53 @@ def enabled() -> bool:
 
 
 def _connect_azure() -> "pyodbc.Connection":
-    """Open the configured Azure SQL database using the desktop Entra identity.
+    """Open Azure SQL using managed identity in Azure or the desktop CLI login.
 
     Raises:
         AzureError: An Entra access token could not be obtained.
         pyodbc.Error: Azure SQL could not be reached.
     """
-    with AzureCliCredential() as credential:
+    credential = (
+        ManagedIdentityCredential(client_id=os.getenv(MANAGED_IDENTITY_CLIENT_ENV) or None)
+        if os.getenv(MANAGED_IDENTITY_ENDPOINT_ENV)
+        else AzureCliCredential()
+    )
+    with credential:
         token = credential.get_token(TOKEN_SCOPE).token.encode("utf-16-le")
     packed = struct.pack("<I", len(token)) + token
     azure = pyodbc.connect(os.environ[AZURE_SQL_ENV], attrs_before={TOKEN_ATTRIBUTE: packed}, timeout=CONNECT_TIMEOUT)
     azure.timeout = QUERY_TIMEOUT
     return azure
+
+
+def publish_invoice_extractions(neon: psycopg.Connection) -> None:
+    """Publish the two dbt extraction projections in one Azure transaction.
+
+    Raises:
+        OSError: The packaged dbt SQL resources could not be read.
+        RuntimeError: The Azure SQL driver is unavailable.
+        psycopg.Error: The Neon export views could not be read.
+        pyodbc.Error: Azure rejected the snapshot.
+        AzureError: An Entra access token could not be obtained.
+    """
+    if pyodbc is None:
+        raise RuntimeError("Azure SQL extraction publication requires pyodbc.")
+    snapshot = neon.execute(
+        """select
+            (select coalesce(jsonb_agg(payload::jsonb order by extraction_id), '[]'::jsonb)
+             from rpt_conciliacion.rpt_azure_invoice_extractions)::text as extractions,
+            (select coalesce(jsonb_agg(to_jsonb(i) order by extraction_id, item_number), '[]'::jsonb)
+             from rpt_conciliacion.rpt_azure_invoice_extraction_items i)::text as items"""
+    ).fetchone()
+    sql = APP_DIR / "dbt_objects" / "sql" / "conciliacion_pagos"
+    azure = _connect_azure()
+    try:
+        azure.execute((sql / "05_invoice_extraction_mirror.sql").read_text(encoding="utf-8"), snapshot["extractions"])
+        azure.execute((sql / "06_invoice_extraction_items.sql").read_text(encoding="utf-8"), snapshot["items"])
+        azure.commit()
+    finally:
+        azure.close()
+    logger.info("Published and verified the invoice extraction and item snapshots in Azure SQL")
 
 
 def _write_snapshot(cursor, run: dict, is_test: bool) -> None:
@@ -141,7 +183,7 @@ def publish_test_run(neon: psycopg.Connection, run_id: str) -> bool:
         return False
 
 
-def publish_pending(neon: psycopg.Connection) -> None:
+def publish_pending(neon: psycopg.Connection, *, refresh_extractions: bool = True) -> None:
     """Publish completed operational snapshots and acknowledge only the versions that committed."""
     if pyodbc is None:
         logger.warning("Azure SQL mirror requires the pyodbc desktop dependency")
@@ -154,6 +196,8 @@ def publish_pending(neon: psycopg.Connection) -> None:
         ).fetchall()
         if not runs:
             return
+        if refresh_extractions:
+            publish_invoice_extractions(neon)
         _commit_snapshots(runs, is_test=False)
         for run in runs:
             neon.execute(
@@ -163,5 +207,5 @@ def publish_pending(neon: psycopg.Connection) -> None:
                 (run["id"], run["mirror_version"], Jsonb(run["outcomes"])),
             )
         logger.info("Published %d completed reconciliation run(s) to Azure SQL", len(runs))
-    except (*MIRROR_ERRORS, RuntimeError, ValueError) as exc:
+    except (*MIRROR_ERRORS, OSError, RuntimeError, ValueError) as exc:
         logger.warning("Azure SQL reconciliation mirror remains pending (%s)", type(exc).__name__)

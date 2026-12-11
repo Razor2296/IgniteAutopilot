@@ -3,6 +3,27 @@ version: 2
 # Primary key of every Neon model (unique + not_null); natural keys are enforced by Autopilot's DDL
 # (documents by sha256, messages by Message-ID, one extraction per document) and tested here too.
 models:
+  - name: rpt_azure_invoice_extractions
+    description: "Complete Ignite invoice extraction payloads and processing metadata for the Azure SQL mirror."
+    columns:
+      - name: extraction_id
+        data_tests: [unique, not_null]
+  - name: rpt_azure_invoice_extraction_items
+    description: "One flattened Invoice Standard item or source row per extraction, in source order."
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [extraction_id, item_number]
+    columns:
+      - name: extraction_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('rpt_azure_invoice_extractions')
+                field: extraction_id
+      - name: item_number
+        data_tests: [not_null]
   - name: int_ejecutar_conciliacion
     description: "Executes business rules for one request and stores its result without creating a reporting relation."
   - name: int_flow_calidad_extraccion
