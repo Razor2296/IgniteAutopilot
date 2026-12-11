@@ -30,6 +30,20 @@ Use this sequence for a single-invoice operational run. The Gmail procedure belo
 
 ## What must be ready
 
+Desktop and hosted MCP requests call the same reconciliation implementation.
+For a complete hosted run with the normal completion email, start the task
+through `/mcp/agent` and poll its run ID. `/mcp/documents` also exposes
+`reconcile_flow` directly for callers that manage their own run lifecycle.
+The hosted node reconciles sources it can reach from the cloud. Desktop-local
+files and SQL Server sources are available to the desktop run.
+
+For AutoPilot on Azure Container Apps, bind the Key Vault secret
+`AUTOPILOT-RECONCILIATION-AZURE-SQL` to the deployment. Use an encrypted ODBC
+connection string without authentication parameters. Grant the assigned managed
+identity access to the Azure mirror tables, and apply the mirror DDL as a
+database administrator before enabling publication. Build both Neon dbt
+extraction export views before deploying desktop or MCP writers.
+
 1. The Autopilot and Ignite Chat PRs are merged to `main`. The Autopilot ACA deployment for that commit is healthy;
    ACA remains scale `0–1`. Run updated Autopilot and Ignite Chat desktop code (the current source checkouts at `main`,
    or newly built installers). The desktop reconciliation and Chat display are local; updating ACA alone does not

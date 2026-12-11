@@ -818,8 +818,9 @@ def mirror_reconciliation_test(run_id: str) -> bool:
         return False
     try:
         with flow_store.connect() as conn:
+            reconciliation_mirror.publish_invoice_extractions(conn)
             return reconciliation_mirror.publish_test_run(conn, run_id)
-    except (psycopg.Error, RuntimeError) as exc:
+    except (*reconciliation_mirror.MIRROR_ERRORS, OSError, RuntimeError) as exc:
         logger.warning("Could not confirm Azure SQL mirroring for test %s (%s)", run_id, type(exc).__name__)
         return False
 
@@ -972,8 +973,19 @@ async def reconcile_payments(invoices: list[str] | None = None, payments: list[s
         ledger["last_reconciliation"] = {"at": datetime.now().isoformat(timespec="seconds"), "report": str(report),
                                          "matched": len(result["matched"]), "pending": len(result["pending"])}
         save_ledger({key: ledger[key] for key in ("manual_settlements", "last_reconciliation")})
+    if reconciliation_mirror.enabled():
+        await asyncio.to_thread(mirror_manual_invoice_extractions)
     return summarize(result, report, language=language, foundry_status=foundry_result.get("status", "error"),
                      foundry_agent=foundry_result.get("agent", ""))
+
+
+def mirror_manual_invoice_extractions() -> None:
+    """Publish extraction data after a file reconciliation saves its report."""
+    try:
+        with flow_store.connect(read_only=True) as conn:
+            reconciliation_mirror.publish_invoice_extractions(conn)
+    except (*reconciliation_mirror.MIRROR_ERRORS, OSError, RuntimeError) as exc:
+        logger.warning("Azure SQL invoice extraction publication failed (%s)", type(exc).__name__)
 
 
 def contract_record(entry: dict[str, Any], path: Path) -> dict[str, Any]:

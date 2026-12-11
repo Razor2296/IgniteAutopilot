@@ -107,6 +107,31 @@ What Autopilot concludes lands in Neon (`ignite_flow`); `models/conciliacion_pag
 
 ### Duplicate quality control and Azure SQL publication
 
+To refresh the Azure invoice extraction mirror, build the Neon export model and run
+the publisher with the Autopilot desktop Python environment. Use the configured
+Neon and Azure SQL connections and the desktop Entra identity.
+
+```powershell
+# From the repository root
+& ./app/dbt_objects/run_dbt.ps1 -Target neon -Command "build --select +rpt_azure_invoice_extraction_items"
+$env:PYTHONPATH = (Resolve-Path ./app).Path
+& "$env:LOCALAPPDATA/IgniteAutopilot/venv/Scripts/python.exe" -m dbt_objects.scripts.publish_neon_mirrors
+```
+
+The export includes the complete extraction JSON and processing metadata. Azure
+exposes the metadata as typed computed columns and the full extracted document
+as `extracted_info`, derived from the stored payload on every read.
+`mirror.invoice_extraction_items` stores one record per Invoice Standard source
+row, keyed by extraction ID and source item number. It exposes the template
+fields as columns and keeps their original text representations. The
+publisher upserts by extraction ID, verifies the Azure snapshot before committing,
+and publishes eligible pending operational reconciliation runs through the existing
+publisher. Test runs continue to use the explicit test publication workflow.
+With the Azure SQL mirror configured, manual file reconciliation refreshes the
+extraction tables after saving the workbook. A completed operational run
+refreshes those tables before publishing its outcome, including when it was
+started by the schedule. Build the export views before deploying the updated app.
+
 - Deploy the Neon views before updating the Azure publisher:
   `.\run_dbt.ps1 -Target neon -Command "run --select +rpt_flow_lotes_publicables"`.
 - The publisher reads `rpt_conciliacion.rpt_flow_lotes_publicables`. A pending run with a finding in

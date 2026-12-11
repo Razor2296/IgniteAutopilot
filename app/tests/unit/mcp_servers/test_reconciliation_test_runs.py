@@ -155,11 +155,83 @@ def test_azure_retry_acknowledges_only_after_commit(monkeypatch):
     assert "if not exists" in inserts[0][0] and inserts[0][-1] == 1
 
 
+def test_azure_mirror_uses_container_managed_identity(monkeypatch):
+    """The hosted MCP node requests the SQL token with its assigned identity."""
+    monkeypatch.setenv(reconciliation_mirror.MANAGED_IDENTITY_ENDPOINT_ENV, "https://identity.example/")
+    monkeypatch.setenv(reconciliation_mirror.MANAGED_IDENTITY_CLIENT_ENV, "container-client-id")
+    monkeypatch.setenv(reconciliation_mirror.AZURE_SQL_ENV, "Driver={ODBC Driver 18 for SQL Server}")
+    factory = Mock()
+    factory.return_value.__enter__ = Mock(return_value=factory.return_value)
+    factory.return_value.__exit__ = Mock(return_value=False)
+    factory.return_value.get_token.return_value.token = "sample-token"
+    monkeypatch.setattr(reconciliation_mirror, "ManagedIdentityCredential", factory)
+    cli = Mock()
+    monkeypatch.setattr(reconciliation_mirror, "AzureCliCredential", cli)
+    driver = Mock()
+    monkeypatch.setattr(reconciliation_mirror, "pyodbc", driver)
+
+    assert reconciliation_mirror._connect_azure() == driver.connect.return_value
+
+    factory.assert_called_once_with(client_id="container-client-id")
+    factory.return_value.get_token.assert_called_once_with(reconciliation_mirror.TOKEN_SCOPE)
+    cli.assert_not_called()
+
+
+def test_invoice_extractions_commit_together(monkeypatch):
+    """The parent and item dbt snapshots commit as a single Azure unit."""
+    monkeypatch.setattr(reconciliation_mirror, "pyodbc", object())
+    azure = Mock()
+    monkeypatch.setattr(reconciliation_mirror, "_connect_azure", lambda: azure)
+    neon = Mock()
+    neon.execute.return_value.fetchone.return_value = {"extractions": "parents", "items": "items"}
+
+    reconciliation_mirror.publish_invoice_extractions(neon)
+
+    assert [call[0] for call in azure.mock_calls] == ["execute", "execute", "commit", "close"]
+    assert azure.execute.call_args_list[0].args[1] == "parents"
+    assert azure.execute.call_args_list[1].args[1] == "items"
+
+
+def test_invoice_item_failure_does_not_commit_parent_snapshot(monkeypatch):
+    """A failed item write closes the Azure transaction without committing the parent."""
+    monkeypatch.setattr(reconciliation_mirror, "pyodbc", object())
+    azure = Mock()
+    azure.execute.side_effect = [None, RuntimeError("item write failed")]
+    monkeypatch.setattr(reconciliation_mirror, "_connect_azure", lambda: azure)
+    neon = Mock()
+    neon.execute.return_value.fetchone.return_value = {"extractions": "parents", "items": "items"}
+
+    with pytest.raises(RuntimeError, match="item write failed"):
+        reconciliation_mirror.publish_invoice_extractions(neon)
+
+    azure.commit.assert_not_called()
+    azure.close.assert_called_once_with()
+
+
+def test_operational_mirror_keeps_run_pending_when_extraction_refresh_fails(monkeypatch):
+    """A failed extraction refresh leaves the run eligible for publication retry."""
+    monkeypatch.setattr(reconciliation_mirror, "pyodbc", object())
+    refresh = Mock(side_effect=RuntimeError("extraction publication failed"))
+    commit = Mock()
+    monkeypatch.setattr(reconciliation_mirror, "publish_invoice_extractions", refresh)
+    monkeypatch.setattr(reconciliation_mirror, "_commit_snapshots", commit)
+    neon = Mock()
+    neon.execute.return_value.fetchall.return_value = [{"id": "pending-run"}]
+
+    reconciliation_mirror.publish_pending(neon)
+
+    refresh.assert_called_once_with(neon)
+    commit.assert_not_called()
+    assert neon.execute.call_count == 1
+
+
 def test_operational_mirror_updates_a_superseded_run_in_place(monkeypatch):
     """An existing Azure run receives replacement metadata and acknowledges the published snapshot."""
     monkeypatch.setattr(reconciliation_mirror, "pyodbc", object())
     azure = Mock()
     monkeypatch.setattr(reconciliation_mirror, "_connect_azure", lambda: azure)
+    refresh = Mock()
+    monkeypatch.setattr(reconciliation_mirror, "publish_invoice_extractions", refresh)
     run = {"id": "49955d5d-12fc-4c28-9983-a52ffaa5ccaa", "finished_at": datetime(2025, 10, 3),
            "matched": 1, "review": 0, "pending": 0, "unidentified": 0, "mirror_version": 1,
            "outcomes": [{"outcome": "matched", "superseded_by_run_id": "2622bc85-e685-4bf6-8285-a84e0dbd0318"}]}
@@ -172,6 +244,7 @@ def test_operational_mirror_updates_a_superseded_run_in_place(monkeypatch):
 
     reconciliation_mirror.publish_pending(neon)
 
+    refresh.assert_called_once_with(neon)
     assert [call[0] for call in events.mock_calls] == ["neon", "neon().fetchall", "commit", "neon"]
     sql, payload, version, *params = azure.cursor.return_value.execute.call_args_list[0].args
     assert "update mirror.reconciliation_runs" in sql

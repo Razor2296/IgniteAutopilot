@@ -540,6 +540,68 @@ Ref: rpt_conciliacion.rpt_flow_lotes.lote_id - rpt_conciliacion.stg_flow__lotes.
 Ref: rpt_conciliacion.rpt_flow_duplicados_confirmados.run_ids <> ignite_flow.reconciliation_runs.id [note: 'Relación de vista por pertenencia al arreglo']
 Ref: rpt_conciliacion.rpt_flow_lotes_publicables.run_id - ignite_flow.reconciliation_runs.id [note: 'El espejo recibe el UUID en texto']
 
+Table rpt_conciliacion.rpt_azure_invoice_extractions [note: 'Vista dbt de exportación con el JSON completo de extracción y metadatos.'] {
+  extraction_id uuid [pk]
+  payload text [not null]
+}
+
+Table mirror.invoice_extractions [note: 'Tabla en Azure SQL IgniteConciliacion. Mantiene un registro por extracción de Neon.'] {
+  extraction_id uniqueidentifier [pk]
+  payload "nvarchar(max)" [not null]
+  file_name nvarchar
+  processed_at datetimeoffset
+  template_used nvarchar
+  file_type nvarchar
+  file_size_bytes bigint
+  llm_provider nvarchar
+  model_used nvarchar
+  duration_seconds "decimal(18,3)"
+  prompt_tokens int
+  completion_tokens int
+  total_tokens int
+  extracted_info "nvarchar(max)"
+}
+
+Ref: rpt_conciliacion.rpt_azure_invoice_extractions.extraction_id - ignite.extractions.id [note: 'Linaje lógico de la vista dbt.']
+Ref: mirror.invoice_extractions.extraction_id - rpt_conciliacion.rpt_azure_invoice_extractions.extraction_id [note: 'Linaje entre bases de datos. No se implementa como clave foránea.']
+
+Table rpt_conciliacion.rpt_azure_invoice_extraction_items [note: 'Filas Invoice Standard aplanadas por dbt.'] {
+  extraction_id uuid [not null]
+  item_number bigint [not null]
+  fields jsonb [not null]
+
+  indexes {
+    (extraction_id, item_number) [pk]
+  }
+}
+
+Table mirror.invoice_extraction_items [note: 'Detalle Invoice Standard en Azure SQL. Cada fila pertenece a una extracción del archivo.'] {
+  extraction_id uniqueidentifier [not null]
+  item_number bigint [not null]
+  Codigo_Item "nvarchar(max)"
+  Descripcion "nvarchar(max)"
+  Cantidad "nvarchar(max)"
+  Precio_Unitario "nvarchar(max)"
+  Importe_Total "nvarchar(max)"
+  Numero_Factura "nvarchar(max)"
+  Fecha_Factura "nvarchar(max)"
+  Emisor "nvarchar(max)"
+  Receptor "nvarchar(max)"
+  RFC_Emisor "nvarchar(max)"
+  Subtotal "nvarchar(max)"
+  IVA "nvarchar(max)"
+  Total_Factura "nvarchar(max)"
+  Moneda "nvarchar(max)"
+  fields "nvarchar(max)" [not null]
+
+  indexes {
+    (extraction_id, item_number) [pk]
+  }
+}
+
+Ref: rpt_conciliacion.rpt_azure_invoice_extraction_items.extraction_id > rpt_conciliacion.rpt_azure_invoice_extractions.extraction_id [note: 'Linaje lógico de dbt.']
+Ref: mirror.invoice_extraction_items.extraction_id > mirror.invoice_extractions.extraction_id
+
 TableGroup flujo_fuentes [note: 'ignite_flow: escrito por Ignite Autopilot'] {
   ignite_flow.batches
   ignite_flow.inbound_messages
