@@ -35,10 +35,54 @@ def invoice_rows(number="F001-123", lines=(("100.00",), ("50.00",)), tax="27.00"
              "Moneda": "PEN", "Importe_Total": amount[0]} for amount in lines]
 
 
-def test_invoice_total_candidates_include_tax():
+def test_invoice_total_candidates_include_tax(reconciliation_sql):
     """Line totals are summed and the stated tax amount gives a second candidate total."""
     invoice = rec.invoice_from_rows(invoice_rows(), "f.pdf")
     assert invoice.number == "F001-123" and invoice.amounts == [150.0, 177.0] and invoice.total == 177.0
+
+
+@pytest.mark.parametrize("tax", ["10.25%", "2982.75"])
+def test_stated_invoice_total_excludes_subtotal_from_payment_candidates(tax, reconciliation_sql):
+    """Use the stated payable total for SV-2026-403 with either representation of tax."""
+    rows = invoice_rows(number="SV-2026-403", lines=(("20400",), ("8700",), ("6000",), ("3600",)), tax=tax)
+    for row in rows:
+        row.update(Subtotal="38700.00", Total_Factura="41682.75")
+
+    invoice = rec.invoice_from_rows(rows, "invoice.pdf")
+
+    assert invoice.amounts == [41682.75]
+    assert invoice.total == 41682.75
+    assert not invoice.missing_required_fields
+    subtotal_payment = rec.Payment(38700.0, date(2026, 10, 2), "SV-2026-403", "SV-2026-403", "egreso", "subtotal.csv", currency="PEN")
+    total_payment = rec.Payment(41682.75, date(2026, 10, 2), "SV-2026-403", "SV-2026-403", "egreso", "payment.csv", currency="PEN")
+    result = rec.reconcile([invoice], [subtotal_payment, total_payment], today=date(2026, 10, 2))
+    assert [match["payment"] for match in result["matched"]] == [total_payment]
+
+
+def test_conflicting_stated_invoice_totals_are_incomplete(reconciliation_sql):
+    """Conflicting total values cannot qualify the extracted invoice for an automatic match."""
+    rows = invoice_rows()
+    rows[0]["Total_Factura"] = "150.00"
+    rows[1]["Total_Factura"] = "177.00"
+
+    invoice = rec.invoice_from_rows(rows, "invoice.pdf")
+
+    assert invoice.missing_required_fields
+
+
+def test_invoice_template_aliases_and_additional_fields(reconciliation_sql, monkeypatch):
+    """Resolve renamed template properties through configuration and ignore unrelated fields."""
+    configured = rec.DBT_RULES["invoice_extraction_fields"]
+    monkeypatch.setitem(rec.DBT_RULES, "invoice_extraction_fields", {
+        **configured,
+        "header": {**configured["header"], "number": ["InvoiceNo"]},
+        "amounts": {**configured["amounts"], "stated_total": ["PayableAmount"]},
+    })
+
+    invoice = rec.invoice_from_rows([{"InvoiceNo": "SV-2026-403", "PayableAmount": "41682.75", "Extra": "99"}], "invoice.pdf")
+
+    assert invoice.number == "SV-2026-403"
+    assert invoice.amounts == [41682.75]
 
 
 def test_statement_spreadsheet_and_receipt_payments():

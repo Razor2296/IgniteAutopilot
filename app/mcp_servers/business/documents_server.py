@@ -416,15 +416,14 @@ def rows_text(rows: list[dict[str, Any]], limit: int = 30) -> str:
 
 def ledger_invoices(entries: list[dict[str, Any]]) -> list[reconciliation.Invoice]:
     """Invoices from ledger entries."""
-    invoices = []
-    for entry in entries:
-        if entry.get("type") == "factura":
-            invoice = reconciliation.invoice_from_rows(entry.get("rows") or [], entry["name"],
-                                                       require_line_items=entry.get("template") == "Invoice_Standard")
-            if invoice:
-                invoice.document_sha = entry.get("sha", "")
-                invoices.append(invoice)
-    return invoices
+    sources = [entry for entry in entries if entry.get("type") == "factura"]
+    resolved = reconciliation.invoices_from_extractions([
+        (entry.get("rows") or [], entry["name"], entry.get("template") == "Invoice_Standard") for entry in sources
+    ])
+    for entry, invoice in zip(sources, resolved, strict=True):
+        if invoice:
+            invoice.document_sha = entry.get("sha", "")
+    return [invoice for invoice in resolved if invoice is not None]
 
 
 def ledger_payments(entries: list[dict[str, Any]]) -> list[reconciliation.Payment]:
@@ -703,7 +702,7 @@ async def run_reconciliation(entries: list[dict[str, Any]], output: Path, tolera
                              *, write_output: bool = True,
                              ) -> tuple[dict[str, list[Any]], Path, dict[str, Any]]:
     """Reconcile entries, ask Foundry to advise on uncertain pairs and write the final report."""
-    invoices = reconciliation.dedupe_invoices(ledger_invoices(entries))
+    invoices = reconciliation.dedupe_invoices(await asyncio.to_thread(ledger_invoices, entries))
     payments = reconciliation.dedupe_payments(ledger_payments(entries))
     report_text = REPORT_TEXT[report_language(language)]
     unreadable_receipts = [
@@ -1162,10 +1161,13 @@ def ensure_flow_schema(conn: Any) -> None:
         _flow_schema_ready = True
 
 
-def key_fields(kind: str, rows: list[dict[str, Any]], name: str) -> dict[str, Any]:
+def key_fields(
+    kind: str, rows: list[dict[str, Any]], name: str, *, invoice: reconciliation.Invoice | None = None,
+) -> dict[str, Any]:
     """Amount, currency, date, counterparty and number of an extracted payment document."""
     if kind == "factura":
-        invoice = reconciliation.invoice_from_rows(rows, name)
+        if invoice is None:
+            invoice = reconciliation.invoice_from_rows(rows, name)
         if invoice:
             return {"amount": round(invoice.total, 2) if invoice.amounts else None, "currency": invoice.currency, "doc_date": invoice.issued,
                     "counterparty": invoice.issuer, "doc_number": invoice.number}
@@ -1235,7 +1237,7 @@ async def complete_invoice(path: Path, rows: list[dict[str, Any]]) -> list[dict[
         logger.warning("Gemini could not complete invoice %s: %s", path.name, exc)
         return rows
     candidate = [row for row in answer.get("rows") or [] if isinstance(row, dict)]
-    invoice = reconciliation.invoice_from_rows(candidate, path.name)
+    invoice = await asyncio.to_thread(reconciliation.invoice_from_rows, candidate, path.name)
     if invoice and invoice.amounts:
         logger.info("Invoice %s totals completed with Gemini (%d rows)", path.name, len(candidate))
         return candidate
@@ -1266,13 +1268,14 @@ async def _flow_extract(conn: Any, path: Path, document_id: str, ledger: dict[st
     if kind == "comprobante_pago" and not reconciliation.payments_from_receipt(entry.get("rows") or [], path.name):
         entry["rows"] = await complete_receipt(path, entry.get("rows") or [])
         save_ledger({"documents": {entry["sha"]: entry}})
-    if kind == "factura" and not getattr(reconciliation.invoice_from_rows(entry.get("rows") or [], path.name), "amounts", None):
+    fields = await asyncio.to_thread(key_fields, kind, entry.get("rows") or [], path.name)
+    if kind == "factura" and fields.get("amount") is None:
         entry["rows"] = await complete_invoice(path, entry.get("rows") or [])
         save_ledger({"documents": {entry["sha"]: entry}})
+        fields = await asyncio.to_thread(key_fields, kind, entry["rows"], path.name)
     rows = entry.get("rows") or []
     if kind == "pagos_excel":
         rows = [{"_row": [str(c) for c in row]} for row in entry.get("table") or []]
-    fields = key_fields(kind, entry.get("rows") or [], path.name)
     await asyncio.to_thread(flow_store.save_extraction, conn, document_id, {
         "template": entry.get("template") or "", "doc_kind": kind, "via": entry.get("via") or "", "rows": rows,
         "insights": insights(kind, entry.get("rows") or [], fields), **fields,
@@ -1426,16 +1429,20 @@ async def adopt_external(conn: Any) -> tuple[list[str], bool]:
     rows = await asyncio.to_thread(flow_store.external_extractions, conn, EXTERNAL_BATCH)
     if not rows:
         return [], False
+    extracted_rows = [(row, TEMPLATE_KINDS.get(row.get("template_used") or "", "otro"), normalize_rows(row.get("extracted_info")))
+                      for row in rows]
+    invoice_inputs = [(extracted, row.get("file_name") or "", False)
+                      for row, kind, extracted in extracted_rows if kind == "factura"]
+    resolved_invoices = iter(await asyncio.to_thread(reconciliation.invoices_from_extractions, invoice_inputs, conn=conn))
     batch_id = await asyncio.to_thread(flow_store.start_batch, conn, "ignite_api", "api", f"Ignite API {datetime.now():%d/%m %H:%M}")
     lines, payment_docs = [], False
-    for row in rows:
-        kind = TEMPLATE_KINDS.get(row.get("template_used") or "", "otro")
-        extracted = normalize_rows(row.get("extracted_info"))
+    for row, kind, extracted in extracted_rows:
         document_id, _ = await asyncio.to_thread(flow_store.upsert_document, conn, {
             "sha256": f"ignite:{row['id']}", "file_name": row.get("file_name") or "documento", "mime_type": row.get("file_type") or "",
             "size_bytes": row.get("file_size_bytes") or 0, "origin": "ignite_api", "product": "api", "batch_id": batch_id, "status": "received",
         })
-        fields = key_fields(kind, extracted, row.get("file_name") or "")
+        invoice = next(resolved_invoices) if kind == "factura" else None
+        fields = key_fields(kind, extracted, row.get("file_name") or "", invoice=invoice)
         await asyncio.to_thread(flow_store.save_extraction, conn, document_id, {
             "ignite_extraction_id": str(row["id"]), "template": row.get("template_used") or "", "doc_kind": kind, "via": "ignite",
             "rows": extracted, "insights": insights(kind, extracted, fields), **fields,
@@ -1637,25 +1644,31 @@ async def _reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, 
             raise ToolError("The requested document is not an extracted invoice.")
         invoice_revision = invoice_document["extraction_revision"]
     revisions = {str(doc["id"]): doc.get("extraction_revision") for doc in documents}
-    labels: dict[str, str] = {}
+    document_labels = {str(doc["id"]): f"{doc['file_name']} [{str(doc['id'])[:8]}]" for doc in documents}
+    labels = {label: doc_id for doc_id, label in document_labels.items()}
     settled_document_ids = {str(doc["id"]) for doc in documents if doc.get("already_matched")}
     invoices, payments = [], []
     unusable: list[dict[str, str]] = []
+    invoice_documents = [doc for doc in documents if doc["doc_kind"] == "factura"]
+    resolved = await asyncio.to_thread(reconciliation.invoices_from_extractions, [
+        (doc["rows"] or [], document_labels[str(doc["id"])], doc.get("template") == "Invoice_Standard")
+        for doc in invoice_documents
+    ], conn=conn)
+    resolved_by_id = {str(doc["id"]): invoice for doc, invoice in zip(invoice_documents, resolved, strict=True)}
     ubl_invoices = {
         Path(doc["file_name"]).stem.casefold()
-        for doc in documents
-        if doc["doc_kind"] == "factura" and Path(doc["file_name"]).suffix.casefold() == ".xml"
-        and getattr(reconciliation.invoice_from_rows(doc["rows"] or [], doc["file_name"]), "amounts", None)
+        for doc in invoice_documents
+        if Path(doc["file_name"]).suffix.casefold() == ".xml"
+        and getattr(resolved_by_id[str(doc["id"])], "amounts", None)
     }
     for doc in documents:
-        label = f"{doc['file_name']} [{str(doc['id'])[:8]}]"
-        labels[label] = str(doc["id"])
+        label = document_labels[str(doc["id"])]
         rows = doc["rows"] or []
         if doc["doc_kind"] == "factura":
             path = Path(doc["file_name"])
             if path.suffix.casefold() == ".pdf" and path.stem.casefold() in ubl_invoices:
                 continue
-            invoice = reconciliation.invoice_from_rows(rows, label, require_line_items=doc.get("template") == "Invoice_Standard")
+            invoice = resolved_by_id[str(doc["id"])]
             if invoice and invoice.amounts:
                 invoice.document_sha = doc.get("sha256", "")
                 invoices.append(invoice)
@@ -1960,7 +1973,7 @@ async def replace_invoice_extraction(document_id: str, ignite_extraction_id: str
                 if not source or TEMPLATE_KINDS.get(source["template_used"]) != "factura":
                     raise ToolError("The selected Ignite extraction is not an invoice.")
                 rows = normalize_rows(source["extracted_info"])
-                fields = key_fields("factura", rows, "")
+                fields = await asyncio.to_thread(key_fields, "factura", rows, "")
                 if not fields.get("doc_number") or fields.get("amount") is None:
                     raise ToolError("The new extraction must contain an invoice number and a valid amount.")
                 data = {"template": source["template_used"], "doc_kind": "factura", "via": "ignite",

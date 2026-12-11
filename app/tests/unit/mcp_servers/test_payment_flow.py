@@ -232,7 +232,7 @@ class FakeFlow:
         return did, ""
 
 
-def test_intake_rejects_and_extracts_into_the_shared_flow(tmp_path, monkeypatch):
+def test_intake_rejects_and_extracts_into_the_shared_flow(tmp_path, monkeypatch, reconciliation_sql):
     """A batch records rejected mails, rejected files and extracted payment documents with their key fields."""
     flow = FakeFlow()
     flow.install(monkeypatch)
@@ -307,7 +307,7 @@ def test_an_interrupted_pass_still_closes_its_batch(tmp_path, monkeypatch):
     assert flow.mailboxes == {}, "Gmail's durable cursor must not advance past a partially processed message"
 
 
-def test_attachments_left_pending_are_retried_and_missing_copy_blocks(tmp_path, monkeypatch):
+def test_attachments_left_pending_are_retried_and_missing_copy_blocks(tmp_path, monkeypatch, reconciliation_sql):
     """Interrupted and failed direct extractions are retried; a missing local copy surfaces a flow error."""
     flow = FakeFlow()
     flow.install(monkeypatch)
@@ -726,7 +726,7 @@ def test_ignite_api_and_gemini_calls_are_recorded_with_tokens_and_durations(tmp_
     assert all(call["duration_ms"] >= 0 for call in (ignite, gemini, failed))
 
 
-def test_flow_extract_saves_the_statistics_of_each_document(tmp_path, monkeypatch):
+def test_flow_extract_saves_the_statistics_of_each_document(tmp_path, monkeypatch, reconciliation_sql):
     """Every call made while a document is extracted is stored for that document, even when the extraction fails."""
     flow = FakeFlow()
     flow.install(monkeypatch)
@@ -812,7 +812,7 @@ def test_zero_total_invoices_are_listed_but_never_pending(reconciliation_sql):
     assert "Sin importe a pagar: B54U-LKD2-D786" in spanish and "Pendiente: EPK8-XXA4-D786" in spanish
 
 
-def test_invoice_without_totals_is_completed_with_gemini(tmp_path, monkeypatch):
+def test_invoice_without_totals_is_completed_with_gemini(tmp_path, monkeypatch, reconciliation_sql):
     """When Ignite API returns an invoice with no readable total, Gemini re-reads it; its rows are kept only if they carry totals."""
     pdf = tmp_path / "factura.pdf"
     pdf.write_bytes(b"%PDF-1.4")
@@ -831,7 +831,7 @@ def test_invoice_without_totals_is_completed_with_gemini(tmp_path, monkeypatch):
     assert asyncio.run(documents_server.complete_invoice(pdf, original)) == original
 
 
-def test_invoice_total_already_including_tax_is_not_taxed_twice():
+def test_invoice_total_already_including_tax_is_not_taxed_twice(reconciliation_sql):
     """Importe_Total = Subtotal + IGV stays the total; a total without tax still gets the taxed candidate."""
     taxed = reconciliation.invoice_from_rows([{"Subtotal": "1983.05", "IVA": "356.95", "Importe_Total": "2340.00"}], "a")
     assert taxed.total == 2340.0 and 2696.95 not in taxed.amounts

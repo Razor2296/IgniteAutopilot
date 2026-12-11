@@ -1,4 +1,51 @@
 {% macro instalar_reglas_flujo_neon_sql(schema='ignite_flow') %}
+create or replace function {{ schema }}.resolver_importe_factura(extractions jsonb)
+returns table(idx integer, amounts numeric[], lines integer, missing_required_fields boolean)
+language sql immutable as $rules$
+    with invoices as (
+        select * from jsonb_to_recordset(extractions) as i(idx integer, rows jsonb, require_line_items boolean)
+    ), evidence as (
+        select i.idx, i.require_line_items,
+               coalesce(array_agg(distinct round(r.stated_total, 2) order by round(r.stated_total, 2))
+                   filter (where r.stated_total is not null), '{}'::numeric[]) as stated,
+               (array_agg(r.subtotal order by x.ordinality) filter (where r.subtotal is not null))[1] as subtotal,
+               (array_agg(r.tax order by x.ordinality) filter (where r.tax is not null))[1] as tax,
+               sum(r.line_amount) filter (where line.is_item) as line_total,
+               count(*) filter (where line.is_item)::integer as lines,
+               bool_or(line.is_item and (not r.has_description or r.quantity is null
+                   or r.unit_price is null or r.line_amount is null)) as incomplete_line
+        from invoices i
+        left join lateral jsonb_array_elements(i.rows) with ordinality as x(row_data, ordinality) on true
+        cross join lateral jsonb_to_record(coalesce(x.row_data, '{}'::jsonb)) as r(
+            stated_total numeric, subtotal numeric, tax numeric, line_amount numeric,
+            has_description boolean, quantity numeric, unit_price numeric
+        )
+        cross join lateral (select coalesce(r.has_description, false) or r.line_amount is not null as is_item) line
+        group by i.idx, i.require_line_items
+    )
+    select e.idx,
+           case when cardinality(e.stated) > 0 then e.stated
+                when cardinality(fallback.amounts) > 0 then fallback.amounts
+                when e.line_total is not null or e.subtotal is not null then array[0::numeric]
+                else '{}'::numeric[] end,
+           e.lines,
+           cardinality(e.stated) > 1
+               or (e.require_line_items and (e.lines = 0 or coalesce(e.incomplete_line, false)))
+    from evidence e
+    cross join lateral (
+        select array(select distinct amount from (
+            select round(base, 2) as amount from unnest(array[e.line_total, e.subtotal]) base where base <> 0
+            union all
+            select round(round(base, 2) + e.tax, 2) from unnest(array[e.line_total, e.subtotal]) base
+            where base <> 0 and e.tax <> 0 and e.tax < round(base, 2)
+              and not coalesce(e.line_total <> 0 and e.subtotal <> 0
+                   and abs(e.line_total - (e.subtotal + e.tax)) <= 0.01
+                   and round(base, 2) = round(e.line_total, 2), false)
+        ) candidates order by amount) as amounts
+    ) fallback
+    order by e.idx;
+$rules$;
+
 create or replace function {{ schema }}.conciliar_documentos(
     invoices jsonb, payments jsonb, tolerance double precision, days_window integer,
     as_of date, allow_future boolean, bank_keywords text[], criteria jsonb

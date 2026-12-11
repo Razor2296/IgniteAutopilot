@@ -4,6 +4,13 @@
     "Bank_Statement": "estado_cuenta",
     "Payment_Receipt": "comprobante_pago"
   },
+  "invoice_field_aliases": {
+    "amount": ["Total_Factura"],
+    "currency": ["Moneda"],
+    "doc_date": ["Fecha_Factura"],
+    "counterparty": ["Emisor"],
+    "doc_number": ["Numero_Factura"]
+  },
   "template_hints": {
     "Invoice_Standard": ["factura", "invoice", "boleta", "fact-", "f001", "rhe", "honorarios"],
     "Payment_Receipt": ["comprobante", "receipt", "voucher", "payment", "transferencia", "transfer", "pago", "deposito", "depósito"],

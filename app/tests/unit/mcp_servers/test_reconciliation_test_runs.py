@@ -51,7 +51,8 @@ def test_inputs(tmp_path, monkeypatch):
         {"outcome": "matched", "invoice_index": 0, "payment_index": 0,
          "score": 90, "reasons": ["amount", "invoice number", "date"], "confidence": "high"},
     ]
-    monkeypatch.setattr(reconciliation, "_execute_dbt", Mock(return_value=rows))
+    invoice_evidence = [{"idx": 0, "amounts": [100.0], "lines": 1, "missing_required_fields": False}]
+    monkeypatch.setattr(reconciliation, "_execute_dbt", Mock(side_effect=[invoice_evidence, rows]))
     return {"invoices": [str(invoice)], "payments": [str(payments)], "output_path": str(tmp_path / "report.xlsx"),
             "test_label": "Invoice smoke test", "language": "en"}
 
@@ -323,7 +324,7 @@ def test_dbt_cli_keeps_ssl_negotiable_when_the_url_omits_it(monkeypatch):
 
 
 def test_dbt_cli_completes_validation_and_payment_match(reconciliation_dsn, monkeypatch):
-    """Run the actual CLI twice against synthetic data and verify the shared handoff is removed.
+    """Resolve a stated total, validate it and match it using the actual dbt CLI.
 
     Raises:
         RuntimeError: dbt could not complete a reconciliation request.
@@ -334,7 +335,12 @@ def test_dbt_cli_completes_validation_and_payment_match(reconciliation_dsn, monk
     monkeypatch.setattr(flow_store, "database_url", lambda: reconciliation_dsn)
     monkeypatch.setattr(reconciliation, "database_url", lambda: reconciliation_dsn)
     date_paid = date(2026, 12, 2)
-    invoice = Invoice("F001-123", date(2026, 12, 1), "Supplier", "", "12345678901", "PEN", [100.0], "invoice")
+    invoice = reconciliation.invoice_from_rows([{
+        "Numero_Factura": "F001-123", "Fecha_Factura": "2026-12-01", "Emisor": "Supplier",
+        "RFC_Emisor": "12345678901", "Moneda": "PEN", "Subtotal": "90", "IVA": "10",
+        "Importe_Total": "90", "Total_Factura": "100",
+    }], "invoice")
+    assert invoice.amounts == [100.0]
     payment = Payment(100.0, date_paid, "Supplier F001-123", "F001-123", "egreso", "bank", currency="PEN")
     validated, missing = validate_invoices([invoice], [invoice])
     assert len(validated) == 1 and not missing
