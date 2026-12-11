@@ -22,6 +22,7 @@ from starlette.types import Receive, Scope, Send
 
 from backend.core.logging_setup import get_logger
 from backend.core.module_config import module_value
+from backend.core.schemas import MCPStartTaskRequest, UploadRequest
 from backend.tools.mcp_host import MCPHost
 
 logger = get_logger("mcp_gateway")
@@ -102,13 +103,23 @@ class MCPGateway:
                 types.Tool(
                     name="start_task",
                     description="Start one user-requested Ignite Autopilot task. The agent's own approval policy remains enabled.",
-                    inputSchema={"type": "object", "properties": {
-                        "task": {"type": "string", "description": "The user's task instruction."},
-                        "project": {"type": "string", "description": "Optional workspace project name."},
-                        "thread_id": {"type": "string", "description": "Optional existing thread id."},
-                        "model": {"type": "string", "description": "Optional configured provider:model id."},
-                    }, "required": ["task"], "additionalProperties": False},
+                    inputSchema={**MCPStartTaskRequest.model_json_schema(), "additionalProperties": False},
                     annotations=types.ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True),
+                ),
+                types.Tool(
+                    name="upload_file",
+                    description="Stage a user-authorized file in private Blob Storage. Pass the returned upload_id in start_task.",
+                    inputSchema={**UploadRequest.model_json_schema(), "additionalProperties": False},
+                    annotations=types.ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True),
+                ),
+                types.Tool(
+                    name="reconciliation_status",
+                    description="Read a persisted reconciliation by its Neon run UUID, or list recent runs. Survives an engine restart.",
+                    inputSchema={"type": "object", "properties": {
+                        "reconciliation_id": {"type": "string", "format": "uuid"},
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 5},
+                    }, "additionalProperties": False},
+                    annotations=types.ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False),
                 ),
                 types.Tool(
                     name="list_tasks",

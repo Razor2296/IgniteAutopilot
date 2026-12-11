@@ -1,0 +1,36 @@
+"""Verify MCP staging round trips through Blob Storage without live credentials."""
+
+import base64
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+
+from backend.core import mcp_uploads
+from backend.core.attachments import AttachmentError
+
+
+def test_staged_file_round_trip(monkeypatch, tmp_path):
+    """Store exact bytes under an opaque ID and materialize the original file once."""
+    monkeypatch.setenv("AUTOPILOT_DATA_DIR", str(tmp_path))
+    credential, storage = MagicMock(), MagicMock()
+    monkeypatch.setattr(mcp_uploads, "_storage", lambda: (credential, storage))
+    blob = storage.get_blob_client.return_value
+    original = b"synthetic invoice bytes"
+    staged = mcp_uploads.stage_upload("invoice.pdf", base64.b64encode(original).decode())
+    assert storage.get_blob_client.call_args.args == (staged["upload_id"],)
+    assert blob.upload_blob.call_args.args == (original,)
+    assert blob.upload_blob.call_args.kwargs["overwrite"] is False
+    blob.get_blob_properties.return_value = SimpleNamespace(size=len(original), metadata=blob.upload_blob.call_args.kwargs["metadata"])
+    blob.download_blob.return_value.readall.return_value = original
+
+    attachments = mcp_uploads.materialize_uploads([staged["upload_id"], staged["upload_id"]])
+
+    assert len(attachments) == 1
+    assert next(tmp_path.rglob("*_invoice.pdf")).read_bytes() == original
+
+
+def test_upload_id_cannot_point_outside_staging():
+    """Reject a URL or path before accessing Blob Storage."""
+    with pytest.raises(AttachmentError, match="Invalid MCP upload ID"):
+        mcp_uploads.materialize_uploads(["https://example.invalid/raw-documents/invoice.pdf"])

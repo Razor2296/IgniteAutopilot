@@ -287,8 +287,11 @@ def test_gateway_exposes_autopilot_agent_tools_with_policy_annotations():
 
     tools, results = asyncio.run(scenario())
     by_name = {tool.name: tool for tool in tools}
-    assert set(by_name) == {"start_task", "list_tasks", "get_task", "cancel_task"}
+    assert set(by_name) == {"start_task", "list_tasks", "get_task", "cancel_task", "upload_file", "reconciliation_status"}
     assert by_name["start_task"].annotations.open_world_hint is True
+    assert by_name["upload_file"].annotations.open_world_hint is True
+    assert by_name["reconciliation_status"].annotations.read_only_hint is True
+    assert "upload_ids" in by_name["start_task"].input_schema["properties"]
     assert by_name["cancel_task"].annotations.destructive_hint is True
     assert "approve_for_me" not in by_name["start_task"].input_schema["properties"]
     assert all(not result.is_error for result in results)
@@ -310,6 +313,40 @@ def test_mcp_agent_start_cannot_auto_approve(monkeypatch):
     result = asyncio.run(server._mcp_start_task({"task": "edit a file", "approve_for_me": True}))
     assert result == {"run_id": "run_123456"}
     assert captured["request"].approve_for_me is False
+
+
+def test_mcp_agent_staged_file_is_passed_as_a_run_attachment(monkeypatch):
+    """Resolve opaque Blob references on the server before starting the agent."""
+    received = []
+
+    def materialize(ids):
+        """Return a server-local file attachment for the requested ID."""
+        assert ids == ["invoice-id"]
+        return [{"path": "/data/uploads/invoice.pdf", "name": "invoice.pdf", "kind": "file"}]
+
+    async def start(request):
+        """Capture the actual validated request."""
+        received.extend(request.attachments)
+        return {"run_id": "run_123456"}
+
+    monkeypatch.setattr(server, "materialize_uploads", materialize)
+    monkeypatch.setattr(server, "start_run", start)
+    assert asyncio.run(server._mcp_start_task({"task": "reconcile", "upload_ids": ["invoice-id"]})) == {"run_id": "run_123456"}
+    assert [attachment.path for attachment in received] == ["/data/uploads/invoice.pdf"]
+
+
+def test_mcp_reads_reconciliation_history_without_live_task_state(monkeypatch):
+    """Fetch completed business runs through the shared Documents connector."""
+    async def call(name, arguments):
+        """Return one persisted run from the Documents connector."""
+        assert name == "documents__reconciliation_status"
+        return json.dumps([{"id": arguments["reconciliation_id"], "report_ready": True}]), False
+
+    monkeypatch.setattr(server.engine, "host", SimpleNamespace(call=call), raising=False)
+    args = {"reconciliation_id": "eb04841b-edc2-427a-a795-9987735453e8"}
+    assert asyncio.run(server._mcp_reconciliation_status(args)) == {
+        "runs": [{"id": args["reconciliation_id"], "report_ready": True}],
+    }
 
 
 def test_mcp_agent_lists_reads_and_cancels_live_runs(monkeypatch):

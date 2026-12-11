@@ -142,11 +142,11 @@ def safe_name(name: str) -> str:
     return base[-MAX_NAME_CHARS:] or "archivo"
 
 
-def save_upload(name: str, data_base64: str) -> dict[str, Any]:
-    """Store pasted or dropped bytes under `<data>/uploads/<date>/` and return the attachment record.
+def decode_upload(name: str, data_base64: str) -> bytes:
+    """Validate and decode an uploaded file.
 
     Raises:
-        AttachmentError: the data is not base64, is too large, or cannot be written.
+        AttachmentError: the data is not base64 or is too large.
     """
     payload = data_base64.split(",", 1)[1] if data_base64.startswith("data:") else data_base64
     try:
@@ -154,6 +154,26 @@ def save_upload(name: str, data_base64: str) -> dict[str, Any]:
     except (binascii.Error, ValueError) as exc:
         logger.warning("Upload %r is not valid base64: %s", name, exc)
         raise AttachmentError(tr("attach_damaged")) from exc
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise AttachmentError(tr("attach_too_big", mb=MAX_UPLOAD_BYTES // (1024 * 1024)))
+    return data
+
+
+def save_upload(name: str, data_base64: str) -> dict[str, Any]:
+    """Store uploaded bytes locally and return the attachment record.
+
+    Raises:
+        AttachmentError: the data is invalid, too large, or cannot be written.
+    """
+    return save_upload_bytes(name, decode_upload(name, data_base64))
+
+
+def save_upload_bytes(name: str, data: bytes) -> dict[str, Any]:
+    """Save bounded upload bytes under the date-based uploads directory.
+
+    Raises:
+        AttachmentError: the data is too large or cannot be written.
+    """
     if len(data) > MAX_UPLOAD_BYTES:
         raise AttachmentError(tr("attach_too_big", mb=MAX_UPLOAD_BYTES // (1024 * 1024)))
     now = datetime.now()

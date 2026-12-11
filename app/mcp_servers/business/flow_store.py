@@ -750,6 +750,40 @@ def needs_reconciliation(conn: psycopg.Connection) -> bool:
     return bool(row["pending"])
 
 
+def cached_invoice_rows(sha256: str) -> list[dict[str, Any]]:
+    """Read a previously extracted invoice linked to identical source bytes.
+
+    Raises:
+        psycopg.Error: The Neon lookup failed.
+        RuntimeError: No Neon connection is configured.
+    """
+    with connect(read_only=True) as conn:
+        row = conn.execute(
+            """select x.rows from ignite_flow.documents d join ignite_flow.extractions x on x.document_id = d.id
+               where d.sha256 = %s and d.status in ('extracted', 'reconciled')
+                 and x.doc_kind = 'factura' and x.template = 'Invoice_Standard'""",
+            (sha256,),
+        ).fetchone()
+    return row["rows"] if row else []
+
+
+def reconciliation_history(conn: psycopg.Connection, reconciliation_id: str | None, limit: int) -> list[dict[str, Any]]:
+    """Read persisted counts, report readiness, and Azure queue state for Autopilot runs.
+
+    Raises:
+        psycopg.Error: The Neon history query failed.
+    """
+    return conn.execute(
+        """select id, batch_id, started_at, finished_at, status, matched, review,
+                  pending, unidentified, report_ready, es_prueba as is_test, azure_mirror_pending,
+                  replace(report_path, chr(92), '/') as report_path
+           from ignite_flow.reconciliation_runs
+           where product = 'autopilot' and (%s::uuid is null or id = %s::uuid)
+           order by started_at desc, id desc limit %s""",
+        (reconciliation_id, reconciliation_id, limit),
+    ).fetchall()
+
+
 def batch_summaries(conn: psycopg.Connection, limit: int = 5) -> list[dict[str, Any]]:
     """Newest batches with document counts and reject reasons."""
     batches = conn.execute("select * from ignite_flow.v_batch_summary order by created_at desc limit %s", (limit,)).fetchall()

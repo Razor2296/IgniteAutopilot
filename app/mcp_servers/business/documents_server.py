@@ -350,6 +350,15 @@ async def process_file(path: Path, doc_type: str = "auto", ledger: dict[str, Any
         if fill_receipt_text_total(path, cached) and persist:
             save_ledger({"documents": {sha: cached}})
         return cached
+    if cached_only and doc_type == "factura":
+        try:
+            rows = await asyncio.to_thread(flow_store.cached_invoice_rows, sha)
+        except (psycopg.Error, RuntimeError) as exc:
+            logger.warning("Shared cached invoice lookup failed (%s)", type(exc).__name__)
+            rows = []
+        if rows:
+            return {"sha": sha, "name": path.name, "path": str(path), "type": doc_type,
+                    "template": DOCUMENT_TYPES[doc_type][0], "via": "ignite", "rows": rows}
     if cached_only and doc_type != "pagos_excel":
         raise ToolError(f"Test input {path.name} has no cached extraction. Test runs cannot upload to the shared Ignite API.")
     kind = doc_type if doc_type in DOCUMENT_TYPES and doc_type != "auto" else await classify(path)
@@ -870,7 +879,8 @@ async def reconcile_payment_test(label: str, invoices: list[str], payments: list
             raise ToolError(f"Test {run_id} is saved in Neon. Its Excel report must be completed before mirroring.")
         mirrored = await asyncio.to_thread(mirror_reconciliation_test, run_id)
         counts = text["summary"].format(**recorded, bank="—")
-        return f"{counts}\n{text['test_recorded'].format(run_id=run_id)}\n{text['test_mirrored' if mirrored else 'test_mirror_pending']}"
+        return (f"{counts}\n{text['test_recorded'].format(run_id=run_id)}\n"
+                f"{text['test_mirrored' if mirrored else 'test_mirror_pending']}\nAUTOPILOT_RECONCILIATION_ID={run_id}")
     try:
         ledger = load_ledger()
         if refresh_extractions:
@@ -907,7 +917,8 @@ async def reconcile_payment_test(label: str, invoices: list[str], payments: list
     await export_saved_reconciliation(run_id, result, report, language, foundry, tolerance=tolerance, days_window=days_window)
     summary = summarize(result, report, language=language, foundry_status=foundry["status"], foundry_agent=foundry["agent"])
     mirrored = await asyncio.to_thread(mirror_reconciliation_test, run_id)
-    return f"{summary}\n{text['test_recorded'].format(run_id=run_id)}\n{text['test_mirrored' if mirrored else 'test_mirror_pending']}"
+    return (f"{summary}\n{text['test_recorded'].format(run_id=run_id)}\n"
+            f"{text['test_mirrored' if mirrored else 'test_mirror_pending']}\nAUTOPILOT_RECONCILIATION_ID={run_id}")
 
 
 @server.tool(annotations=REVERSIBLE_WRITE)
@@ -1814,7 +1825,7 @@ async def _reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, 
     await export_saved_reconciliation(run_id, result, report, language, foundry_result, (validated, not_registered) if registered else None)
     if reconciliation_mirror.enabled():
         await asyncio.to_thread(reconciliation_mirror.publish_pending, conn)
-    return summary
+    return f"{summary}\nAUTOPILOT_RECONCILIATION_ID={run_id}"
 
 
 def open_flow() -> Any:
@@ -2038,6 +2049,23 @@ async def reconcile_pending() -> str:
         return ""
     _last_pending["text"] = text
     return text
+
+
+@server.tool(annotations=READ)
+async def reconciliation_status(reconciliation_id: str = "", limit: int = 5) -> str:
+    """Return persisted reconciliation history by Neon UUID or list the latest runs."""
+    try:
+        run_id = str(uuid.UUID(reconciliation_id)) if reconciliation_id else None
+    except ValueError as exc:
+        raise ToolError("Provide the reconciliation UUID shown in the report summary.") from exc
+    conn = await asyncio.to_thread(open_flow)
+    try:
+        rows = await asyncio.to_thread(flow_store.reconciliation_history, conn, run_id, max(1, min(limit, 20)))
+    finally:
+        conn.close()
+    for row in rows:
+        row["report_name"] = Path(row.pop("report_path")).name
+    return json.dumps(rows, ensure_ascii=False, default=str)
 
 
 @server.tool(annotations=READ)

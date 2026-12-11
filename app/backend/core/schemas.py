@@ -69,6 +69,16 @@ class UploadRequest(BaseModel):
     data_base64: str = Field(min_length=1, max_length=36_000_000, description="Base64 bytes (a data: URL prefix is accepted).")
 
 
+class MCPStartTaskRequest(BaseModel):
+    """An agent task submitted by an authenticated MCP client."""
+
+    task: str = Field(min_length=1, max_length=20000, description="The user's task instruction.")
+    project: str = Field(default="", description="Optional workspace project name.")
+    thread_id: str = Field(default="", description="Optional existing thread ID.")
+    model: str = Field(default="", max_length=80, description="Optional configured provider and model ID.")
+    upload_ids: list[str] = Field(default_factory=list, max_length=50, description="IDs returned by upload_file for files to attach.")
+
+
 class LanguageRequest(BaseModel):
     """The language picked in Personalizar."""
 

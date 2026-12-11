@@ -7,6 +7,7 @@ keeps running (watchers, notifications) when the window is closed.
 # Import required libraries
 import asyncio
 import hmac
+import json
 import os
 import secrets
 from contextlib import asynccontextmanager
@@ -22,9 +23,10 @@ from backend.core.activity import ActivityLog
 from backend.core.attachments import AttachmentError, grant, save_upload
 from backend.core.i18n import set_language, tr
 from backend.core.logging_setup import configure_logging, get_logger
+from backend.core.mcp_uploads import materialize_uploads, stage_upload
 from backend.core.paths import data_dir
 from backend.core.runs import RunStore, ThreadStore, is_safe_id, new_id
-from backend.core.schemas import ApprovalDecision, AttachRequest, LanguageRequest, RunRequest, RunState, TranscribeRequest, UploadRequest
+from backend.core.schemas import ApprovalDecision, AttachRequest, LanguageRequest, MCPStartTaskRequest, RunRequest, RunState, TranscribeRequest, UploadRequest
 from backend.core.settings import get_settings, load_mcp_registry
 from backend.core.setup_check import SetupError, az_login, install_azure_cli
 from backend.core.setup_check import check as setup_check
@@ -123,6 +125,8 @@ async def lifespan(_app: FastAPI):
     if exposed:
         agent_handlers = {
             "start_task": _mcp_start_task,
+            "upload_file": _mcp_upload_file,
+            "reconciliation_status": _mcp_reconciliation_status,
             "list_tasks": _mcp_list_tasks,
             "get_task": _mcp_get_task,
             "cancel_task": _mcp_cancel_task,
@@ -252,12 +256,32 @@ async def start_run(request: RunRequest) -> dict:
 
 async def _mcp_start_task(arguments: dict[str, Any]) -> dict:
     """Start a user-requested agent run while keeping explicit approvals mandatory."""
+    task = MCPStartTaskRequest.model_validate(arguments)
+    attachments = await asyncio.to_thread(materialize_uploads, task.upload_ids) if task.upload_ids else []
     request = RunRequest(
-        text=str(arguments.get("task") or "").strip(), project=str(arguments.get("project") or ""),
-        thread_id=str(arguments.get("thread_id") or ""), model=str(arguments.get("model") or ""),
-        approve_for_me=False,
+        text=task.task.strip(), project=task.project, thread_id=task.thread_id, model=task.model,
+        approve_for_me=False, attachments=attachments,
     )
     return await start_run(request)
+
+
+async def _mcp_upload_file(arguments: dict[str, Any]) -> dict:
+    """Validate and stage one client-provided file without starting a task."""
+    request = UploadRequest.model_validate(arguments)
+    return await asyncio.to_thread(stage_upload, request.name, request.data_base64)
+
+
+async def _mcp_reconciliation_status(arguments: dict[str, Any]) -> dict:
+    """Read the shared Documents history through the existing MCP host.
+
+    Raises:
+        RuntimeError: The Documents connector could not read the history.
+        ValueError: The connector returned malformed JSON.
+    """
+    text, is_error = await engine.host.call("documents__reconciliation_status", arguments)
+    if is_error:
+        raise RuntimeError("Reconciliation history could not be read.")
+    return {"runs": json.loads(text)}
 
 
 async def _mcp_list_tasks(_arguments: dict[str, Any]) -> list[dict]:
