@@ -55,6 +55,8 @@ Most rules are enforced by `app/tests/unit/core/test_code_policies.py` over ever
 
 ## Payment-flow regression coverage
 
+For the extraction mirror, keep the source projections and row flattening in dbt objects. Exercise the shared publisher's atomic metadata/item write, a failed item write before commit, and retention of the pending run when extraction publication fails. Cover hosted identity and desktop authentication when changing connection selection. A live publisher check verifies the existing SQL objects. A deployed end-to-end check must start a reconciliation through the actual desktop or hosted MCP entry point and verify the Azure results for that run.
+
 Keep reconciliation eligibility, ranking, scoring and business defaults under `app/dbt_objects`. Python may normalize inputs, enforce persistence controls and orchestrate the dbt CLI. Reuse the request launcher in `mcp_servers/business/reconciliation.py`. For the Excel criteria, read defaults from the same dbt project and display the overrides applied to that request.
 
 Add PostgreSQL coverage for the dbt execution path when changing it. Include the real CLI test with a disposable local database. For manual reprocessing, verify that the extraction is updated in place, the document ID stays stable and a successful dbt run supersedes the prior outcome while retaining both audit records.

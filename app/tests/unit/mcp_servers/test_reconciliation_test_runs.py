@@ -192,6 +192,39 @@ def test_invoice_extractions_commit_together(monkeypatch):
     assert azure.execute.call_args_list[1].args[1] == "items"
 
 
+def test_invoice_item_failure_does_not_commit_parent_snapshot(monkeypatch):
+    """A failed item write closes the Azure transaction without committing the parent."""
+    monkeypatch.setattr(reconciliation_mirror, "pyodbc", object())
+    azure = Mock()
+    azure.execute.side_effect = [None, RuntimeError("item write failed")]
+    monkeypatch.setattr(reconciliation_mirror, "_connect_azure", lambda: azure)
+    neon = Mock()
+    neon.execute.return_value.fetchone.return_value = {"extractions": "parents", "items": "items"}
+
+    with pytest.raises(RuntimeError, match="item write failed"):
+        reconciliation_mirror.publish_invoice_extractions(neon)
+
+    azure.commit.assert_not_called()
+    azure.close.assert_called_once_with()
+
+
+def test_operational_mirror_keeps_run_pending_when_extraction_refresh_fails(monkeypatch):
+    """A failed extraction refresh leaves the run eligible for publication retry."""
+    monkeypatch.setattr(reconciliation_mirror, "pyodbc", object())
+    refresh = Mock(side_effect=RuntimeError("extraction publication failed"))
+    commit = Mock()
+    monkeypatch.setattr(reconciliation_mirror, "publish_invoice_extractions", refresh)
+    monkeypatch.setattr(reconciliation_mirror, "_commit_snapshots", commit)
+    neon = Mock()
+    neon.execute.return_value.fetchall.return_value = [{"id": "pending-run"}]
+
+    reconciliation_mirror.publish_pending(neon)
+
+    refresh.assert_called_once_with(neon)
+    commit.assert_not_called()
+    assert neon.execute.call_count == 1
+
+
 def test_operational_mirror_updates_a_superseded_run_in_place(monkeypatch):
     """An existing Azure run receives replacement metadata and acknowledges the published snapshot."""
     monkeypatch.setattr(reconciliation_mirror, "pyodbc", object())
