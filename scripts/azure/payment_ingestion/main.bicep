@@ -16,6 +16,8 @@ param igniteApiUrl string
 param autopilotUploaderPrincipalId string
 @description('Container for validated Gmail attachments.')
 param rawContainerName string = 'raw-documents'
+@description('Private staging container for files explicitly attached to MCP agent runs.')
+param mcpUploadContainerName string = 'mcp-staging'
 @description('Container for Event Grid delivery dead letters.')
 param deadLetterContainerName string = 'eventgrid-dead-letter'
 @description('Bounded scale limit for cost and Neon capacity.')
@@ -56,6 +58,12 @@ resource blobService 'Microsoft.Storage/storageAccounts/blobServices@2023-05-01'
 resource rawContainer 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-05-01' = {
   parent: blobService
   name: rawContainerName
+  properties: { publicAccess: 'None' }
+}
+
+resource mcpUploadContainer 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-05-01' = {
+  parent: blobService
+  name: mcpUploadContainerName
   properties: { publicAccess: 'None' }
 }
 
@@ -142,6 +150,16 @@ resource functionKeyVaultRole 'Microsoft.Authorization/roleAssignments@2022-04-0
 resource uploaderBlobRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   name: guid(rawContainer.id, autopilotUploaderPrincipalId, roleStorageBlobDataContributor)
   scope: rawContainer
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roleStorageBlobDataContributor)
+    principalId: autopilotUploaderPrincipalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+resource mcpUploadBlobRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(mcpUploadContainer.id, autopilotUploaderPrincipalId, roleStorageBlobDataContributor)
+  scope: mcpUploadContainer
   properties: {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roleStorageBlobDataContributor)
     principalId: autopilotUploaderPrincipalId

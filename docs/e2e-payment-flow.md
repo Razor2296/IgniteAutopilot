@@ -37,6 +37,20 @@ through `/mcp/agent` and poll its run ID. `/mcp/documents` also exposes
 The hosted node reconciles sources it can reach from the cloud. Desktop-local
 files and SQL Server sources are available to the desktop run.
 
+For hosted MCP clients with local documents, call `upload_file` once for each
+user-authorized file and pass the returned IDs as `upload_ids` to `start_task`.
+The files are held in the private `mcp-staging` Blob container. The agent
+downloads only the referenced files at task start. Provision the staging
+container and its managed-identity role with the payment-ingestion Bicep before
+testing. Event Grid continues to watch `raw-documents`.
+
+Use `reconciliation_status` with the Neon reconciliation UUID from the output
+to look up results after an engine restart. It reports the stored counts,
+workbook readiness, and Azure publication queue state. Gmail delivery is
+handled by the run notifier and is not recorded in the reconciliation history.
+Synthetic tests continue to require cached invoice rows from the local ledger
+or a shared Neon document with the same SHA-256 as the uploaded file.
+
 For AutoPilot on Azure Container Apps, bind the Key Vault secret
 `AUTOPILOT-RECONCILIATION-AZURE-SQL` to the deployment. Use an encrypted ODBC
 connection string without authentication parameters. Grant the assigned managed
