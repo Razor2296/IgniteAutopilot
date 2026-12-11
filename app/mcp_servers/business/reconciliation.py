@@ -34,7 +34,7 @@ DBT_PROJECT = APP_DIR / "dbt_objects"
 """The bundled project that defines and runs document reconciliation."""
 
 REQUEST_SCHEMA_SQL = (DBT_PROJECT / "sql" / "conciliacion_pagos" / "reconciliation_requests.sql").read_text(encoding="utf-8")
-"""DDL for the short-lived reconciliation handoff, applied only when the table is missing."""
+"""DDL for initializing or upgrading the short-lived reconciliation handoff."""
 
 DBT_TIMEOUT_SECONDS = module_value("reconciliation", "dbt_timeout_seconds")
 """Maximum duration of one targeted dbt invocation."""
@@ -82,15 +82,6 @@ DATE_FORMATS = tuple(module_value("reconciliation", "date_formats"))
 
 EMPTY_VALUES = frozenset(module_value("reconciliation", "empty_values"))
 """Values Ignite API (or people) use for a missing field."""
-
-INVOICE_LINE_MANDATORY_TEXT_FIELDS = tuple(module_value("reconciliation", "invoice_line_mandatory_text_fields"))
-"""Invoice_Standard text fields that are mandatory on each product/service row."""
-
-INVOICE_LINE_MANDATORY_AMOUNT_FIELDS = tuple(module_value("reconciliation", "invoice_line_mandatory_amount_fields"))
-"""Invoice_Standard numeric fields that are mandatory on each product/service row."""
-
-INVOICE_LINE_IDENTITY_AMOUNT_FIELDS = tuple(module_value("reconciliation", "invoice_line_identity_amount_fields"))
-"""Amount fields that mark a row as a real line item (header carriers may set Cantidad=1)."""
 
 SPREADSHEET_COLUMNS = module_value("reconciliation", "spreadsheet_columns")
 """Header keywords used to find each column in a payments spreadsheet."""
@@ -231,46 +222,57 @@ class Payment:
     currency: str = ""
 
 
-def is_invoice_line_item(row: dict[str, Any]) -> bool:
-    """True for product/service rows; false for header/summary carriers without line identity fields."""
-    return any(clean(row.get(field)) for field in INVOICE_LINE_MANDATORY_TEXT_FIELDS) or any(
-        parse_amount(row.get(field)) is not None for field in INVOICE_LINE_IDENTITY_AMOUNT_FIELDS
-    )
-
-
-def line_item_fields_complete(row: dict[str, Any]) -> bool:
-    """True when every Invoice_Standard mandatory field on the row is present (NO_ENCONTRADO only hurts those)."""
-    return all(clean(row.get(field)) for field in INVOICE_LINE_MANDATORY_TEXT_FIELDS) and all(
-        parse_amount(row.get(field)) is not None for field in INVOICE_LINE_MANDATORY_AMOUNT_FIELDS
-    )
-
-
 def invoice_from_rows(rows: list[dict[str, Any]], source: str, *, require_line_items: bool = False) -> Invoice | None:
-    """Aggregate Invoice_Standard rows into one invoice (line totals summed; + tax amount when given)."""
-    if not rows:
-        return None
+    """Resolve one invoice with the dbt amount and line-quality rules."""
+    return invoices_from_extractions([(rows, source, require_line_items)])[0]
 
-    def first(name: str) -> str:
-        """First non-empty value of a field across rows."""
-        return next((clean(row.get(name)) for row in rows if clean(row.get(name))), "")
 
-    item_rows = [row for row in rows if is_invoice_line_item(row)]
-    line_amounts = [a for a in (parse_amount(row.get("Importe_Total")) for row in item_rows) if a is not None]
-    line_total = sum(line_amounts)
-    subtotal = parse_amount(first("Subtotal"))
-    tax = parse_amount(first("IVA"))
-    candidates = {round(value, 2) for value in (line_total, subtotal) if value}
-    total_includes_tax = bool(line_total and subtotal and tax and abs(line_total - (subtotal + tax)) <= 0.01)
-    for base in list(candidates):
-        if tax and tax < base and not (total_includes_tax and base == round(line_total, 2)):
-            candidates.add(round(base + tax, 2))
-    if not candidates and (line_amounts or subtotal is not None):
-        candidates = {0.0}
-    missing_details = require_line_items and (not item_rows or any(not line_item_fields_complete(row) for row in item_rows))
+def invoices_from_extractions(
+    inputs: list[tuple[list[dict[str, Any]], str, bool]], *, conn: psycopg.Connection | None = None,
+) -> list[Invoice | None]:
+    """Parse template fields and resolve the amounts for all documents in one dbt request.
+
+    Raises:
+        RuntimeError: dbt failed to return invoice evidence.
+        psycopg.Error: The reconciliation request could not be processed.
+    """
+    extractions = [
+        {"idx": idx, "require_line_items": require_line_items, "rows": [_invoice_row_evidence(row) for row in rows]}
+        for idx, (rows, _, require_line_items) in enumerate(inputs) if rows
+    ]
+    resolved = _execute_dbt("invoice_amounts", {"extractions": extractions}, conn) if extractions else []
+    evidence = {row["idx"]: row for row in resolved}
+    if evidence.keys() != {extraction["idx"] for extraction in extractions}:
+        raise RuntimeError("dbt did not return evidence for every invoice.")
+    return [_invoice_from_evidence(rows, source, evidence[idx]) if rows else None
+            for idx, (rows, source, _) in enumerate(inputs)]
+
+
+def _invoice_row_evidence(row: dict[str, Any]) -> dict[str, Any]:
+    """Parse configured template aliases into the input field types dbt expects."""
+    fields = DBT_RULES["invoice_extraction_fields"]
+    return {
+        **{
+            role: next((value for alias in aliases if (value := parse_amount(row.get(alias))) is not None), None)
+            for role, aliases in fields["amounts"].items()
+        },
+        **{
+            role: any(clean(row.get(alias)) for alias in aliases)
+            for role, aliases in fields["text_presence"].items()
+        },
+    }
+
+
+def _invoice_from_evidence(rows: list[dict[str, Any]], source: str, evidence: dict[str, Any]) -> Invoice:
+    """Hydrate a stable invoice contract from configured field aliases and dbt evidence."""
+    header = {
+        role: next((value for row in rows for alias in aliases if (value := clean(row.get(alias)))), "")
+        for role, aliases in DBT_RULES["invoice_extraction_fields"]["header"].items()
+    }
+    issued = parse_date(header.pop("issued"))
     return Invoice(
-        number=first("Numero_Factura"), issued=parse_date(first("Fecha_Factura")), issuer=first("Emisor"),
-        receiver=first("Receptor"), tax_id=first("RFC_Emisor"), currency=first("Moneda"),
-        amounts=sorted(candidates), source=source, lines=len(item_rows), missing_required_fields=missing_details,
+        issued=issued, **header, amounts=evidence["amounts"], source=source, lines=evidence["lines"],
+        missing_required_fields=evidence["missing_required_fields"],
     )
 
 
@@ -603,9 +605,12 @@ def _execute_dbt(operation: str, payload: dict[str, Any], conn: psycopg.Connecti
         insert = "insert into ignite_flow.reconciliation_requests (id, operation, payload) values (%s, %s, %s)"
         params = (request_id, operation, Jsonb(payload))
         try:
-            database.execute(insert, params)
-        except (psycopg.errors.UndefinedTable, psycopg.errors.InvalidSchemaName):
-            logger.info("Initializing the dbt reconciliation request table")
+            with database.transaction():
+                database.execute(insert, params)
+        except (psycopg.errors.UndefinedTable, psycopg.errors.InvalidSchemaName, psycopg.errors.CheckViolation) as exc:
+            if isinstance(exc, psycopg.errors.CheckViolation) and exc.diag.constraint_name != "reconciliation_requests_operation_check":
+                raise
+            logger.info("Initializing or updating the dbt reconciliation request table")
             with database.transaction(), database.cursor() as cursor:
                 cursor.execute("select pg_advisory_xact_lock(hashtext('ignite_flow.reconciliation_requests'))")
                 cursor.execute(REQUEST_SCHEMA_SQL)

@@ -8,6 +8,10 @@
 
 update {{ source('ignite_flow', 'reconciliation_requests') }} request
 set result = case request.operation
+    when 'invoice_amounts' then (
+        select coalesce(jsonb_agg(to_jsonb(row)), '[]'::jsonb)
+        from pg_temp.resolver_importe_factura(request.payload->'extractions') row
+    )
     when 'validate' then (
         select coalesce(jsonb_agg(to_jsonb(row)), '[]'::jsonb)
         from pg_temp.validar_facturas(

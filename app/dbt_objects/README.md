@@ -58,8 +58,11 @@ sqlcmd -S . -E -C -I -i sql\conciliacion_pagos\02_ejemplo_nuevas_facturas.sql  #
 ```
 
 For each document reconciliation stage, the MCP stages its normalized inputs under a UUID,
-runs dbt and reads the results. A run with registered ERP invoices validates them first and
-then runs the payment cross. The same command applies to both stages:
+runs dbt and reads the results. dbt first resolves the invoice amount and flags conflicting
+totals or incomplete invoice lines. When an explicit payable total exists, it is the sole
+amount candidate. The legacy subtotal and tax fallback applies only when no total is
+present. A run with registered ERP invoices then validates them before matching payments.
+The same command applies to these stages:
 
 ```text
 dbt run --target neon --select int_ejecutar_conciliacion --vars '{reconciliation_request_id: "<request UUID without hyphens>"}'
@@ -73,6 +76,9 @@ the dbt CLI.
 Windows uses `dbt` on PATH or `%LOCALAPPDATA%\IgniteAutopilot\dbt-venv\Scripts\dbt.exe`
 with the PostgreSQL adapter installed. The installer creates that folder when the executable is missing.
 Business defaults are defined in `dbt_project.yml`.
+The `invoice_extraction_fields` mapping in that file assigns template properties to
+reconciliation roles. Add an alias there when an Ignite API field is renamed. Extra
+properties stay in the original extracted rows and do not become matching inputs automatically.
 
 ### Reprocess one invoice
 

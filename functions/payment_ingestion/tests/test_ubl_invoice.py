@@ -16,6 +16,7 @@ def test_extracts_invoice_identity_and_total_from_ubl() -> None:
     </Invoice>"""
     row = extract_ubl_invoice(content, "Invoice_Standard")["extracted_info"][0]
     assert (row["Numero_Factura"], row["Moneda"], row["Importe_Total"]) == ("BB64-64501989", "PEN", "42.50")
+    assert row["Total_Factura"] == "42.50"
 
 
 def test_rejects_xml_document_type_declarations() -> None:

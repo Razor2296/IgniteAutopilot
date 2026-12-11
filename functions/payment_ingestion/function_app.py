@@ -162,7 +162,8 @@ def _key_fields(doc_kind: str, rows: list[dict], file_name: str) -> dict:
     def first(*keys: str) -> str:
         for row in rows:
             for key in keys:
-                value = str(row.get(key) or "").strip()
+                raw = row.get(key)
+                value = "" if raw is None else str(raw).strip()
                 if value and value.lower() not in {"no encontrado", "n/a", "null", "none"}:
                     return value
         return ""
@@ -197,15 +198,8 @@ def _key_fields(doc_kind: str, rows: list[dict], file_name: str) -> dict:
             return None
 
     if doc_kind == "factura":
-        line_values = [amount(str(row.get("Importe_Total") or "")) for row in rows]
-        line_total = sum((value for value in line_values if value is not None), Decimal(0))
-        subtotal = amount(first("Subtotal"))
-        tax = amount(first("IVA"))
-        total = line_total if any(value is not None for value in line_values) else subtotal
-        if total is not None and tax is not None and tax > 0 and subtotal == total:
-            total += tax
-        return {"amount": total, "currency": first("Moneda"), "doc_date": iso_date(first("Fecha_Factura")),
-                "counterparty": first("Emisor"), "doc_number": first("Numero_Factura")}
+        fields = {role: first(*aliases) for role, aliases in _template_config()["invoice_field_aliases"].items()}
+        return {**fields, "amount": amount(fields["amount"]), "doc_date": iso_date(fields["doc_date"])}
     if doc_kind == "comprobante_pago":
         return {"amount": amount(first("Monto_Total")), "currency": first("Moneda"),
                 "doc_date": iso_date(first("fecha_pago", "Fecha_Transaccion")),
@@ -336,26 +330,24 @@ def _persist(event: func.EventGridEvent, blob_name: str, metadata: dict[str, str
     return True
 
 
-def _document_kind(template: str) -> str:
-    """Map an Ignite API template to the payment-flow document kind from packaged configuration."""
+def _template_config() -> dict:
+    """Read the packaged template configuration."""
     config_path = Path(__file__).with_name("function_config.json")
     try:
-        mapping = json.loads(config_path.read_text(encoding="utf-8")).get("template_kinds", {})
+        return json.loads(config_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         logger.error("Function template configuration is unavailable: %s", exc)
         raise RuntimeError("Function template configuration is unavailable") from exc
-    return str(mapping.get(template, "otro"))
+
+
+def _document_kind(template: str) -> str:
+    """Map an Ignite API template to the configured payment-flow document kind."""
+    return str(_template_config().get("template_kinds", {}).get(template, "otro"))
 
 
 def _template_for_file_name(file_name: str) -> str:
     """Resolve the Ignite API template from configured attachment-name hints."""
-    config_path = Path(__file__).with_name("function_config.json")
-    try:
-        config = json.loads(config_path.read_text(encoding="utf-8"))
-        hints = config.get("template_hints", {})
-    except (OSError, json.JSONDecodeError) as exc:
-        logger.error("Function template configuration is unavailable: %s", exc)
-        raise RuntimeError("Function template configuration is unavailable") from exc
+    hints = _template_config().get("template_hints", {})
     if not isinstance(hints, dict):
         raise RuntimeError("Function template hints are invalid")
     return template_for_file_name(file_name, hints)

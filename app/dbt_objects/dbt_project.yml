@@ -31,6 +31,24 @@ vars:
   # Document-flow thresholds for relative amount evidence and totals that round to zero.
   tolerancia_relativa_flujo: 0.001
   umbral_sin_importe_flujo: 0.005
+  # Template field names by reconciliation role. Add aliases here if Ignite API renames a field.
+  invoice_extraction_fields:
+    header:
+      number: [Numero_Factura]
+      issued: [Fecha_Factura]
+      issuer: [Emisor]
+      receiver: [Receptor]
+      tax_id: [RFC_Emisor]
+      currency: [Moneda]
+    amounts:
+      stated_total: [Total_Factura]
+      subtotal: [Subtotal]
+      tax: [IVA]
+      line_amount: [Importe_Total]
+      quantity: [Cantidad]
+      unit_price: [Precio_Unitario]
+    text_presence:
+      has_description: [Descripcion]
   criterios_flujo:
     score_amount: 50
     score_reference: 35

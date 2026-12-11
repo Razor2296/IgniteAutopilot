@@ -589,7 +589,7 @@
       ]
     },
     "template_fields": {
-      "Invoice_Standard": "Numero_Factura, Fecha_Factura (DD/MM/YYYY), Emisor, Receptor, RFC_Emisor, Moneda, Subtotal, IVA, Descripcion, Cantidad, Precio_Unitario, Importe_Total (una fila por ítem)",
+      "Invoice_Standard": "Numero_Factura, Fecha_Factura (DD/MM/YYYY), Emisor, Receptor, RFC_Emisor, Moneda, Subtotal antes de impuestos, IVA como importe monetario explícito, Total_Factura como importe final explícito de toda la factura, Descripcion, Cantidad, Precio_Unitario, Importe_Total por ítem (una fila por ítem; repetir los importes de factura en sus ítems; no sustituir Total_Factura por el subtotal ni IVA por una tasa)",
       "Bank_Statement": "Fecha_Movimiento (DD/MM/YYYY), Descripcion_Transaccion, Deposito, Retiro, Referencia_Movimiento, Saldo_Parcial, Tipo_Movimiento, Moneda (una fila por movimiento)",
       "Payment_Receipt": "Referencia_Pago, fecha_pago (DD/MM/YYYY), Monto_Total, Estado_Transaccion, Pagador, Beneficiario, Metodo_Pago, Concepto, Moneda"
     },
@@ -959,17 +959,6 @@
       "no_encontrado",
       "none",
       "null"
-    ],
-    "invoice_line_mandatory_text_fields": [
-      "Descripcion"
-    ],
-    "invoice_line_mandatory_amount_fields": [
-      "Cantidad",
-      "Precio_Unitario",
-      "Importe_Total"
-    ],
-    "invoice_line_identity_amount_fields": [
-      "Importe_Total"
     ],
     "spreadsheet_columns": {
       "currency": ["moneda", "currency", "divisa"],
