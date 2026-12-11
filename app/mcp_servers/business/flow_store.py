@@ -23,6 +23,7 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from backend.core.ignite_rows import normalize_rows
 from backend.core.module_config import module_value
 from backend.core.paths import APP_DIR
 from backend.core.settings import database_url
@@ -764,7 +765,19 @@ def cached_invoice_rows(sha256: str) -> list[dict[str, Any]]:
                  and x.doc_kind = 'factura' and x.template = 'Invoice_Standard'""",
             (sha256,),
         ).fetchone()
-    return row["rows"] if row else []
+        if row:
+            return row["rows"]
+        available = conn.execute("select to_regclass('autopilot_e2e.invoice_extraction_cache') is not null as present").fetchone()
+        if not available["present"]:
+            return []
+        fixture = conn.execute(
+            """select e.extracted_info
+               from autopilot_e2e.invoice_extraction_cache cache
+               join ignite.extractions e on e.id = cache.extraction_id
+               where cache.sha256 = %s and e.template_used = 'Invoice_Standard'""",
+            (sha256,),
+        ).fetchone()
+    return normalize_rows(fixture["extracted_info"]) if fixture else []
 
 
 def reconciliation_history(conn: psycopg.Connection, reconciliation_id: str | None, limit: int) -> list[dict[str, Any]]:
