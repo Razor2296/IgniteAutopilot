@@ -48,8 +48,11 @@ Use `reconciliation_status` with the Neon reconciliation UUID from the output
 to look up results after an engine restart. It reports the stored counts,
 workbook readiness, and Azure publication queue state. Gmail delivery is
 handled by the run notifier and is not recorded in the reconciliation history.
-Synthetic tests continue to require cached invoice rows from the local ledger
-or a shared Neon document with the same SHA-256 as the uploaded file.
+Synthetic tests continue to require cached invoice rows with the same SHA-256
+as the uploaded file. Use the local ledger, a shared Neon document, or the
+[test-only extraction cache](../app/dbt_objects/sql/conciliacion_pagos/07_test_invoice_extraction_cache.sql).
+Populate that cache only with hashes verified against the original fixture and
+its saved extraction. Cache links do not register files in the operational queue.
 
 For AutoPilot on Azure Container Apps, bind the Key Vault secret
 `AUTOPILOT-RECONCILIATION-AZURE-SQL` to the deployment. Use an encrypted ODBC
