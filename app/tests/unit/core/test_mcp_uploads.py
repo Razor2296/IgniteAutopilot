@@ -1,6 +1,7 @@
 """Verify MCP staging round trips through Blob Storage without live credentials."""
 
 import base64
+import logging
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -8,6 +9,8 @@ import pytest
 
 from backend.core import mcp_uploads
 from backend.core.attachments import AttachmentError
+
+logger = logging.getLogger(__name__)
 
 
 def test_staged_file_round_trip(monkeypatch, tmp_path):
