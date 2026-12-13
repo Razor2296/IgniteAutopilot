@@ -3,9 +3,9 @@
     "token_scope": "https://database.windows.net/.default",
     "batch_size": 10,
     "connect_timeout": 90,
-    "query_timeout": 15,
+    "query_timeout": 120,
     "payload_chunk_size": 3000,
-    "retry_delay_seconds": 2,
+    "retry_delay_seconds": 30,
     "retry_sqlstates": ["08S01", "40001", "HY000", "HYT00", "HYT01"]
   },
   "activity": {
