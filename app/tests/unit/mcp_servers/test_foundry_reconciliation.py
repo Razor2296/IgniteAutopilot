@@ -3,7 +3,7 @@
 import json
 import logging
 from datetime import date
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import psycopg
 import pytest
@@ -90,7 +90,7 @@ def test_neon_history_attaches_only_minimized_observations(monkeypatch):
         "case_id": "review-1", "outcome": "matched", "finished_on": date(2026, 11, 30),
         "score": 100, "superseded": True, "payment_matches": False,
     }])
-    connection = Mock()
+    connection = MagicMock()
     monkeypatch.setattr(foundry_reconciliation.flow_store, "advisory_history", history)
 
     foundry_reconciliation.attach_neon_history(cases, connection)
@@ -106,13 +106,16 @@ def test_neon_history_attaches_only_minimized_observations(monkeypatch):
 
 
 def test_neon_history_failure_does_not_remove_current_case(monkeypatch):
-    """Connection errors leave the current deterministic evidence available to Foundry."""
+    """Connection errors roll back only the history savepoint and keep the current evidence for Foundry."""
     monkeypatch.setenv(foundry_reconciliation.FOUNDRY_REVIEW_ENABLED_ENV, "true")
     cases = foundry_reconciliation.build_cases([_review_pair()], {"invoice.pdf [inv-id]": "invoice-uuid"})
     monkeypatch.setattr(foundry_reconciliation.flow_store, "advisory_history", Mock(side_effect=psycopg.OperationalError))
+    connection = MagicMock()
 
-    foundry_reconciliation.attach_neon_history(cases, Mock())
+    foundry_reconciliation.attach_neon_history(cases, connection)
 
+    connection.transaction.assert_called_once_with()
+    assert connection.transaction.return_value.__exit__.call_args.args[0] is psycopg.OperationalError
     assert cases[0]["neon_history_status"] == "unavailable"
     assert cases[0]["invoice"]["number"] == "FAC-001"
 

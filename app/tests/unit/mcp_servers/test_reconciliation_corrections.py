@@ -165,6 +165,7 @@ async def test_single_invoice_rerun_does_not_record_unrelated_payments(tmp_path,
     events = Mock()
     save = events.save
     save.return_value = "correction-run"
+    events.mirror.return_value = {"correction-run"}
     close = Mock()
     monkeypatch.setattr(flow_store, "list_sources", Mock(return_value=[]))
     monkeypatch.setattr(flow_store, "invoice_reconciliation_scope", Mock(return_value={

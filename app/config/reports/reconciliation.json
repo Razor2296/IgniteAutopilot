@@ -357,7 +357,11 @@
       "high": "alta",
       "medium": "media",
       "incoming": "ingreso",
-      "outgoing": "egreso"
+      "outgoing": "egreso",
+      "matched": "conciliada",
+      "review": "para revisar",
+      "pending": "pendiente",
+      "unidentified": "pago sin identificar"
     },
     "summary_metric_headers": [
       "Resultado",

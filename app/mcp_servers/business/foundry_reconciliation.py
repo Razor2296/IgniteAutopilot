@@ -192,7 +192,8 @@ def attach_neon_history(cases: list[dict[str, Any]], conn: psycopg.Connection | 
             with flow_store.connect(read_only=True) as reader:
                 rows = flow_store.advisory_history(reader, keys, MAX_HISTORY_PER_CASE)
         else:
-            rows = flow_store.advisory_history(conn, keys, MAX_HISTORY_PER_CASE)
+            with conn.transaction():
+                rows = flow_store.advisory_history(conn, keys, MAX_HISTORY_PER_CASE)
     except (psycopg.Error, RuntimeError) as exc:
         logger.warning("Foundry advice continues without Neon history (%s)", type(exc).__name__)
         for case in by_case.values():

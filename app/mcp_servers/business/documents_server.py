@@ -20,7 +20,7 @@ import socket
 import sqlite3
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -1653,6 +1653,16 @@ def incomplete_reconciliation_items(result: dict[str, list[Any]], labels: dict[s
     ]
 
 
+def advisory_write(conn: psycopg.Connection, write: Callable[..., Any], *args: Any) -> Any:
+    """Run an optional Foundry write in a savepoint so its failure leaves the run's transaction usable.
+
+    Raises:
+        psycopg.Error: The write failed; only its savepoint is rolled back.
+    """
+    with conn.transaction():
+        return write(conn, *args)
+
+
 def unusable_outcomes(documents: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Build persisted outcomes for payment documents whose extracted fields cannot support matching."""
     return [
@@ -1883,14 +1893,14 @@ async def _reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, 
     foundry_result = {"status": "not_applicable", "agent": "", "recommendations": []}
     if review_cases:
         try:
-            await asyncio.to_thread(flow_store.save_service_resource, conn, foundry_reconciliation.service_metadata())
+            await asyncio.to_thread(advisory_write, conn, flow_store.save_service_resource, foundry_reconciliation.service_metadata())
         except (psycopg.Error, RuntimeError) as exc:
             logger.warning("Foundry service metadata could not be persisted (%s)", type(exc).__name__)
         await asyncio.to_thread(foundry_reconciliation.attach_neon_history, review_cases, conn)
         foundry_result = await asyncio.to_thread(foundry_reconciliation.review_candidates, review_cases)
         by_document = foundry_reconciliation.results_by_document(review_cases, foundry_result)
         try:
-            updated = await asyncio.to_thread(flow_store.save_foundry_recommendations, conn, by_document)
+            updated = await asyncio.to_thread(advisory_write, conn, flow_store.save_foundry_recommendations, by_document)
             logger.info("Foundry reconciliation advisory status=%s persisted=%d", foundry_result.get("status"), updated)
         except (psycopg.Error, RuntimeError) as exc:
             logger.warning("Foundry advisory could not be persisted; deterministic reconciliation remains complete (%s)", type(exc).__name__)
