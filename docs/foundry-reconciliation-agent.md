@@ -11,12 +11,16 @@ payments, or replaces the existing score-based reconciliation.
 Send only the fields needed to compare documents: document kind, amount, currency, dates, invoice/reference number,
 counterparty, and a bounded list of candidate rows from the current reconciliation batch. Do not send original files,
 full email bodies, sender addresses, account numbers, tax IDs, or unrelated customer records. The owner approved use
-of the existing `juliancuray-7914` Foundry project with this bounded payload; do not expand the fields without approval.
+of the existing `juliancuray-7914` Foundry project with this bounded payload. When reviewing operational results,
+Autopilot can add up to three prior completed, report-ready outcomes per case from Neon. It matches the exact
+invoice document or file hash, or the exact payment document and payment identity. Test runs never read this
+operational history.
 
 ## Output contract
 
 The agent returns JSON with `recommendation` (`suggested_match`, `review`, or `no_match`), candidate IDs, confidence,
-supporting evidence, concerns, and a short explanation. Autopilot stores the response and agent metadata in
+supporting evidence, concerns, a short explanation, an actionable next step, and any cited Neon evidence references.
+Autopilot stores the response and agent metadata in
 `ignite_flow.extractions.foundry_recommendation`; it does not apply it. The deterministic dbt/reconciliation result
 remains the source of truth. Ignite Chat reads the recorded suggestion from Neon and can present it for human review.
 
@@ -31,19 +35,38 @@ Secrets and raw source content are excluded from these metadata records.
 Autopilot calls a saved agent through the Microsoft Foundry project endpoint using `DefaultAzureCredential` (Azure
 CLI locally, managed identity in the cloud). Configure `AUTOPILOT_FOUNDRY_PROJECT_ENDPOINT`,
 `AUTOPILOT_FOUNDRY_RECONCILIATION_AGENT`, and explicitly enable `AUTOPILOT_FOUNDRY_REVIEW_ENABLED`. The current
-configuration reuses the existing `ignite-orchestrator-agent`; the caller adds the bounded reconciliation task and
-strict JSON output contract to each request. Verify that the saved agent's instructions permit this reviewer task
-and produce the required JSON before the E2E. The call is advisory and fail-open: a timeout, missing agent, invalid
+configuration uses the dedicated `ignite-reconciliation-advisor` for the payment reconciliation use case. It returns bounded advice for
+matches, review pairs, pending invoices and unidentified payments. The call is advisory and fail-open: a timeout, missing agent, invalid
 response, or unavailable permission does not prevent the deterministic reconciliation from completing.
 
 For the scheduled E2E, the local Autopilot desktop runs `documents__reconcile_flow`; sign in with Azure CLI and grant
-that user the Foundry Agent Consumer role on the existing `ignite-orchestrator-agent`. If reconciliation is later
+that user the Foundry Agent Consumer role on `ignite-reconciliation-advisor`. If reconciliation is later
 moved into ACA, grant the same role to the existing Autopilot managed identity. Autopilot does not create or refresh
 agents at runtime. Do not overwrite the saved agent's instructions without reviewing the impact on its existing
 orchestration uses.
 
-The data contract is intentionally limited to invoice number, amount, currency, date, counterparty, payment amount,
-date, a boolean indicating whether the payment reference contains the invoice number, and the deterministic score and
-reasons. Internal document IDs are used locally for persistence but removed from the agent payload. Raw documents,
-email content, bank account numbers, tax IDs and unrelated rows are excluded. The Foundry identity cannot write to
-Neon; Autopilot persists the validated response. Chat reads it through its existing read-only Neon context.
+Historical evidence contains only the outcome, date, score, supersession flag and whether it refers to the same
+payment. Autopilot performs the bounded query and strips document IDs, hashes, and payment identities before the call.
+The advisor receives no Neon credentials or SQL tool. Historical evidence and next steps appear in the Foundry Excel
+sheet. Autopilot preserves the current dbt outcome and continues without history if Neon lookup fails.
+
+For unresolved operational outcomes with valid advice, Autopilot saves the case in
+`ignite_flow.reconciliation_runs.foundry_reviews` and sends the owner a review notice through its normal task
+notifications. The notice identifies the run and case and explains the dbt outcome and proposed next step.
+The owner can ask Autopilot to open the run or specify the run, case, approve or reject, and a reason. Recording the
+decision requires the normal owner approval card even if the task uses Approve for me. The reason is redacted and
+the decision is recorded once with its timestamp. Approval acknowledges the suggestion and does not execute it.
+Synthetic tests never create owner decision requests.
+
+## Evaluation
+
+The POC evaluation (2026-12-12) sent three synthetic cases to `ignite-reconciliation-advisor` through
+`review_candidates`: a match, an amount mismatch on the same invoice reference, and an unidentified payment. Each
+answer was checked for the expected recommendation, an explanation of the dbt outcome, a concrete next step, amounts
+taken only from the supplied evidence, and no invented history references. All 15 checks passed:
+
+| Case | dbt outcome | Advice | Confidence |
+| --- | --- | --- | --- |
+| Match | matched | `suggested_match` | 0.95 |
+| Amount mismatch | review | `review` (partial payment or deduction) | 0.40 |
+| Unidentified payment | unidentified | `review` (find remittance and candidate invoices) | 0.35 |

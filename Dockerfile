@@ -13,7 +13,7 @@ WORKDIR /build
 COPY requirements-server.txt .
 RUN pip install --upgrade pip && pip install --prefix=/install -r requirements-server.txt "pyodbc>=5.1"
 
-RUN python -m venv /opt/dbt && /opt/dbt/bin/pip install "dbt-core>=1.12,<1.13" "dbt-postgres>=1.11,<1.12"
+RUN python -m venv /opt/dbt && /opt/dbt/bin/pip install "dbt-core>=1.12,<1.13" "dbt-postgres>=1.11,<1.12" "dbt-sqlserver>=1.12,<1.13"
 
 FROM python:3.11-slim-bookworm AS runtime
 

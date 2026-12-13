@@ -170,7 +170,7 @@ def test_run_email_lists_and_keeps_reconciliation_attachment(tmp_path):
         "2 pendiente(s) de pago, 1 pago(s) sin identificar y 0 gasto(s) bancario(s)."
     )
     documents = [
-        "✔ E2E-7B5D2C91-01 (1,917.50) ↔ pago 1,917.50 del 30/11/2026 [alta, 100 pts: monto]",
+        "✔ E2E-7B5D2C91-01 (41,682.75 USD) ↔ pago 41,682.75 USD del 10/12/2026 [alta, 100 pts: monto]",
         "⏳ Pendiente: E2E-7B5D2C91-02 · Proveedor · 2,926.40 PEN",
         "❓ Sin identificar: 8,654.90 del 30/11/2026 · TRANSF-99 · COMPROBANTE-99.txt",
     ]
@@ -182,6 +182,7 @@ def test_run_email_lists_and_keeps_reconciliation_attachment(tmp_path):
             answer="Detalle adicional del agente.",
             summary="ignored when metrics exist",
             metrics={"matched": 2, "review": 1, "pending": 2, "unidentified": 1, "bank": 0},
+            azure_mirror="pending",
             documents=documents,
             batch_id="E2E-7B5D2C91",
             actions=2, failed_actions=0, files=[str(report)],
@@ -193,8 +194,11 @@ def test_run_email_lists_and_keeps_reconciliation_attachment(tmp_path):
     assert files == [report]
     assert "Conciliador de Pagos" in body and "Lote E2E-7B5D2C91" in body and dated in body
     assert "Resumen ejecutivo" in body and paragraph in body
+    assert "Réplica de Azure SQL pendiente." in body and "Réplica de Azure SQL pendiente." in plain
     assert "Conciliadas" in body and "Por revisar" in body and ">2<" in body
-    assert "Detalle de movimientos" in body and "E2E-7B5D2C91-01" in body and "S/ 1,917.50" in body
+    assert "Detalle de movimientos" in body and "E2E-7B5D2C91-01" in body and "41,682.75 USD" in body
+    assert "Pago exacto 41,682.75 USD del 10/12/2026" in body
+    assert "2,926.40 PEN" in body and "S/ 41,682.75" not in body
     assert "Descargar informe Excel" in body and report.name in body and report.as_uri() in body
     assert f"Descarga: {report.name}" in plain
     note = "También encontrarás este archivo en los adjuntos del correo."

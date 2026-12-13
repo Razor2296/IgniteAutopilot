@@ -3,6 +3,20 @@
 ignite_dbt:
   target: erp
   outputs:
+    azure_mirror:
+      type: sqlserver
+      driver: "{{ env_var('DBT_AZURE_MIRROR_DRIVER', 'ODBC Driver 18 for SQL Server') }}"
+      server: "{{ env_var('DBT_AZURE_MIRROR_SERVER', '') }}"
+      port: "{{ env_var('DBT_AZURE_MIRROR_PORT', '1433') | int }}"
+      database: "{{ env_var('DBT_AZURE_MIRROR_DATABASE', '') }}"
+      schema: mirror
+      authentication: ActiveDirectoryAccessToken
+      access_token: "{{ env_var('DBT_ENV_SECRET_AZURE_MIRROR_TOKEN', '') }}"
+      login_timeout: "{{ env_var('DBT_AZURE_MIRROR_CONNECT_TIMEOUT', '10') | int }}"
+      query_timeout: "{{ env_var('DBT_AZURE_MIRROR_QUERY_TIMEOUT', '60') | int }}"
+      encrypt: true
+      trust_cert: false
+      threads: 1
     erp:
       type: sqlserver
       driver: "ODBC Driver 18 for SQL Server"

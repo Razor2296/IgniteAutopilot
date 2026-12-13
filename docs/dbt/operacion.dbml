@@ -144,6 +144,7 @@ Table ignite_flow.reconciliation_runs {
   report_ready boolean [not null, default: true, note: 'La exportación terminó y la corrida puede publicarse.']
   mirror_version bigint [not null, default: 0, note: 'Versión publicada en Azure SQL. Aumenta al reemplazar un resultado.']
   source_snapshots jsonb [not null, default: "'{}'", note: 'Huellas de las fuentes evaluadas en la corrida.']
+  foundry_reviews jsonb [not null, default: "'{}'", note: 'Sugerencias orientativas por caso y decisión humana con motivo.']
   es_prueba boolean [not null, default: false, note: 'Las corridas ficticias quedan fuera de los reportes y del historial operativo.']
   Note: 'Cada conciliación ejecutada (programada o a pedido).'
 }

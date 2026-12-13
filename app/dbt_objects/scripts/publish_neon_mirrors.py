@@ -16,7 +16,13 @@ def main() -> int:
         with flow_store.connect() as neon:
             reconciliation_mirror.publish_invoice_extractions(neon)
             reconciliation_mirror.publish_pending(neon, refresh_extractions=False)
-            if neon.execute("select exists (select 1 from rpt_conciliacion.rpt_flow_lotes_publicables) as pending").fetchone()["pending"]:
+            reconciliation_mirror.publish_test_runs(neon)
+            if neon.execute(
+                """select exists (select 1 from rpt_conciliacion.rpt_flow_lotes_publicables) or exists (
+                       select 1 from ignite_flow.reconciliation_runs
+                       where es_prueba and status = 'done' and report_ready and azure_mirror_pending
+                   ) as pending"""
+            ).fetchone()["pending"]:
                 logger.error("Eligible reconciliation runs remain pending in the Azure SQL mirror")
                 return 1
     except (*reconciliation_mirror.MIRROR_ERRORS, OSError, RuntimeError) as exc:

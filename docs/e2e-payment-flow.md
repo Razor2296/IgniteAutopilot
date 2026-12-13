@@ -17,16 +17,22 @@ Use this sequence for a single-invoice operational run. The Gmail procedure belo
 2. Verify that the additive Neon and Azure SQL schema changes and Neon reporting views are present. Keep the legacy
    settlement indexes until every writer supports superseded results. Then apply
    [the compatibility migration](../app/dbt_objects/sql/conciliacion_pagos/05_enable_invoice_corrections.sql).
-3. Resolve the exact invoice number to its current document ID. Call
+3. Resolve the exact invoice number with `documents__lookup_flow_invoice`. If multiple rows match, confirm the
+   supplier and document before choosing its ID. Call
    `documents__reconcile_flow(invoice_document_id="<document UUID>")` without a batch ID. The tool launches the
    [dbt request model](../app/dbt_objects/README.md) for the invoice. A batch may contain other invoices.
 
    For a manual reprocess, retain the existing document ID. If the extracted fields changed, replace the current
-   extraction for that ID in place (SCD Type 1) before rerunning dbt. If the extraction is still current, reuse it.
+   extraction for that ID in place with `documents__replace_invoice_extraction` before rerunning dbt. The Ignite
+   extraction ID is shown in `documents__search_ignite_rag` results or returned by `documents__extract_document`
+   when Ignite supplies it. If the extraction is still current, reuse it.
    Preserve previous reconciliation runs in the audit history and supersede the earlier results for that invoice
    only after the new run succeeds.
 4. Verify the new run ID, outcome, amount and any payment reference in Neon. Verify the Excel report is ready and
    check whether Azure SQL publication was confirmed or remains pending.
+
+For a file-scoped test, query `documents__reconciliation_status` with its exact run ID. New completed tests record
+the cache source and available invoice IDs in `invoice_inputs`. Older tests have no recorded input provenance.
 
 ## What must be ready
 
@@ -101,9 +107,9 @@ extraction export views before deploying desktop or MCP writers.
    reconciliation sources available. Use the six configured desktop-local windows from
    `AUTOPILOT_RECONCILE_TIMES`: **03:00, 08:00, 12:00, 16:00, 19:00 and 00:00 PC time**. Keep the PC and Autopilot
    running through the selected window; this schedule is not a Function timer.
-7. The existing Prompt agent `ignite-orchestrator-agent` is available in Foundry project `juliancuray-7914` with its
+7. The dedicated Prompt agent `ignite-reconciliation-advisor` is available in Foundry project `juliancuray-7914` with its
    current model deployment. The reconciliation instruction and bounded case payload are sent for each review request
-   by Autopilot; no new agent is created. The Azure CLI user signed in on the desktop
+   by Autopilot. The Azure CLI user signed in on the desktop
    can invoke that agent (Foundry Agent Consumer on the agent scope).
 8. Set `AUTOPILOT_FOUNDRY_REVIEW_ENABLED=true` in the local Autopilot user `.env` before starting Autopilot. The
    versioned default stays `false`; restart the engine so the local MCP documents server loads the override. This

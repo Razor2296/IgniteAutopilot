@@ -59,6 +59,12 @@ SUMMARY_METRIC_KEYS = tuple(module_value("notifier", "summary_metric_keys"))
 KPI_METRIC_KEYS = tuple(module_value("notifier", "kpi_metric_keys"))
 """Default reconciliation KPI tile keys when a module entry omits kpi_keys."""
 
+AZURE_MIRROR_PATTERN = re.compile(module_value("notifier", "azure_mirror_pattern"))
+"""Publication state marker emitted by reconciliation tools."""
+
+RECONCILIATION_REVIEW_PATTERN = re.compile(module_value("notifier", "reconciliation_review_pattern"))
+"""Owner review notice emitted after saving actionable advice in Neon."""
+
 DOCUMENT_LINE_PATTERN = re.compile(module_value("notifier", "document_line_pattern"))
 """Per-document result markers emitted by the reconciliation summary."""
 
@@ -76,9 +82,6 @@ MONTH_NAMES = module_value("notifier", "month_names")
 
 ATTACHMENT_CID_DOMAIN = module_value("notifier", "attachment_cid_domain")
 """Domain used in Content-ID values for downloadable email attachments."""
-
-DEFAULT_CURRENCY = module_value("notifier", "default_currency")
-"""Currency label shown in the documents section of reconciliation emails."""
 
 EMAIL_THEME = module_value("notifier", "email_theme")
 """Inline colors for the HTML notification templates."""
@@ -151,6 +154,18 @@ def extract_reconciliation_summary(text: str) -> tuple[str, dict[str, int]] | No
 def extract_document_lines(text: str) -> list[str]:
     """Return the per-document result lines from a reconciliation tool output."""
     return [match.group(0).strip() for match in DOCUMENT_LINE_PATTERN.finditer(text or "")]
+
+
+def extract_azure_mirror_status(text: str) -> str:
+    """Read the final Azure SQL status from successful reconciliation tool output."""
+    matches = AZURE_MIRROR_PATTERN.findall(text)
+    return matches[-1] if matches else ""
+
+
+def extract_reconciliation_review_notice(text: str) -> str:
+    """Read the review request from a saved reconciliation tool result."""
+    matches = RECONCILIATION_REVIEW_PATTERN.findall(text)
+    return matches[-1] if matches else ""
 
 
 def extract_batch_id(text: str = "", paths: list[str] | None = None) -> str:
@@ -439,7 +454,6 @@ def documents_block_html(language: str, documents: list[str], theme: dict[str, s
     if not documents:
         return ""
     label = html.escape(tr_language(language, "run_email_documents_label"))
-    currency = html.escape(tr_language(language, "run_email_currency_label", currency=DEFAULT_CURRENCY))
     rows = []
     for line in documents:
         card = parse_document_card(line)
@@ -447,7 +461,7 @@ def documents_block_html(language: str, documents: list[str], theme: dict[str, s
         badge = html.escape(tr_language(language, f"run_email_doc_badge_{kind}"))
         amount = card.get("amount") or ""
         amount_html = (
-            html.escape(tr_language(language, "run_email_amount_prefix", amount=amount))
+            html.escape(tr_language(language, "run_email_amount_prefix", amount=amount, currency=card.get("currency", "")).strip())
             if amount else ""
         )
         if kind == "matched":
@@ -492,7 +506,6 @@ def documents_block_html(language: str, documents: list[str], theme: dict[str, s
         "<tr><td>"
         f"<span style='font-size:11px;font-weight:700;letter-spacing:0.12em;text-transform:uppercase;"
         f"color:{theme['accent_deep']}'>{label}</span></td>"
-        f"<td align='right'><span style='font-size:12px;color:{theme['muted']}'>{currency}</span></td>"
         "</tr></table>"
         f"<table role='presentation' width='100%' cellpadding='0' cellspacing='0' border='0'>{''.join(rows)}</table>"
         "</td></tr>"
@@ -531,6 +544,10 @@ def render_run(notification: RunNotification, when: str, attachment_links: list[
     if is_reconciliation:
         metrics = dict(notification.metrics)
         paragraph = summary_paragraph(language, metrics, notification.summary)
+        if notification.azure_mirror in ("confirmed", "pending"):
+            paragraph = f"{paragraph} {tr_language(language, f'run_email_azure_mirror_{notification.azure_mirror}')}".strip()
+        if notification.review_notice:
+            paragraph = f"{paragraph} {notification.review_notice}".strip()
         documents_block = documents_block_html(
             language, notification.documents, theme, notification.batch_id, dated,
         )

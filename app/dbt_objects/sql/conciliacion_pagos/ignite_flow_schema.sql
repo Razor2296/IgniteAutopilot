@@ -89,6 +89,8 @@ create table if not exists ignite_flow.reconciliation_runs (
     summary       text not null default ''
 );
 
+alter table ignite_flow.reconciliation_runs add column if not exists foundry_reviews jsonb not null default '{}';
+
 -- Queue newly completed runs for publication to Azure SQL.
 alter table ignite_flow.reconciliation_runs add column if not exists azure_mirror_pending boolean not null default false;
 alter table ignite_flow.reconciliation_runs add column if not exists report_ready boolean not null default true;

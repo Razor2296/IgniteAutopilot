@@ -167,6 +167,8 @@ class RunNotification(BaseModel):
     answer: str = Field(description="Final user-facing response.")
     summary: str = Field(default="", description="One-line executive summary taken from the main tool output.")
     metrics: dict[str, int] = Field(default_factory=dict, description="Numeric counts parsed from the reconciliation summary line.")
+    azure_mirror: str = Field(default="", description="Azure SQL publication status reported by reconciliation.")
+    review_notice: str = Field(default="", description="Owner review request grounded in the reconciliation outcome.")
     documents: list[str] = Field(default_factory=list, description="Per-document result lines from the reconciliation output.")
     batch_id: str = Field(default="", description="Reconciliation batch / lote identifier when known.")
     actions: int = Field(description="Number of tool actions.")

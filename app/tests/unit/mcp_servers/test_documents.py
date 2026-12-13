@@ -2,8 +2,10 @@
 
 import logging
 from datetime import date, timedelta
+from unittest.mock import MagicMock, Mock
 
 import openpyxl
+import psycopg
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -75,6 +77,26 @@ async def test_extraction_is_cached_by_hash(env):
     first = await docs.extract_document(str(path))
     await docs.extract_document(str(path))
     assert "F001-123" in first and calls == [("factura1.pdf", "Invoice_Standard")]
+
+
+@pytest.mark.asyncio
+async def test_extraction_refresh_returns_the_new_ignite_id(env, monkeypatch):
+    """An explicit refresh sends the file again and caches the returned Ignite extraction ID."""
+    ws, calls = env
+    path = ws / "factura1.pdf"
+    path.write_bytes(b"%PDF-1 factura")
+    await docs.extract_document(str(path))
+    original_extract = ignite_client.extract
+    extraction_id = "e2556ef0-ac3c-4065-96ad-3b5fd501861d"
+
+    async def extract_with_id(target, template):
+        """Return a fresh result with the API's extraction identifier."""
+        return {**await original_extract(target, template), "extraction_id": extraction_id}
+
+    monkeypatch.setattr(ignite_client, "extract", extract_with_id)
+    assert extraction_id in await docs.extract_document(str(path), refresh=True)
+    assert extraction_id in await docs.extract_document(str(path))
+    assert calls == [(path.name, "Invoice_Standard")] * 2
 
 
 @pytest.mark.asyncio
@@ -338,8 +360,22 @@ async def test_reconcile_payments_sends_review_candidates_to_foundry_and_reports
     book = openpyxl.load_workbook(next((ws / "Reportes").glob("Conciliacion_*.xlsx")), data_only=True)
     assert book.sheetnames[0] == "Resumen ejecutivo"
     assert "Revisión Foundry" in book.sheetnames
-    assert book["Revisión Foundry"]["A2"].value == "F001-123"
+    assert book["Revisión Foundry"]["A2"].value == "para revisar"
+    assert book["Revisión Foundry"]["B2"].value == "F001-123"
     assert book["Resumen ejecutivo"]["B10"].value.startswith("Revisión Foundry ejecutada")
+
+
+def test_advisory_write_failure_rolls_back_only_its_savepoint():
+    """A failed optional Foundry write is raised after its savepoint closes, leaving the run transaction usable."""
+    conn = MagicMock()
+    write = Mock(side_effect=psycopg.errors.UndefinedTable)
+
+    with pytest.raises(psycopg.errors.UndefinedTable):
+        docs.advisory_write(conn, write, {"service_name": "foundry"})
+
+    write.assert_called_once_with(conn, {"service_name": "foundry"})
+    conn.transaction.assert_called_once_with()
+    assert conn.transaction.return_value.__exit__.call_args.args[0] is psycopg.errors.UndefinedTable
 
 
 @pytest.mark.asyncio

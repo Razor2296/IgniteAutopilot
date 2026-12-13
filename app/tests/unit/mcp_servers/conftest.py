@@ -15,12 +15,18 @@ from jinja2 import Environment, StrictUndefined
 from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
 
-from mcp_servers.business import flow_store, reconciliation
+from mcp_servers.business import flow_store, foundry_reconciliation, reconciliation
 
 logger = logging.getLogger(__name__)
 
 RECONCILIATION_TEST_DSN_ENV = "RECONCILIATION_TEST_DSN"
 """Connection string for the disposable local PostgreSQL database used by rule tests."""
+
+
+@pytest.fixture(autouse=True)
+def foundry_review_off(monkeypatch):
+    """Keep the real Foundry advisor out of unit tests; a test that needs it enables the flag itself."""
+    monkeypatch.setenv(foundry_reconciliation.FOUNDRY_REVIEW_ENABLED_ENV, "false")
 
 
 @pytest.fixture(scope="module")

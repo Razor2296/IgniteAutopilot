@@ -63,20 +63,79 @@ async def test_reconciliation_test_records_neon_before_reporting_azure_pending(t
     calls = Mock()
     calls.start.return_value = {"status": "waiting"}
     calls.mirror.return_value = False
+    history = Mock(side_effect=AssertionError("Synthetic test tried to read operational history"))
+    monkeypatch.setattr(documents_server.foundry_reconciliation, "attach_neon_history", history)
+    Path(test_inputs["payments"][0]).write_text(
+        "Date,Amount,Reference,Currency\n2025-10-02,-90.00,TEST-F001-124,PEN\n"
+        "2025-10-02,-100.00,TEST-F001-123,PEN\n2025-10-02,-11.00,TEST-F001-1234,PEN\n",
+        encoding="utf-8",
+    )
     monkeypatch.setattr(flow_store, "start_reconciliation_test", calls.start)
     monkeypatch.setattr(flow_store, "finish_reconciliation_test", calls.finish)
-    monkeypatch.setattr(flow_store, "mark_reconciliation_report_ready", calls.ready)
     monkeypatch.setattr(documents_server, "mirror_reconciliation_test", calls.mirror)
 
     summary = await documents_server.reconcile_payments(**test_inputs)
 
-    assert [call[0] for call in calls.mock_calls] == ["start", "finish", "ready", "mirror"]
+    history.assert_not_called()
+    assert [call[0] for call in calls.mock_calls] == ["start", "finish", "mirror"]
     run_id = calls.start.call_args.args[0]
     assert calls.finish.call_args.args[:2] == (run_id, "completed")
     assert [row["outcome"] for row in calls.finish.call_args.args[2]] == ["matched"]
+    assert calls.finish.call_args.args[2][0]["payment_reference"] == "TEST-F001-123"
+    assert len(reconciliation._execute_dbt.call_args.args[1]["payments"]) == 1
+    assert calls.finish.call_args.kwargs["invoice_inputs"] == [{
+        "sha256": documents_server.file_hash(Path(test_inputs["invoices"][0])),
+        "invoice_number": "F001-123",
+        "source": "local_ledger_cache",
+        "document_id": None,
+        "autopilot_extraction_id": None,
+        "ignite_extraction_id": None,
+    }]
     calls.mirror.assert_called_once_with(run_id)
-    calls.ready.assert_called_once_with(run_id, test_inputs["output_path"])
+    assert calls.finish.call_args.kwargs["report_path"] == test_inputs["output_path"]
     assert run_id in summary and "mirror is pending" in summary
+
+
+@pytest.mark.asyncio
+async def test_test_fixture_records_only_its_ignite_extraction(test_inputs, monkeypatch):
+    """Verified fixture rows retain their source ID without acquiring shared-flow IDs."""
+    ledger = documents_server.load_ledger()
+    cached = ledger["documents"].popitem()[1]
+    extraction_id = "d82458ff-77ca-4748-a590-28f7e798fea2"
+    monkeypatch.setattr(flow_store, "cached_invoice", Mock(return_value={
+        "rows": cached["rows"], "source": "test_fixture_cache", "ignite_extraction_id": extraction_id,
+    }))
+    monkeypatch.setattr(flow_store, "start_reconciliation_test", Mock(return_value={"status": "waiting"}))
+    finish = Mock()
+    monkeypatch.setattr(flow_store, "finish_reconciliation_test", finish)
+    monkeypatch.setattr(documents_server, "mirror_reconciliation_test", Mock(return_value=False))
+
+    await documents_server.reconcile_payments(**test_inputs)
+
+    source, = finish.call_args.kwargs["invoice_inputs"]
+    assert source["source"] == "test_fixture_cache"
+    assert source["ignite_extraction_id"] == extraction_id
+    assert source["document_id"] is None and source["autopilot_extraction_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_reconciliation_status_exposes_provenance_only_for_an_explicit_test(monkeypatch):
+    """Specific test reads expose saved input provenance and keep legacy provenance unknown."""
+    run_id = "185b569a-e99c-4e74-8960-63808e68a9e3"
+    inputs = [{"source": "shared_flow_cache", "document_id": "3a9e0afd-a63c-4905-ad62-d95d90eb3b0f"}]
+    connection = Mock()
+    history = Mock(side_effect=[
+        [{"is_test": True, "report_path": "reports/test.xlsx", "invoice_inputs": inputs}],
+        [{"is_test": True, "report_path": "reports/test.xlsx", "invoice_inputs": None}],
+        [{"is_test": True, "report_path": "reports/test.xlsx", "invoice_inputs": None}],
+    ])
+    monkeypatch.setattr(documents_server, "open_flow", Mock(return_value=connection))
+    monkeypatch.setattr(flow_store, "reconciliation_history", history)
+
+    assert json.loads(await documents_server.reconciliation_status(run_id))[0]["invoice_inputs"] == inputs
+    assert json.loads(await documents_server.reconciliation_status(run_id))[0]["invoice_inputs"] is None
+    assert "invoice_inputs" not in json.loads(await documents_server.reconciliation_status())[0]
+    assert connection.close.call_count == 3
 
 
 @pytest.mark.asyncio
@@ -114,53 +173,50 @@ async def test_reconciliation_test_does_not_publish_after_neon_write_failure(tes
 
 @pytest.mark.asyncio
 async def test_failed_export_never_queues_or_mirrors_a_saved_test(test_inputs, monkeypatch):
-    """Existing report files leave the completed Neon run ineligible for mirroring."""
+    """Existing report files leave a failed attempt that can retry the same ID."""
     Path(test_inputs["output_path"]).write_bytes(b"keep this report")
     events = Mock()
     events.start.return_value = {"status": "waiting"}
     monkeypatch.setattr(flow_store, "start_reconciliation_test", events.start)
     monkeypatch.setattr(flow_store, "finish_reconciliation_test", events.finish)
-    monkeypatch.setattr(flow_store, "mark_reconciliation_report_ready", events.ready)
     monkeypatch.setattr(documents_server, "mirror_reconciliation_test", events.mirror)
 
-    with pytest.raises(ToolError, match="saved in Neon, but its Excel export failed"):
+    with pytest.raises(ToolError, match="Failure recorded in Neon"):
         await documents_server.reconcile_payments(**test_inputs)
 
     assert [call[0] for call in events.mock_calls] == ["start", "finish"]
+    assert events.finish.call_args.args[1:] == ("failed", [], "ToolError")
     assert Path(test_inputs["output_path"]).read_bytes() == b"keep this report"
 
 
 def test_azure_retry_acknowledges_only_after_commit(monkeypatch):
     """The same run ID is retried if commit succeeds but Neon acknowledgment fails."""
     monkeypatch.setattr(reconciliation_mirror, "enabled", lambda: True)
-    monkeypatch.setattr(reconciliation_mirror, "pyodbc", object())
     run_id = "49955d5d-12fc-4c28-9983-a52ffaa5ccaa"
     run = {"id": run_id, "finished_at": datetime(2025, 10, 3),
            "matched": 1, "review": 0, "pending": 0, "unidentified": 0, "mirror_version": 1, "outcomes": [{"outcome": "matched"}]}
-    azure = Mock()
-    cursor = azure.cursor.return_value
-    cursor.execute.return_value.fetchone.return_value = (True, 1, 1, 0, 0, 0, json.dumps(run["outcomes"]))
-    monkeypatch.setattr(reconciliation_mirror, "_connect_azure", lambda: azure)
     events = Mock()
-    events.attach_mock(azure.commit, "commit")
+    monkeypatch.setattr(reconciliation_mirror, "_publish_dbt", events.dbt)
     neon = Mock()
-    neon.execute.side_effect = [Mock(**{"fetchone.return_value": run}), psycopg.OperationalError(),
-                                Mock(**{"fetchone.return_value": run}), Mock()]
+    neon.execute.side_effect = [Mock(**{"fetchall.return_value": [run]}), psycopg.OperationalError(),
+                                Mock(**{"fetchall.return_value": [run]}), Mock(rowcount=1)]
     events.attach_mock(neon.execute, "neon")
 
     assert reconciliation_mirror.publish_test_run(neon, run_id) is False
     assert reconciliation_mirror.publish_test_run(neon, run_id) is True
-    assert [call[0] for call in events.mock_calls] == ["neon", "commit", "neon", "neon", "commit", "neon"]
-    inserts = [call.args for call in cursor.execute.call_args_list if "insert into" in call.args[0]]
-    assert len(inserts) == 2 and inserts[0] == inserts[1]
-    assert "if not exists" in inserts[0][0] and inserts[0][-1] == 1
+    assert [call[0] for call in events.mock_calls] == ["neon", "dbt", "neon", "neon", "dbt", "neon"]
+    first, second = events.dbt.call_args_list
+    assert first == second
+    stage, data = first.args
+    assert stage == "runs" and json.loads(data)[0]["is_test"] is True
 
 
 def test_azure_mirror_uses_container_managed_identity(monkeypatch):
     """The hosted MCP node requests the SQL token with its assigned identity."""
     monkeypatch.setenv(reconciliation_mirror.MANAGED_IDENTITY_ENDPOINT_ENV, "https://identity.example/")
     monkeypatch.setenv(reconciliation_mirror.MANAGED_IDENTITY_CLIENT_ENV, "container-client-id")
-    monkeypatch.setenv(reconciliation_mirror.AZURE_SQL_ENV, "Driver={ODBC Driver 18 for SQL Server}")
+    monkeypatch.setenv(reconciliation_mirror.AZURE_SQL_ENV,
+                       "Driver={ODBC Driver 18 for SQL Server};Server=tcp:sql.example,1433;Database=test;Encrypt=yes")
     factory = Mock()
     factory.return_value.__enter__ = Mock(return_value=factory.return_value)
     factory.return_value.__exit__ = Mock(return_value=False)
@@ -168,50 +224,43 @@ def test_azure_mirror_uses_container_managed_identity(monkeypatch):
     monkeypatch.setattr(reconciliation_mirror, "ManagedIdentityCredential", factory)
     cli = Mock()
     monkeypatch.setattr(reconciliation_mirror, "AzureCliCredential", cli)
-    driver = Mock()
-    monkeypatch.setattr(reconciliation_mirror, "pyodbc", driver)
-
-    assert reconciliation_mirror._connect_azure() == driver.connect.return_value
-
+    env = reconciliation_mirror._azure_dbt_credentials()
+    assert env["DBT_ENV_SECRET_AZURE_MIRROR_TOKEN"] == "sample-token"
+    assert env["DBT_AZURE_MIRROR_SERVER"] == "sql.example"
     factory.assert_called_once_with(client_id="container-client-id")
     factory.return_value.get_token.assert_called_once_with(reconciliation_mirror.TOKEN_SCOPE)
     cli.assert_not_called()
 
 
-def test_invoice_extractions_commit_together(monkeypatch):
-    """The parent and item dbt snapshots commit as a single Azure unit."""
-    monkeypatch.setattr(reconciliation_mirror, "pyodbc", object())
-    azure = Mock()
-    monkeypatch.setattr(reconciliation_mirror, "_connect_azure", lambda: azure)
+def test_invoice_extractions_are_sent_to_one_dbt_operation(monkeypatch):
+    """The parent and item snapshots are handed to the same Azure dbt transaction."""
+    publish = Mock()
+    monkeypatch.setattr(reconciliation_mirror, "_publish_dbt", publish)
     neon = Mock()
-    neon.execute.return_value.fetchone.return_value = {"extractions": "parents", "items": "items"}
+    payload = '{"extractions": [], "items": []}'
+    neon.execute.return_value.fetchone.return_value = {"payload": payload}
 
     reconciliation_mirror.publish_invoice_extractions(neon)
 
-    assert [call[0] for call in azure.mock_calls] == ["execute", "execute", "commit", "close"]
-    assert azure.execute.call_args_list[0].args[1] == "parents"
-    assert azure.execute.call_args_list[1].args[1] == "items"
+    publish.assert_called_once_with("invoices", payload)
 
 
-def test_invoice_item_failure_does_not_commit_parent_snapshot(monkeypatch):
-    """A failed item write closes the Azure transaction without committing the parent."""
-    monkeypatch.setattr(reconciliation_mirror, "pyodbc", object())
-    azure = Mock()
-    azure.execute.side_effect = [None, RuntimeError("item write failed")]
-    monkeypatch.setattr(reconciliation_mirror, "_connect_azure", lambda: azure)
-    neon = Mock()
-    neon.execute.return_value.fetchone.return_value = {"extractions": "parents", "items": "items"}
+def test_azure_dbt_retries_driver_failure_once(monkeypatch):
+    """Retry a driver failure with the same snapshot and a new dbt process."""
+    monkeypatch.setattr(reconciliation_mirror, "dbt_executable", lambda: "dbt")
+    monkeypatch.setattr(reconciliation_mirror, "_azure_dbt_credentials", lambda: {})
+    monkeypatch.setattr(reconciliation_mirror.time, "sleep", Mock())
+    launch = Mock(side_effect=[Mock(returncode=1, stdout=b"ODBC [HY000]"), Mock(returncode=0)])
+    monkeypatch.setattr(reconciliation_mirror.subprocess, "run", launch)
 
-    with pytest.raises(RuntimeError, match="item write failed"):
-        reconciliation_mirror.publish_invoice_extractions(neon)
+    reconciliation_mirror._publish_dbt("invoices", '{"extractions": [], "items": []}')
 
-    azure.commit.assert_not_called()
-    azure.close.assert_called_once_with()
+    assert launch.call_count == 2
+    assert launch.call_args_list[0].kwargs["input"] == launch.call_args_list[1].kwargs["input"]
 
 
 def test_operational_mirror_keeps_run_pending_when_extraction_refresh_fails(monkeypatch):
     """A failed extraction refresh leaves the run eligible for publication retry."""
-    monkeypatch.setattr(reconciliation_mirror, "pyodbc", object())
     refresh = Mock(side_effect=RuntimeError("extraction publication failed"))
     commit = Mock()
     monkeypatch.setattr(reconciliation_mirror, "publish_invoice_extractions", refresh)
@@ -228,29 +277,23 @@ def test_operational_mirror_keeps_run_pending_when_extraction_refresh_fails(monk
 
 def test_operational_mirror_updates_a_superseded_run_in_place(monkeypatch):
     """An existing Azure run receives replacement metadata and acknowledges the published snapshot."""
-    monkeypatch.setattr(reconciliation_mirror, "pyodbc", object())
-    azure = Mock()
-    monkeypatch.setattr(reconciliation_mirror, "_connect_azure", lambda: azure)
-    refresh = Mock()
-    monkeypatch.setattr(reconciliation_mirror, "publish_invoice_extractions", refresh)
+    events = Mock()
+    monkeypatch.setattr(reconciliation_mirror, "_publish_dbt", events.dbt)
+    monkeypatch.setattr(reconciliation_mirror, "publish_invoice_extractions", events.refresh)
     run = {"id": "49955d5d-12fc-4c28-9983-a52ffaa5ccaa", "finished_at": datetime(2025, 10, 3),
            "matched": 1, "review": 0, "pending": 0, "unidentified": 0, "mirror_version": 1,
            "outcomes": [{"outcome": "matched", "superseded_by_run_id": "2622bc85-e685-4bf6-8285-a84e0dbd0318"}]}
-    azure.cursor.return_value.execute.return_value.fetchone.return_value = (False, 1, 1, 0, 0, 0, json.dumps(run["outcomes"]))
     neon = Mock()
     neon.execute.return_value.fetchall.return_value = [run]
-    events = Mock()
-    events.attach_mock(azure.commit, "commit")
+    neon.execute.return_value.rowcount = 1
     events.attach_mock(neon.execute, "neon")
 
-    reconciliation_mirror.publish_pending(neon)
+    assert reconciliation_mirror.publish_pending(neon, priority_run_id=run["id"]) == {run["id"]}
 
-    refresh.assert_called_once_with(neon)
-    assert [call[0] for call in events.mock_calls] == ["neon", "neon().fetchall", "commit", "neon"]
-    sql, payload, version, *params = azure.cursor.return_value.execute.call_args_list[0].args
-    assert "update mirror.reconciliation_runs" in sql
-    assert version == 1 and run["id"] in params and "superseded_by_run_id" in payload
-    assert "pending.outcomes" in neon.execute.call_args.args[0]
+    assert [call[0] for call in events.mock_calls] == ["neon", "neon().fetchall", "refresh", "dbt", "neon"]
+    assert neon.execute.call_args_list[0].args[1][0] == run["id"]
+    stage, payload = events.dbt.call_args.args
+    assert stage == "runs" and json.loads(payload)[0]["outcomes"] == run["outcomes"]
 
 
 @pytest.mark.asyncio

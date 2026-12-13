@@ -113,9 +113,11 @@ What Autopilot concludes lands in Neon (`ignite_flow`); `models/conciliacion_pag
 
 ### Duplicate quality control and Azure SQL publication
 
-To refresh the Azure invoice extraction mirror, build the Neon export model and run
-the publisher with the Autopilot desktop Python environment. Use the configured
-Neon and Azure SQL connections and the desktop Entra identity.
+To refresh the Azure invoice extraction mirror, build the Neon export model and invoke
+the publisher with the configured Neon and Azure SQL connections. Autopilot transfers the
+snapshot to the dbt `azure_mirror` target over stdin. The dbt operation
+`publish_azure_reconciliation_mirror` owns the SQL writes and verification, using the
+desktop Entra identity or the hosted managed identity.
 
 ```powershell
 # From the repository root
@@ -133,10 +135,10 @@ fields as columns and keeps their original text representations. The
 publisher upserts by extraction ID, verifies the Azure snapshot before committing,
 and publishes eligible pending operational reconciliation runs through the existing
 publisher. Test runs continue to use the explicit test publication workflow.
-With the Azure SQL mirror configured, manual file reconciliation refreshes the
-extraction tables after saving the workbook. A completed operational run
-refreshes those tables before publishing its outcome, including when it was
-started by the schedule. Build the export views before deploying the updated app.
+With the Azure SQL mirror configured, completed file, test, scheduled and single-invoice
+correction runs queue their results after the workbook is ready. Publication refreshes
+the extraction tables and verifies the run version before acknowledging it in Neon.
+Build the export views before deploying the updated app.
 
 - Deploy the Neon views before updating the Azure publisher:
   `.\run_dbt.ps1 -Target neon -Command "run --select +rpt_flow_lotes_publicables"`.

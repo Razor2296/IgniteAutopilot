@@ -20,11 +20,11 @@ import socket
 import sqlite3
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import openpyxl
 import psycopg
@@ -292,7 +292,7 @@ def read_table(path: Path) -> list[list[Any]]:
         raise ToolError(f"No pude leer {path.name}: {exc}") from exc
 
 
-async def extract_rows(path: Path, template: str) -> tuple[list[dict[str, Any]], str]:
+async def extract_rows(path: Path, template: str) -> tuple[list[dict[str, Any]], str, str | None]:
     """Extract rows with Ignite API first, retaining its failure if Gemini also fails."""
     fallback_available = vision.available() and template in TEMPLATE_FIELDS
     ignite_failure = "Ignite API returned no extracted rows."
@@ -300,7 +300,13 @@ async def extract_rows(path: Path, template: str) -> tuple[list[dict[str, Any]],
         response = await ignite_client.extract(path, template)
         rows = normalize_rows(response.get("extracted_info"))
         if rows:
-            return rows, "ignite"
+            extraction_id = response.get("ignite_extraction_id") or response.get("extraction_id")
+            if extraction_id:
+                try:
+                    return rows, "ignite", str(uuid.UUID(str(extraction_id)))
+                except ValueError:
+                    logger.warning("Ignite returned an invalid extraction ID for %s", path.name)
+            return rows, "ignite", None
         logger.warning("Ignite API returned no rows for %s", path.name)
     except ToolError as exc:
         if not fallback_available:
@@ -315,7 +321,7 @@ async def extract_rows(path: Path, template: str) -> tuple[list[dict[str, Any]],
             raise ToolError(f"{path.name}: {ignite_failure} Gemini fallback: {exc}") from exc
         rows = [row for row in answer.get("rows") or [] if isinstance(row, dict)]
         if rows:
-            return rows, "gemini"
+            return rows, "gemini", None
         raise ToolError(f"{path.name}: {ignite_failure} Gemini fallback returned no extracted rows.")
     raise ToolError(f"{path.name}: {ignite_failure}")
 
@@ -349,16 +355,19 @@ async def process_file(path: Path, doc_type: str = "auto", ledger: dict[str, Any
     if not refresh and cached and (not cached.get("template") or cached.get("rows")) and doc_type in ("auto", cached.get("type")):
         if fill_receipt_text_total(path, cached) and persist:
             save_ledger({"documents": {sha: cached}})
-        return cached
+        return {**cached, "extraction_source": "local_ledger_cache"} if cached_only else cached
     if cached_only and doc_type == "factura":
         try:
-            rows = await asyncio.to_thread(flow_store.cached_invoice_rows, sha)
+            shared = await asyncio.to_thread(flow_store.cached_invoice, sha)
         except (psycopg.Error, RuntimeError) as exc:
             logger.warning("Shared cached invoice lookup failed (%s)", type(exc).__name__)
-            rows = []
-        if rows:
+            shared = None
+        if shared and shared["rows"]:
             return {"sha": sha, "name": path.name, "path": str(path), "type": doc_type,
-                    "template": DOCUMENT_TYPES[doc_type][0], "via": "ignite", "rows": rows}
+                    "template": DOCUMENT_TYPES[doc_type][0], "via": "ignite", "rows": shared["rows"],
+                    "extraction_source": shared["source"], "document_id": shared.get("document_id"),
+                    "autopilot_extraction_id": shared.get("autopilot_extraction_id"),
+                    "ignite_extraction_id": shared.get("ignite_extraction_id")}
     if cached_only and doc_type != "pagos_excel":
         raise ToolError(f"Test input {path.name} has no cached extraction. Test runs cannot upload to the shared Ignite API.")
     kind = doc_type if doc_type in DOCUMENT_TYPES and doc_type != "auto" else await classify(path)
@@ -372,7 +381,7 @@ async def process_file(path: Path, doc_type: str = "auto", ledger: dict[str, Any
         entry["via"] = "excel"
         entry["summary"] = f"{len(entry['table'])} filas"
     elif template:
-        entry["rows"], entry["via"] = await extract_rows(path, template)
+        entry["rows"], entry["via"], entry["ignite_extraction_id"] = await extract_rows(path, template)
         entry["summary"] = f"{len(entry['rows'])} fila(s) extraídas con {template}"
     elif kind == "contrato":
         entry["contract"] = await vision.extract_contract(path) if vision.available() else {}
@@ -541,17 +550,31 @@ def write_report(result: dict[str, list[Any]], target: Path, validation: tuple[l
     recommendations = (foundry_result or {}).get("recommendations", [])
     if recommendations:
         foundry_rows = []
+        advisory_items = foundry_reconciliation.outcome_items(result)
+        contexts = (foundry_result or {}).get("neon_context", {})
         for recommendation in recommendations:
-            match = re.fullmatch(r"review-(\d+)", str(recommendation.get("case_id", "")))
-            index = int(match.group(1)) - 1 if match else -1
-            if index < 0 or index >= len(result["review"]):
+            item = advisory_items.get(recommendation.get("case_id"))
+            if not item:
                 continue
-            pair = result["review"][index]
+            invoice, payment = item.get("invoice"), item.get("payment")
+            context = contexts.get(recommendation["case_id"], {})
+            cited = set(recommendation.get("history_refs", []))
+            history = "; ".join(
+                text["foundry_history_entry"].format(
+                    ref=record["ref"], date=record["date"], outcome=say(lang, record["outcome"]),
+                    superseded=text["foundry_history_superseded"] if record["superseded"] else "",
+                )
+                for record in context.get("history", []) if record["ref"] in cited
+            )
+            if not history:
+                history = text["foundry_history_labels"].get(context.get("status"), "")
             foundry_rows.append([
-                pair["invoice"].number, pair["invoice"].total, pair["payment"].reference, pair["payment"].amount,
+                say(lang, item["outcome"]), invoice.number if invoice else "", invoice.total if invoice else "",
+                payment.reference if payment else "", payment.amount if payment else "",
                 recommendation["recommendation"], recommendation["confidence"],
                 ", ".join(recommendation.get("evidence", [])), ", ".join(recommendation.get("concerns", [])),
                 recommendation.get("explanation", ""),
+                recommendation.get("next_step", ""), history,
             ])
         if foundry_rows:
             sheets[names["foundry"]] = (text["foundry_headers"], foundry_rows)
@@ -654,9 +677,9 @@ def summarize(result: dict[str, list[Any]], report: Path, validation: tuple[list
     lang = report_language(language)
     text = REPORT_TEXT[lang]
 
-    def money(value: float) -> str:
+    def money(value: float, currency: str = "") -> str:
         """Amount with thousands separators."""
-        return f"{value:,.2f}"
+        return f"{value:,.2f} {reconciliation.currency_code(currency)}".rstrip()
 
     lines = [
         text["summary"].format(matched=len(result["matched"]), review=len(result["review"]), pending=len(result["pending"]),
@@ -671,17 +694,19 @@ def summarize(result: dict[str, list[Any]], report: Path, validation: tuple[list
         lines += [text["missing_line"].format(number=i.number or i.source, total=money(i.total)) for i in missing[:10]]
     for m in result["matched"][:10]:
         lines.append(text["matched_line"].format(
-            number=m["invoice"].number or m["invoice"].source, total=money(m["invoice"].total), amount=money(m["payment"].amount),
+            number=m["invoice"].number or m["invoice"].source, total=money(m["invoice"].total, m["invoice"].currency),
+            amount=money(m["payment"].amount, m["payment"].currency),
             date=_fmt_date(m["payment"].paid), confidence=say(lang, m["confidence"]), score=m["score"], reasons=say_all(lang, m["reasons"])))
     for m in result["review"][:10]:
         lines.append(text["review_line"].format(
-            number=m["invoice"].number or m["invoice"].source, total=money(m["invoice"].total), amount=money(m["payment"].amount),
+            number=m["invoice"].number or m["invoice"].source, total=money(m["invoice"].total, m["invoice"].currency),
+            amount=money(m["payment"].amount, m["payment"].currency),
             date=_fmt_date(m["payment"].paid), score=m["score"], reasons=say_all(lang, m["reasons"])))
     for i in result["pending"][:10]:
         lines.append(text["pending_line"].format(number=i.number or i.source, issuer=i.issuer, total=money(i.total), currency=i.currency))
     for p in result["unidentified"][:10]:
         lines.append(text["unidentified_line"].format(
-            amount=money(p.amount), date=_fmt_date(p.paid), reference=p.reference or "—", source=p.source))
+            amount=money(p.amount, p.currency), date=_fmt_date(p.paid), reference=p.reference or "—", source=p.source))
     for p in result.get("bank_charges", [])[:10]:
         lines.append(text["bank_line"].format(detail=p.text or p.reference, amount=money(p.amount), date=_fmt_date(p.paid)))
     for i in result.get("no_charge", [])[:10]:
@@ -697,13 +722,37 @@ def summarize(result: dict[str, list[Any]], report: Path, validation: tuple[list
     return "\n".join(lines)
 
 
+def advisory_review_notice(run_id: str, reviews: dict[str, Any], language: str) -> str:
+    """Make a short review request for the operator and the notification renderer."""
+    if not reviews:
+        return ""
+    lang = report_language(language)
+    case_id, case = next(iter(reviews.items()))
+    suggestion = case["suggestion"]
+    detail = suggestion.get("next_step") or suggestion.get("explanation") or suggestion["recommendation"]
+    why = say_all(lang, case["dbt_reasons"]) or say(lang, case["dbt_outcome"])
+    message = REPORT_TEXT[lang]["foundry_review_notice"].format(
+        count=len(reviews), run_id=run_id, case_id=case_id, invoice=case["invoice_number"] or "—",
+        outcome=say(lang, case["dbt_outcome"]), reasons=why, suggestion=detail,
+        explanation=suggestion.get("explanation") or "—",
+    )
+    return "\nAUTOPILOT_REVIEW_REQUEST=" + " ".join(message.split())
+
+
 async def run_reconciliation(entries: list[dict[str, Any]], output: Path, tolerance: float | None, days_window: int | None,
                              language: str = "", settled: dict[str, list[str]] | None = None, check_shared: bool = False,
-                             *, write_output: bool = True,
+                             *, write_output: bool = True, scope_test_payments: bool = False,
                              ) -> tuple[dict[str, list[Any]], Path, dict[str, Any]]:
     """Reconcile entries, ask Foundry to advise on uncertain pairs and write the final report."""
     invoices = reconciliation.dedupe_invoices(await asyncio.to_thread(ledger_invoices, entries))
     payments = reconciliation.dedupe_payments(ledger_payments(entries))
+    if scope_test_payments and len(invoices) == 1 and (number := invoices[0].number.strip()):
+        number = re.sub(r"\s*-\s*", "-", number)
+        reference = re.compile(rf"(?<!\w){re.escape(number)}(?!\w|-\w)", re.IGNORECASE)
+        linked = [payment for payment in payments
+                  if reference.search(re.sub(r"\s*-\s*", "-", f"{payment.reference} {payment.text}"))]
+        if linked:
+            payments = linked
     report_text = REPORT_TEXT[report_language(language)]
     unreadable_receipts = [
         {"file_name": entry["name"], "doc_kind": entry["type"], "reason": report_text["unreadable_receipt"]}
@@ -737,9 +786,11 @@ async def run_reconciliation(entries: list[dict[str, Any]], output: Path, tolera
         raise ToolError("Payment reconciliation could not reach the rules in Neon.") from exc
     result["already_settled"] = already_settled + already_paid
     result["unusable"] = unreadable_receipts + incomplete_reconciliation_items(result, language=language)
-    cases = foundry_reconciliation.build_cases(result["review"], {})
+    cases = foundry_reconciliation.build_outcome_cases(result, {})
     foundry_result = {"status": "not_applicable", "agent": "", "recommendations": []}
     if cases:
+        if check_shared and os.getenv(DATABASE_URL_ENV, "").strip():
+            await asyncio.to_thread(foundry_reconciliation.attach_neon_history, cases)
         foundry_result = await asyncio.to_thread(foundry_reconciliation.review_candidates, cases)
     report = output
     if write_output:
@@ -777,19 +828,21 @@ def document_types() -> str:
 
 
 @server.tool(annotations=READ)
-async def extract_document(path: str, doc_type: str = "auto") -> str:
-    """Extract a document with Ignite API (type 'auto' classifies it first) and return its fields."""
+async def extract_document(path: str, doc_type: str = "auto", refresh: bool = False) -> str:
+    """Return extracted fields and the Ignite extraction ID when available. Refresh bypasses the local cache."""
     target = confine(path)
     if not target.is_file():
         raise ToolError(f"No existe {target}.")
-    entry = await process_file(target, doc_type)
+    entry = await process_file(target, doc_type, refresh=refresh)
     if entry["type"] == "pagos_excel":
         return f"{target.name}: hoja de pagos con {len(entry.get('table') or [])} filas."
     if entry.get("contract"):
         return f"{target.name} (contrato):\n" + json.dumps(entry["contract"], ensure_ascii=False, indent=1)
     if entry["type"] == "imagen":
         return f"{target.name} (imagen): {entry['summary']}"
-    return f"{target.name} → {entry['type']} ({entry['via']}):\n" + rows_text(entry.get("rows") or [])
+    extraction_id = entry.get("ignite_extraction_id")
+    reference = f"\nIgnite extraction ID: {extraction_id}" if extraction_id else ""
+    return f"{target.name} → {entry['type']} ({entry['via']}):{reference}\n" + rows_text(entry.get("rows") or [])
 
 
 def reconciliation_test_outcomes(result: dict[str, list[Any]]) -> list[dict[str, Any]]:
@@ -816,8 +869,11 @@ def reconciliation_test_outcomes(result: dict[str, list[Any]]) -> list[dict[str,
             if payment is not None:
                 row.update(payment_amount=payment.amount, payment_date=payment.paid,
                            payment_reference=payment.reference, payment_sha256=payment.document_sha)
-            outcomes.append(row)
-    return redact_value(outcomes)
+            safe_row = redact_value(row)
+            if invoice is not None and re.fullmatch(r"[a-f0-9]{64}", invoice.document_sha):
+                safe_row["invoice_sha256"] = invoice.document_sha
+            outcomes.append(safe_row)
+    return outcomes
 
 
 def mirror_reconciliation_test(run_id: str) -> bool:
@@ -829,24 +885,8 @@ def mirror_reconciliation_test(run_id: str) -> bool:
             reconciliation_mirror.publish_invoice_extractions(conn)
             return reconciliation_mirror.publish_test_run(conn, run_id)
     except (*reconciliation_mirror.MIRROR_ERRORS, OSError, RuntimeError) as exc:
-        logger.warning("Could not confirm Azure SQL mirroring for test %s (%s)", run_id, type(exc).__name__)
+        logger.warning(*reconciliation_mirror.publication_failure_log("refresh_test_extractions", exc, run_id))
         return False
-
-
-async def export_saved_reconciliation(run_id: str, result: dict[str, list[Any]], report: Path, language: str,
-                                      foundry: dict[str, Any],
-                                      validation: tuple[list[dict[str, Any]], list[Any]] | None = None, *,
-                                      tolerance: float | None = None, days_window: int | None = None) -> None:
-    """Export the committed results before marking the run eligible for mirroring."""
-    try:
-        write_report(result, report, validation, language, foundry_result=foundry, tolerance=tolerance, days_window=days_window)
-    except ToolError as exc:
-        raise ToolError(f"Run {run_id} was saved in Neon, but its Excel export failed: {exc}") from exc
-    try:
-        await asyncio.to_thread(flow_store.mark_reconciliation_report_ready, run_id, str(report))
-    except (psycopg.Error, RuntimeError) as exc:
-        logger.error("Could not mark the report ready for run %s (%s)", run_id, type(exc).__name__)
-        raise ToolError(f"Run {run_id} and its Excel report were saved. Neon could not queue the Azure SQL mirror.") from exc
 
 
 async def reconcile_payment_test(label: str, invoices: list[str], payments: list[str], output_path: str, tolerance: float | None,
@@ -879,7 +919,8 @@ async def reconcile_payment_test(label: str, invoices: list[str], payments: list
         mirrored = await asyncio.to_thread(mirror_reconciliation_test, run_id)
         counts = text["summary"].format(**recorded, bank="—")
         return (f"{counts}\n{text['test_recorded'].format(run_id=run_id)}\n"
-                f"{text['test_mirrored' if mirrored else 'test_mirror_pending']}\nAUTOPILOT_RECONCILIATION_ID={run_id}")
+                f"{text['test_mirrored' if mirrored else 'test_mirror_pending']}\n"
+                f"AUTOPILOT_AZURE_MIRROR={'confirmed' if mirrored else 'pending'}\nAUTOPILOT_RECONCILIATION_ID={run_id}")
     try:
         ledger = load_ledger()
         if refresh_extractions:
@@ -892,8 +933,18 @@ async def reconcile_payment_test(label: str, invoices: list[str], payments: list
             entries.append(await process_file(path, kind, ledger, persist=False, cached_only=True))
         entries = list({entry["sha"]: entry for entry in entries}.values())
         output = confine(output_path) if output_path else default_report(language)
-        result, report, foundry = await run_reconciliation(entries, output, tolerance, days_window, language, write_output=False)
+        result, report, foundry = await run_reconciliation(entries, output, tolerance, days_window, language,
+                                                          write_output=False, scope_test_payments=len(invoice_paths) == 1)
         outcomes = reconciliation_test_outcomes(result)
+        invoice_numbers = {row["invoice_sha256"]: row["invoice_number"] for row in outcomes if row.get("invoice_sha256")}
+        invoice_inputs = [
+            {"sha256": entry["sha"], "invoice_number": invoice_numbers.get(entry["sha"]),
+             "source": entry["extraction_source"], "document_id": entry.get("document_id"),
+             "autopilot_extraction_id": entry.get("autopilot_extraction_id"),
+             "ignite_extraction_id": entry.get("ignite_extraction_id")}
+            for entry in entries if entry["type"] == "factura"
+        ]
+        write_report(result, report, language=language, foundry_result=foundry, tolerance=tolerance, days_window=days_window)
     except (Exception, asyncio.CancelledError) as exc:
         status = "cancelled" if isinstance(exc, asyncio.CancelledError) else "failed"
         try:
@@ -909,15 +960,16 @@ async def reconcile_payment_test(label: str, invoices: list[str], payments: list
             raise ToolError(f"{exc} Failure recorded in Neon as test {run_id}.") from exc
         raise ToolError(f"Test {run_id} failed. The failure is recorded in Neon.") from exc
     try:
-        await asyncio.to_thread(flow_store.finish_reconciliation_test, run_id, "completed", outcomes)
+        await asyncio.to_thread(flow_store.finish_reconciliation_test, run_id, "completed", outcomes,
+                                invoice_inputs=invoice_inputs, report_path=str(report))
     except (psycopg.Error, RuntimeError) as exc:
         logger.error("Cannot save reconciliation test results for %s (%s)", run_id, type(exc).__name__)
         raise ToolError(f"Test {run_id} is incomplete: its results could not be confirmed in Neon.") from exc
-    await export_saved_reconciliation(run_id, result, report, language, foundry, tolerance=tolerance, days_window=days_window)
     summary = summarize(result, report, language=language, foundry_status=foundry["status"], foundry_agent=foundry["agent"])
     mirrored = await asyncio.to_thread(mirror_reconciliation_test, run_id)
     return (f"{summary}\n{text['test_recorded'].format(run_id=run_id)}\n"
-            f"{text['test_mirrored' if mirrored else 'test_mirror_pending']}\nAUTOPILOT_RECONCILIATION_ID={run_id}")
+            f"{text['test_mirrored' if mirrored else 'test_mirror_pending']}\n"
+            f"AUTOPILOT_AZURE_MIRROR={'confirmed' if mirrored else 'pending'}\nAUTOPILOT_RECONCILIATION_ID={run_id}")
 
 
 @server.tool(annotations=REVERSIBLE_WRITE)
@@ -945,6 +997,7 @@ async def reconcile_payments(invoices: list[str] | None = None, payments: list[s
     Set refresh_extractions to submit the supplied source documents to the current extractor instead of using cached rows.
     For every requested test, supply a nonempty test_label and both input lists. A test always records its run and
     outcomes in Neon and attempts the Azure SQL test mirror after saving its Excel report. It uses cached extractions and local payment tables.
+    For a single-invoice test, when payment rows explicitly reference the invoice, evaluate only those rows.
     Use the same test_run_id UUID to resume an identical test request.
     The report and summary are in English; pass language='es' only when the user asks for them in Spanish.
     """
@@ -983,19 +1036,37 @@ async def reconcile_payments(invoices: list[str] | None = None, payments: list[s
         ledger["last_reconciliation"] = {"at": datetime.now().isoformat(timespec="seconds"), "report": str(report),
                                          "matched": len(result["matched"]), "pending": len(result["pending"])}
         save_ledger({key: ledger[key] for key in ("manual_settlements", "last_reconciliation")})
-    if reconciliation_mirror.enabled():
-        await asyncio.to_thread(mirror_manual_invoice_extractions)
-    return summarize(result, report, language=language, foundry_status=foundry_result.get("status", "error"),
-                     foundry_agent=foundry_result.get("agent", ""))
+    summary = summarize(result, report, language=language, foundry_status=foundry_result.get("status", "error"),
+                        foundry_agent=foundry_result.get("agent", ""))
+    if reconciliation_mirror.enabled() or os.getenv(DATABASE_URL_ENV, "").strip():
+        reviews = foundry_reconciliation.review_requests(result, foundry_result)
+        run_id, mirrored = await asyncio.to_thread(publish_manual_reconciliation, result, report, summary, reviews)
+        text = REPORT_TEXT[report_language(language)]
+        if reconciliation_mirror.enabled():
+            summary += "\n" + text["mirror_confirmed" if mirrored else "mirror_pending"]
+            summary += f"\nAUTOPILOT_AZURE_MIRROR={'confirmed' if mirrored else 'pending'}"
+        if run_id:
+            summary += f"\nAUTOPILOT_RECONCILIATION_ID={run_id}"
+            summary += advisory_review_notice(run_id, reviews, language)
+    return summary
 
 
-def mirror_manual_invoice_extractions() -> None:
-    """Publish extraction data after a file reconciliation saves its report."""
+def publish_manual_reconciliation(result: dict[str, list[Any]], report: Path, summary: str,
+                                  reviews: dict[str, Any]) -> tuple[str, bool]:
+    """Queue the completed file run, then publish the extraction and run tables through dbt."""
+    run_id = ""
     try:
-        with flow_store.connect(read_only=True) as conn:
-            reconciliation_mirror.publish_invoice_extractions(conn)
-    except (*reconciliation_mirror.MIRROR_ERRORS, OSError, RuntimeError) as exc:
-        logger.warning("Azure SQL invoice extraction publication failed (%s)", type(exc).__name__)
+        with open_flow() as conn:
+            counts = {key: len(result[key]) for key in ("matched", "review", "pending", "unidentified")}
+            matches = flow_store.file_reconciliation_matches(reconciliation_test_outcomes(result))
+            run_id = flow_store.save_run(conn, {**counts, "report_path": str(report), "summary": summary[:4000],
+                                               "foundry_reviews": reviews}, [], matches)
+            if reconciliation_mirror.enabled():
+                return run_id, run_id in reconciliation_mirror.publish_pending(conn, priority_run_id=run_id)
+            return run_id, False
+    except (*reconciliation_mirror.MIRROR_ERRORS, OSError, RuntimeError, ToolError) as exc:
+        logger.warning(*reconciliation_mirror.publication_failure_log("publish_manual_run", exc, run_id))
+        return run_id, False
 
 
 def contract_record(entry: dict[str, Any], path: Path) -> dict[str, Any]:
@@ -1582,6 +1653,16 @@ def incomplete_reconciliation_items(result: dict[str, list[Any]], labels: dict[s
     ]
 
 
+def advisory_write(conn: psycopg.Connection, write: Callable[..., Any], *args: Any) -> Any:
+    """Run an optional Foundry write in a savepoint so its failure leaves the run's transaction usable.
+
+    Raises:
+        psycopg.Error: The write failed; only its savepoint is rolled back.
+    """
+    with conn.transaction():
+        return write(conn, *args)
+
+
 def unusable_outcomes(documents: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Build persisted outcomes for payment documents whose extracted fields cannot support matching."""
     return [
@@ -1808,17 +1889,18 @@ async def _reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, 
     for match in matches:
         match["details"] = {"validated_outcome": True, "invoice_revision": revisions.get(match.get("invoice_document_id")),
                             "payment_revision": revisions.get(match.get("payment_document_id"))}
-    review_cases = foundry_reconciliation.build_cases(result["review"], labels)
+    review_cases = foundry_reconciliation.build_outcome_cases(result, labels)
     foundry_result = {"status": "not_applicable", "agent": "", "recommendations": []}
     if review_cases:
         try:
-            await asyncio.to_thread(flow_store.save_service_resource, conn, foundry_reconciliation.service_metadata())
+            await asyncio.to_thread(advisory_write, conn, flow_store.save_service_resource, foundry_reconciliation.service_metadata())
         except (psycopg.Error, RuntimeError) as exc:
             logger.warning("Foundry service metadata could not be persisted (%s)", type(exc).__name__)
+        await asyncio.to_thread(foundry_reconciliation.attach_neon_history, review_cases, conn)
         foundry_result = await asyncio.to_thread(foundry_reconciliation.review_candidates, review_cases)
         by_document = foundry_reconciliation.results_by_document(review_cases, foundry_result)
         try:
-            updated = await asyncio.to_thread(flow_store.save_foundry_recommendations, conn, by_document)
+            updated = await asyncio.to_thread(advisory_write, conn, flow_store.save_foundry_recommendations, by_document)
             logger.info("Foundry reconciliation advisory status=%s persisted=%d", foundry_result.get("status"), updated)
         except (psycopg.Error, RuntimeError) as exc:
             logger.warning("Foundry advisory could not be persisted; deterministic reconciliation remains complete (%s)", type(exc).__name__)
@@ -1827,18 +1909,24 @@ async def _reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, 
         result, report, (validated, not_registered) if registered else None, language,
         foundry_status=foundry_result.get("status", "error"), foundry_agent=foundry_result.get("agent", ""),
     )
+    write_report(result, report, (validated, not_registered) if registered else None, language, foundry_result=foundry_result)
+    reviews = foundry_reconciliation.review_requests(result, foundry_result)
     run_id = await asyncio.to_thread(flow_store.save_run, conn, {
         "batch_id": batch_id, "status": "done", "matched": len(result["matched"]), "review": len(result["review"]), "pending": len(result["pending"]),
-        "unidentified": len(result["unidentified"]), "report_ready": False, "summary": summary[:4000],
+        "unidentified": len(result["unidentified"]), "report_ready": True, "report_path": str(report), "summary": summary[:4000],
         "supersede_invoice_document_id": invoice_document_id, "invoice_revision": invoice_revision,
         "invoice_document_ids": target.get("invoice_document_ids"), "source_snapshots": source_snapshots,
+        "foundry_reviews": reviews,
     }, sorted(used_source_ids), matches, [invoice_document_id] if invoice_document_id else [str(doc["id"]) for doc in documents])
     if batch_id and not target:
         await asyncio.to_thread(flow_store.close_batch, conn, batch_id, "reconciled")
-    await export_saved_reconciliation(run_id, result, report, language, foundry_result, (validated, not_registered) if registered else None)
     if reconciliation_mirror.enabled():
-        await asyncio.to_thread(reconciliation_mirror.publish_pending, conn)
-    return f"{summary}\nAUTOPILOT_RECONCILIATION_ID={run_id}"
+        mirrored_ids = await asyncio.to_thread(reconciliation_mirror.publish_pending, conn, priority_run_id=run_id)
+        text = REPORT_TEXT[report_language(language)]
+        mirrored = run_id in mirrored_ids
+        summary += "\n" + text["mirror_confirmed" if mirrored else "mirror_pending"]
+        summary += f"\nAUTOPILOT_AZURE_MIRROR={'confirmed' if mirrored else 'pending'}"
+    return f"{summary}\nAUTOPILOT_RECONCILIATION_ID={run_id}" + advisory_review_notice(run_id, reviews, language)
 
 
 def open_flow() -> Any:
@@ -1943,7 +2031,9 @@ async def _flow_pass_body(conn: Any) -> str:
     if not active_batch_id:
         active_batch_id = await asyncio.to_thread(flow_store.pending_batch_id, conn)
     if active_batch_id:
-        lines.append("\n" + await reconcile_in_flow(conn, active_batch_id, ledger))
+        sources = await asyncio.to_thread(flow_store.list_sources, conn) if not get_settings().flow_reads_local_sources else []
+        if not unreachable_sources(sources):
+            lines.append("\n" + await reconcile_in_flow(conn, active_batch_id, ledger))
     elif reconciliation_mirror.enabled():
         await asyncio.to_thread(reconciliation_mirror.publish_pending, conn)
     if linked:
@@ -2023,6 +2113,7 @@ async def reconcile_flow(batch_id: str = "", allow_future_payments: bool = False
                     if not target_batch:
                         if reconciliation_mirror.enabled():
                             await asyncio.to_thread(reconciliation_mirror.publish_pending, conn)
+                            await asyncio.to_thread(reconciliation_mirror.publish_test_runs, conn, refresh_extractions=True)
                         return "There are no payment documents waiting for reconciliation."
                     return await reconcile_in_flow(conn, target_batch, load_ledger(), allow_future_payments, language)
             finally:
@@ -2051,6 +2142,7 @@ async def reconcile_pending() -> str:
                     return ""
                 if not needs_run:
                     await asyncio.to_thread(reconciliation_mirror.publish_pending, conn)
+                    await asyncio.to_thread(reconciliation_mirror.publish_test_runs, conn, refresh_extractions=True)
                     return ""
                 batch_id = await asyncio.to_thread(flow_store.pending_batch_id, conn, ready_only=True)
                 if not batch_id:
@@ -2066,7 +2158,7 @@ async def reconcile_pending() -> str:
 
 @server.tool(annotations=READ)
 async def reconciliation_status(reconciliation_id: str = "", limit: int = 5) -> str:
-    """Return persisted reconciliation history by Neon UUID or list the latest runs."""
+    """Return persisted history and invoice input provenance for a specific test UUID, or list recent runs."""
     try:
         run_id = str(uuid.UUID(reconciliation_id)) if reconciliation_id else None
     except ValueError as exc:
@@ -2078,6 +2170,60 @@ async def reconciliation_status(reconciliation_id: str = "", limit: int = 5) -> 
         conn.close()
     for row in rows:
         row["report_name"] = Path(row.pop("report_path")).name
+        if not run_id or not row["is_test"]:
+            row.pop("invoice_inputs", None)
+    return json.dumps(rows, ensure_ascii=False, default=str)
+
+
+@server.tool(annotations=READ)
+async def reconciliation_review_cases(reconciliation_id: str) -> str:
+    """Read dbt outcomes, Foundry suggestions and human decisions for a completed operational run."""
+    try:
+        run_id = str(uuid.UUID(reconciliation_id))
+    except ValueError as exc:
+        raise ToolError("Provide a valid reconciliation run ID.") from exc
+    conn = await asyncio.to_thread(flow_store.connect, read_only=True)
+    try:
+        reviews = await asyncio.to_thread(flow_store.reconciliation_reviews, conn, run_id)
+    finally:
+        conn.close()
+    if reviews is None:
+        raise ToolError("The completed operational reconciliation was not found.")
+    return json.dumps({"reconciliation_id": run_id, "cases": reviews}, ensure_ascii=False, default=str)
+
+
+@server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
+async def record_reconciliation_review(reconciliation_id: str, case_id: str,
+                                       decision: Literal["approve", "reject"], reason: str) -> str:
+    """Record the owner's explicit approval or rejection with their reason; never execute the suggestion."""
+    try:
+        run_id = str(uuid.UUID(reconciliation_id))
+    except ValueError as exc:
+        raise ToolError("Provide a valid reconciliation run ID.") from exc
+    reason = reason.strip()
+    if decision not in ("approve", "reject") or not reason or len(reason) > foundry_reconciliation.MAX_DECISION_REASON_CHARS:
+        raise ToolError(f"Provide approve or reject and a reason of up to {foundry_reconciliation.MAX_DECISION_REASON_CHARS} characters.")
+    conn = await asyncio.to_thread(open_flow)
+    try:
+        recorded = await asyncio.to_thread(flow_store.record_review_decision, conn, run_id, case_id, decision, redact(reason)[0])
+    finally:
+        conn.close()
+    if not recorded:
+        raise ToolError("The review case is unavailable or already has a recorded decision. Read its current status before proceeding.")
+    return f"Recorded {decision} for {case_id} in reconciliation {run_id}. The dbt outcome is unchanged."
+
+
+@server.tool(annotations=READ)
+async def lookup_flow_invoice(invoice_number: str) -> str:
+    """Find current shared-flow invoice IDs by invoice number before replacing an extraction."""
+    number = "".join(invoice_number.split())
+    if not number:
+        raise ToolError("Provide an invoice number.")
+    conn = await asyncio.to_thread(flow_store.connect, read_only=True)
+    try:
+        rows = await asyncio.to_thread(flow_store.find_flow_invoice, conn, number)
+    finally:
+        conn.close()
     return json.dumps(rows, ensure_ascii=False, default=str)
 
 
@@ -2168,7 +2314,10 @@ async def search_ignite_rag(query: str, limit: int = 5) -> str:
         conn.close()
     if not hits:
         return "El RAG de Ignite API no tiene documentos todavía."
-    return "\n".join(f"• {h['file_name']} ({h['template_used']}, {h['created_at']:%d/%m/%Y}, similitud {h['score']:.2f}): {h['content'][:400]}" for h in hits)
+    return "\n".join(
+        f"• {h['file_name']} (ignite_extraction_id={h['id']}, {h['template_used']}, "
+        f"{h['created_at']:%d/%m/%Y}, similitud {h['score']:.2f}): {h['content'][:400]}" for h in hits
+    )
 
 
 if __name__ == "__main__":

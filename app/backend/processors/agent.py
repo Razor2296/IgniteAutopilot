@@ -18,8 +18,10 @@ from backend.core.runs import Run, ThreadStore
 from backend.core.schemas import ActivityRecord, EventType, Risk, RunNotification, RunRequest, RunState
 from backend.core.settings import get_settings
 from backend.integrations.notifier import (
+    extract_azure_mirror_status,
     extract_batch_id,
     extract_document_lines,
+    extract_reconciliation_review_notice,
     extract_reconciliation_summary,
     extract_report_paths,
 )
@@ -61,6 +63,9 @@ EMAIL_TASK_TITLE_CHARS = module_value("agent", "email_task_title_chars")
 
 EMAIL_REQUEST_CHARS = module_value("agent", "email_request_chars")
 """Longest natural-language request excerpt included in an email."""
+
+OWNER_DECISION_TOOLS = frozenset(module_value("agent", "owner_decision_tools"))
+"""Tools that always require an explicit owner approval."""
 
 RECONCILIATION_TOOLS = frozenset(module_value("notifier", "reconciliation_tools"))
 """Tool names that select the reconciliation run-email module."""
@@ -304,7 +309,7 @@ class AgentRunner:
         info = self.host.tool(name)
         risk = self.host.risk_of(name)
         arguments, summary = split_plain_summary(block.get("input") or {}, risk, info.input_schema if info else {})
-        gated = needs_approval(risk, request.approve_for_me)
+        gated = name in OWNER_DECISION_TOOLS or needs_approval(risk, request.approve_for_me)
         started = time.monotonic()
         run.emit(
             EventType.TOOL_CALL, call_id=call_id, name=name, server=info.server if info else "?",
@@ -332,6 +337,8 @@ class AgentRunner:
         report_summary = extract_reconciliation_summary(text) if status == "ok" else None
         report_documents = extract_document_lines(text) if status == "ok" else []
         report_batch_id = extract_batch_id(text, report_paths) if status == "ok" else ""
+        azure_mirror = extract_azure_mirror_status(text) if status == "ok" and name in RECONCILIATION_TOOLS else ""
+        review_notice = extract_reconciliation_review_notice(text) if status == "ok" and name in RECONCILIATION_TOOLS else ""
         limit = get_settings().tool_result_max_chars
         if len(text) > limit:
             text = text[:limit] + f"\n…[truncated {len(text) - limit} chars]"
@@ -349,6 +356,8 @@ class AgentRunner:
         }
         if status == "ok" and name in RECONCILIATION_TOOLS:
             action["email_module"] = RECONCILIATION_EMAIL_MODULE
+            action["azure_mirror"] = azure_mirror
+            action["review_notice"] = review_notice
             language = arguments.get("language")
             if language in ("en", "es"):
                 action["report_language"] = language
@@ -427,6 +436,8 @@ class AgentRunner:
                     answer=final_text.strip() or tr("run_no_answer"),
                     summary=next((action["report_summary"] for action in reversed(actions) if "report_summary" in action), ""),
                     metrics=next((action["report_metrics"] for action in reversed(actions) if "report_metrics" in action), {}),
+                    azure_mirror=next((action["azure_mirror"] for action in reversed(actions) if "azure_mirror" in action), ""),
+                    review_notice=next((action["review_notice"] for action in reversed(actions) if action.get("review_notice")), ""),
                     documents=next((action["report_documents"] for action in reversed(actions) if "report_documents" in action), []),
                     batch_id=next((action["report_batch_id"] for action in reversed(actions) if action.get("report_batch_id")), ""),
                     actions=len(actions),

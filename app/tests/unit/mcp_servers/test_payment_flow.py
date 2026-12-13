@@ -9,7 +9,6 @@ import subprocess
 from datetime import date
 from email.message import EmailMessage
 from pathlib import Path
-from unittest.mock import Mock
 
 import openpyxl
 import pytest
@@ -23,12 +22,6 @@ APP_DIR = Path(__file__).resolve().parents[3]
 """The `app/` folder."""
 
 
-@pytest.fixture(autouse=True)
-def mock_report_ready_acknowledgment(monkeypatch):
-    """Keep the flow tests offline when recording a completed export."""
-    monkeypatch.setattr(flow_store, "mark_reconciliation_report_ready", Mock())
-
-
 def mail(subject: str, body: str = "", attachments: tuple[tuple[str, bytes], ...] = (), headers: dict | None = None) -> bytes:
     """Build a raw RFC 822 message."""
     message = EmailMessage()
@@ -40,6 +33,16 @@ def mail(subject: str, body: str = "", attachments: tuple[tuple[str, bytes], ...
     for name, data in attachments:
         message.add_attachment(data, maintype="application", subtype="octet-stream", filename=name)
     return message.as_bytes()
+
+
+def test_generated_workbook_is_not_reingested():
+    """An old reconciliation export cannot block a fresh invoice attached to the same email."""
+    raw = mail("Pago de factura", attachments=(
+        ("Conciliacion_20261211_061142_722328.xlsx", b"generated workbook"),
+        ("Factura F001-123.pdf", b"fresh invoice"),
+    ))
+
+    assert [attachment.name for attachment in payment_inbox.parse_message("1", raw).attachments] == ["Factura F001-123.pdf"]
 
 
 def png_bytes() -> bytes:
