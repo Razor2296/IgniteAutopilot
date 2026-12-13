@@ -201,6 +201,25 @@ async def test_scheduled_step_reports_a_cloud_node_that_never_connected(tmp_path
 
 
 @pytest.mark.asyncio
+async def test_scheduled_reconciliation_sends_an_owner_review_notice(tmp_path):
+    """Scheduled actionable advice uses the owner run notification without executing the advice."""
+    step = "documents__reconcile_flow"
+    output = ("Reconciliation: 0 matched, 1 to review, 0 invoices pending payment, 0 unidentified payments, 0 bank charges.\n"
+              "AUTOPILOT_REVIEW_REQUEST=Review case review-1 because the amounts differ.")
+    host = _StepHost({step: [(output, False)]})
+    activity = _FakeActivity()
+    routine = watchers.ScheduledRoutine(activity, host, WatchState(tmp_path / "s.json"), "review",
+                                        {"at": ["00:00"], "steps": [step]})
+
+    assert await routine.poll_once() == 1
+    record, = activity.records
+    assert record.kind == "run"
+    assert record.run_notification.review_notice == "Review case review-1 because the amounts differ."
+    assert record.run_notification.metrics["review"] == 1
+    assert host.calls == [step]
+
+
+@pytest.mark.asyncio
 async def test_scheduled_step_stops_dependents_after_retries_are_exhausted(tmp_path, monkeypatch):
     """A failed intake is retried, then reconciliation is skipped to avoid running on stale inputs."""
     monkeypatch.setattr(watchers, "SCHEDULE_RETRY_SECONDS", 0)

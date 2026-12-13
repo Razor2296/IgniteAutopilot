@@ -146,6 +146,8 @@
     "shared_history_unavailable": "Could not verify which items were already reconciled in the shared history. Please retry.",
     "test_recorded": "Test saved in Neon. Run ID {run_id}.",
     "test_mirrored": "Azure SQL test mirror confirmed.",
+    "mirror_confirmed": "Azure SQL mirror refreshed and verified.",
+    "mirror_pending": "Azure SQL mirror is pending for this run.",
     "test_mirror_pending": "Azure SQL test mirror is pending. Retry using the same run ID.",
     "waiting": "Reconciliation on hold: missing {missing}.",
     "deferred": "Reconciliation waits for your PC: it crosses with {sources}, which only the desktop can read.",
@@ -157,6 +159,7 @@
       "Count"
     ],
     "foundry_headers": [
+      "Reconciliation outcome",
       "Invoice",
       "Invoice total",
       "Payment reference",
@@ -165,15 +168,25 @@
       "Confidence",
       "Evidence",
       "Concerns",
-      "Explanation"
+      "Explanation",
+      "Suggested next step",
+      "Neon evidence cited"
     ],
     "foundry_status_label": "Foundry status",
+    "foundry_review_notice": "{count} Foundry suggestion(s) need a decision for run {run_id}. Case {case_id}, invoice {invoice}. dbt outcome: {outcome}. Why: {reasons}. Foundry rationale: {explanation} Suggested next step: {suggestion} In Autopilot, ask to review this run or submit the run ID, case ID, approve or reject, and your reason.",
+    "foundry_history_entry": "{ref} · {date} · {outcome}{superseded}",
+    "foundry_history_superseded": " (superseded)",
+    "foundry_history_labels": {
+      "available": "Prior outcomes available; none cited.",
+      "no_prior_outcomes": "No prior outcomes for this evidence.",
+      "unavailable": "Neon history unavailable."
+    },
     "foundry_status": {
       "completed": "Foundry review completed with {agent}; this is advisory and does not change deterministic outcomes.",
       "disabled": "Foundry review skipped: the feature is disabled.",
       "not_configured": "Foundry review skipped: project or agent configuration is missing.",
       "error": "Foundry review failed; deterministic results were preserved.",
-      "not_applicable": "No deterministic review candidates were found for Foundry."
+      "not_applicable": "There were no reconciliation outcomes for Foundry to review."
     }
   },
   "es": {
@@ -323,6 +336,8 @@
     "shared_history_unavailable": "No pude comprobar en el historial compartido qué documentos ya se conciliaron. Vuelve a intentarlo.",
     "test_recorded": "Prueba registrada en Neon. ID de corrida {run_id}.",
     "test_mirrored": "Réplica de prueba confirmada en Azure SQL.",
+    "mirror_confirmed": "Réplica de Azure SQL actualizada y verificada.",
+    "mirror_pending": "La réplica de Azure SQL está pendiente para esta corrida.",
     "test_mirror_pending": "La réplica de prueba en Azure SQL está pendiente. Reintenta con el mismo ID de corrida.",
     "waiting": "Conciliación en espera: faltan {missing}.",
     "deferred": "La conciliación espera a tu PC: cruza con {sources}, que solo el escritorio puede leer.",
@@ -349,6 +364,7 @@
       "Cantidad"
     ],
     "foundry_headers": [
+      "Resultado de conciliación",
       "Factura",
       "Total factura",
       "Referencia de pago",
@@ -357,15 +373,25 @@
       "Confianza",
       "Evidencia",
       "Riesgos",
-      "Explicación"
+      "Explicación",
+      "Siguiente paso sugerido",
+      "Evidencia citada de Neon"
     ],
     "foundry_status_label": "Estado de Foundry",
+    "foundry_review_notice": "{count} sugerencia(s) de Foundry requieren una decisión para la corrida {run_id}. Caso {case_id}, factura {invoice}. Resultado de dbt: {outcome}. Motivo: {reasons}. Explicación de Foundry: {explanation} Siguiente paso sugerido: {suggestion} En Autopilot, pide revisar esta corrida o indica el ID de corrida, el ID de caso, aprobar o rechazar y tu motivo.",
+    "foundry_history_entry": "{ref} · {date} · {outcome}{superseded}",
+    "foundry_history_superseded": " (reemplazado)",
+    "foundry_history_labels": {
+      "available": "Hay resultados anteriores; no se citó ninguno.",
+      "no_prior_outcomes": "No hay resultados anteriores para esta evidencia.",
+      "unavailable": "Historial de Neon no disponible."
+    },
     "foundry_status": {
       "completed": "Revisión Foundry ejecutada con {agent}; es orientativa y no modifica el resultado determinista.",
       "disabled": "Revisión Foundry omitida: la función está desactivada.",
       "not_configured": "Revisión Foundry omitida: falta configurar el proyecto o el agente.",
       "error": "Falló Foundry; se conservó el resultado determinista.",
-      "not_applicable": "No hubo casos deterministas para revisión en Foundry."
+      "not_applicable": "No hubo resultados de conciliación para revisar en Foundry."
     }
   }
 }

@@ -122,7 +122,8 @@ def start_reconciliation_test(run_id: str, label: str, payment_sources: list[str
         return row
 
 
-def finish_reconciliation_test(run_id: str, status: str, outcomes: list[dict[str, Any]], error_type: str = "") -> None:
+def finish_reconciliation_test(run_id: str, status: str, outcomes: list[dict[str, Any]], error_type: str = "",
+                               *, invoice_inputs: list[dict[str, Any]] | None = None, report_path: str = "") -> None:
     """Store test outcomes and finish the shared run in a single transaction.
 
     Raises:
@@ -131,44 +132,30 @@ def finish_reconciliation_test(run_id: str, status: str, outcomes: list[dict[str
     """
     counts = {key: sum(item["outcome"] == key for item in outcomes)
               for key in ("matched", "review", "pending", "unidentified")}
-    matches = [
-        {**{key: item[key] for key in ("score", "invoice_number", "invoice_total", "payment_amount", "payment_reference") if key in item},
-         "outcome": item["outcome"],
-         "reasons": ", ".join(item.get("reasons") or []), "details": item}
-        for item in outcomes
-    ]
     with connect() as conn, conn.transaction():
         cursor = conn.execute(
             """update ignite_flow.reconciliation_runs set status = %(status)s, finished_at = now(),
                    matched = %(matched)s, review = %(review)s, pending = %(pending)s, unidentified = %(unidentified)s,
-                   azure_mirror_pending = false, report_ready = false,
+                   azure_mirror_pending = %(ready)s, report_ready = %(ready)s, report_path = %(report_path)s,
                    summary = (summary::jsonb || jsonb_build_object('test_status', %(test_status)s::text,
-                       'error_type', nullif(%(error_type)s, '')))::text
+                       'error_type', nullif(%(error_type)s, ''), 'invoice_inputs', %(invoice_inputs)s::jsonb))::text
                where id = %(run_id)s and es_prueba and status = 'waiting'""",
             {**counts, "status": "done" if status == "completed" else "failed", "test_status": status,
-             "run_id": run_id, "error_type": error_type},
+             "run_id": run_id, "error_type": error_type, "invoice_inputs": Jsonb(invoice_inputs, dumps=to_json),
+             "ready": status == "completed" and bool(report_path), "report_path": report_path},
         )
         if cursor.rowcount != 1:
             raise RuntimeError("Reconciliation test is missing or already finished.")
-        _insert_matches(conn, run_id, matches)
+        _insert_matches(conn, run_id, file_reconciliation_matches(outcomes))
 
 
-def mark_reconciliation_report_ready(run_id: str, report_path: str) -> None:
-    """Record a completed export and make the saved run eligible for Azure publication.
-
-    Raises:
-        RuntimeError: The completed run was not found or Neon is not configured.
-        psycopg.Error: Neon could not queue the run.
-    """
-    with connect() as conn:
-        cursor = conn.execute(
-            """update ignite_flow.reconciliation_runs
-               set report_ready = true, report_path = %s, azure_mirror_pending = true
-               where id = %s and status = 'done' and not report_ready""",
-            (report_path, run_id),
-        )
-        if cursor.rowcount != 1:
-            raise RuntimeError("The completed reconciliation is missing or its report was already recorded.")
+def file_reconciliation_matches(outcomes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Convert file-scoped outcomes to the shared run audit contract."""
+    return [
+        {**{key: item[key] for key in ("score", "invoice_number", "invoice_total", "payment_amount", "payment_reference") if key in item},
+         "outcome": item["outcome"], "reasons": ", ".join(item.get("reasons") or []), "details": item}
+        for item in outcomes
+    ]
 
 
 def start_batch(conn: psycopg.Connection, origin: str, product: str, label: str) -> str:
@@ -521,7 +508,7 @@ def matched_file_hashes(conn: psycopg.Connection, sha256: list[str]) -> set[str]
 
 
 def pending_batch_id(conn: psycopg.Connection, preferred: str | None = None, *, ready_only: bool = False) -> str | None:
-    """Return the requested batch when it still needs evaluation, otherwise the newest pending batch."""
+    """Return a requested batch or select ready work ahead of recoverable queued batches."""
     if preferred:
         requested = conn.execute(
             """select b.id from ignite_flow.batches b where b.id = %s
@@ -538,7 +525,17 @@ def pending_batch_id(conn: psycopg.Connection, preferred: str | None = None, *, 
                     join ignite_flow.extractions x on x.document_id = d.id
                     where d.batch_id=b.id and d.status='extracted' and x.doc_kind=any(%(kinds)s))
                  and not exists (select 1 from ignite_flow.documents d where d.batch_id=b.id and d.status in ('received', 'failed'))))
-           order by b.created_at limit 1""",
+             and not exists (
+                 select 1 from ignite_flow.documents d
+                 join lateral (
+                     select status from ignite_flow.event_deliveries e where e.document_id = d.id
+                     order by e.received_at desc limit 1
+                 ) delivery on delivery.status = 'dead_lettered'
+                 where d.batch_id = b.id and d.status in ('received', 'failed')
+             )
+           order by exists (
+               select 1 from ignite_flow.documents d where d.batch_id = b.id and d.status in ('received', 'failed')
+           ), b.created_at limit 1""",
         {"ready": ready_only, "kinds": list(PAYMENT_KINDS)},
     ).fetchone()
     return str(row["id"]) if row else None
@@ -612,13 +609,15 @@ def _insert_run(conn: psycopg.Connection, run: dict[str, Any], source_ids: list[
     row = conn.execute(
         """insert into ignite_flow.reconciliation_runs
                (batch_id, product, finished_at, status, matched, review, pending, unidentified, report_path, summary, azure_mirror_pending,
-                source_snapshots, report_ready)
+                source_snapshots, report_ready, foundry_reviews)
            values (%(batch_id)s, 'autopilot', now(), %(status)s, %(matched)s, %(review)s, %(pending)s, %(unidentified)s,
-                   %(report_path)s, %(summary)s, %(status)s = 'done' and %(report_ready)s, %(source_snapshots)s, %(report_ready)s)
+                   %(report_path)s, %(summary)s, %(status)s = 'done' and %(report_ready)s, %(source_snapshots)s, %(report_ready)s,
+                   %(foundry_reviews)s)
            returning id""",
         {"batch_id": None, "status": "done", "matched": 0, "review": 0, "pending": 0, "unidentified": 0, "report_path": "", "summary": "",
-         "report_ready": True,
-         **run, "source_snapshots": Jsonb(run.get("source_snapshots", {}))},
+         "report_ready": bool(run.get("report_path")),
+         **run, "source_snapshots": Jsonb(run.get("source_snapshots", {})),
+         "foundry_reviews": Jsonb(run.get("foundry_reviews", {}))},
     ).fetchone()
     run_id = str(row["id"])
     invoice_document_id = run.get("supersede_invoice_document_id")
@@ -751,8 +750,8 @@ def needs_reconciliation(conn: psycopg.Connection) -> bool:
     return bool(row["pending"])
 
 
-def cached_invoice_rows(sha256: str) -> list[dict[str, Any]]:
-    """Read a previously extracted invoice linked to identical source bytes.
+def cached_invoice(sha256: str) -> dict[str, Any] | None:
+    """Read cached invoice rows and their identifiers together by source byte hash.
 
     Raises:
         psycopg.Error: The Neon lookup failed.
@@ -760,24 +759,45 @@ def cached_invoice_rows(sha256: str) -> list[dict[str, Any]]:
     """
     with connect(read_only=True) as conn:
         row = conn.execute(
-            """select x.rows from ignite_flow.documents d join ignite_flow.extractions x on x.document_id = d.id
+            """select x.rows, d.id as document_id, x.id as autopilot_extraction_id, x.ignite_extraction_id
+               from ignite_flow.documents d join ignite_flow.extractions x on x.document_id = d.id
                where d.sha256 = %s and d.status in ('extracted', 'reconciled')
                  and x.doc_kind = 'factura' and x.template = 'Invoice_Standard'""",
             (sha256,),
         ).fetchone()
-        if row:
-            return row["rows"]
+        if row and row["rows"]:
+            return {**row, "source": "shared_flow_cache"}
         available = conn.execute("select to_regclass('autopilot_e2e.invoice_extraction_cache') is not null as present").fetchone()
         if not available["present"]:
-            return []
+            return None
         fixture = conn.execute(
-            """select e.extracted_info
+            """select e.id as ignite_extraction_id, e.extracted_info
                from autopilot_e2e.invoice_extraction_cache cache
                join ignite.extractions e on e.id = cache.extraction_id
                where cache.sha256 = %s and e.template_used = 'Invoice_Standard'""",
             (sha256,),
         ).fetchone()
-    return normalize_rows(fixture["extracted_info"]) if fixture else []
+    if not fixture:
+        return None
+    return {"rows": normalize_rows(fixture["extracted_info"]), "source": "test_fixture_cache",
+            "ignite_extraction_id": fixture["ignite_extraction_id"]}
+
+
+def find_flow_invoice(conn: psycopg.Connection, invoice_number: str) -> list[dict[str, Any]]:
+    """Find current flow invoice identifiers, returning distinct candidates for review.
+
+    Raises:
+        psycopg.Error: The Neon lookup failed.
+    """
+    return conn.execute(
+        """select d.id as document_id, x.id as autopilot_extraction_id, x.ignite_extraction_id,
+                  x.doc_number, x.counterparty, x.amount, x.currency, d.status
+           from ignite_flow.extractions x join ignite_flow.documents d on d.id = x.document_id
+           where x.doc_kind = 'factura'
+             and lower(regexp_replace(x.doc_number, '[[:space:]]+', '', 'g')) = lower(%s)
+           order by x.created_at desc, x.id limit 20""",
+        (invoice_number,),
+    ).fetchall()
 
 
 def reconciliation_history(conn: psycopg.Connection, reconciliation_id: str | None, limit: int) -> list[dict[str, Any]]:
@@ -789,11 +809,77 @@ def reconciliation_history(conn: psycopg.Connection, reconciliation_id: str | No
     return conn.execute(
         """select id, batch_id, started_at, finished_at, status, matched, review,
                   pending, unidentified, report_ready, es_prueba as is_test, azure_mirror_pending,
-                  replace(report_path, chr(92), '/') as report_path
+                  replace(report_path, chr(92), '/') as report_path,
+                  case when es_prueba and %s::uuid is not null
+                       then nullif(summary, '')::jsonb->'invoice_inputs' end as invoice_inputs
            from ignite_flow.reconciliation_runs
            where product = 'autopilot' and (%s::uuid is null or id = %s::uuid)
            order by started_at desc, id desc limit %s""",
-        (reconciliation_id, reconciliation_id, limit),
+        (reconciliation_id, reconciliation_id, reconciliation_id, limit),
+    ).fetchall()
+
+
+def reconciliation_reviews(conn: psycopg.Connection, run_id: str) -> dict[str, Any] | None:
+    """Read saved human review cases for one completed operational reconciliation.
+
+    Raises:
+        psycopg.Error: Neon could not read the review cases.
+    """
+    row = conn.execute(
+        """select foundry_reviews from ignite_flow.reconciliation_runs
+           where id = %s and product = 'autopilot' and status = 'done' and report_ready and not es_prueba""",
+        (run_id,),
+    ).fetchone()
+    return row["foundry_reviews"] if row else None
+
+
+def record_review_decision(conn: psycopg.Connection, run_id: str, case_id: str, decision: str, reason: str) -> bool:
+    """Write exactly one human decision per case without changing reconciliation or mirror state.
+
+    Raises:
+        psycopg.Error: Neon could not record the decision.
+    """
+    row = conn.execute(
+        """update ignite_flow.reconciliation_runs
+           set foundry_reviews = jsonb_set(foundry_reviews, array[%s::text, 'decision'],
+               jsonb_build_object('value', %s::text, 'reason', %s::text, 'decided_at', now()), true)
+           where id = %s and product = 'autopilot' and status = 'done' and report_ready and not es_prueba
+             and foundry_reviews ? %s and foundry_reviews->%s::text->'decision' is null
+           returning id""",
+        (case_id, decision, reason, run_id, case_id, case_id),
+    ).fetchone()
+    return row is not None
+
+
+def advisory_history(conn: psycopg.Connection, keys: list[dict[str, Any]], per_case: int) -> list[dict[str, Any]]:
+    """Read bounded prior outcomes for exact invoice documents or exact payment identities.
+
+    Raises:
+        psycopg.Error: Neon could not read the history.
+    """
+    return conn.execute(
+        """select k.case_id, h.outcome, h.finished_on, h.score, h.superseded, h.payment_matches
+           from jsonb_to_recordset(%s) as k(
+               case_id text, invoice_document_id uuid, invoice_sha256 text,
+               payment_document_id uuid, payment_sha256 text, payment_identity text
+           )
+           left join ignite_flow.documents d on d.sha256 = k.invoice_sha256
+           left join ignite_flow.documents p on p.sha256 = k.payment_sha256
+           cross join lateral (
+               select m.outcome, (r.finished_at at time zone 'UTC')::date as finished_on,
+                      m.score, m.superseded_by_run_id is not null as superseded,
+                      coalesce(m.payment_document_id = coalesce(k.payment_document_id, p.id)
+                               and m.payment_identity = k.payment_identity, false) as payment_matches
+               from ignite_flow.reconciliation_matches m
+               join ignite_flow.reconciliation_runs r on r.id = m.run_id
+               where r.product = 'autopilot' and r.status = 'done' and r.report_ready and not r.es_prueba
+                 and m.outcome in ('matched', 'review', 'pending', 'unidentified', 'not_in_registry', 'unusable', 'no_charge')
+                 and (m.invoice_document_id = coalesce(k.invoice_document_id, d.id)
+                      or (m.payment_document_id = coalesce(k.payment_document_id, p.id)
+                          and m.payment_identity = k.payment_identity))
+               order by r.finished_at desc nulls last, m.id desc limit %s
+           ) h""",
+        (Jsonb(keys), per_case),
     ).fetchall()
 
 

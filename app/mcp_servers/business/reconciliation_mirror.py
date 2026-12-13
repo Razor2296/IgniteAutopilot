@@ -2,7 +2,11 @@
 
 import json
 import os
-import struct
+import re
+import subprocess
+import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import psycopg
 from azure.core.exceptions import AzureError
@@ -10,13 +14,9 @@ from azure.identity import AzureCliCredential, ManagedIdentityCredential
 from psycopg.types.json import Jsonb
 
 from backend.core.module_config import module_value
-from backend.core.paths import APP_DIR
+from backend.core.settings import NO_WINDOW
+from mcp_servers.business.reconciliation import DBT_PROJECT, DBT_TIMEOUT_SECONDS, dbt_executable
 from mcp_servers.shared.common import setup_server_logging
-
-try:
-    import pyodbc
-except ImportError:
-    pyodbc = None
 
 logger = setup_server_logging("reconciliation_mirror")
 
@@ -32,9 +32,6 @@ MANAGED_IDENTITY_CLIENT_ENV = "AZURE_CLIENT_ID"
 TOKEN_SCOPE = module_value("reconciliation_mirror", "token_scope")
 """Microsoft Entra scope for Azure SQL."""
 
-TOKEN_ATTRIBUTE = 1256
-"""ODBC SQL_COPT_SS_ACCESS_TOKEN connection attribute."""
-
 BATCH_SIZE = module_value("reconciliation_mirror", "batch_size")
 """Maximum number of completed runs published per pass."""
 
@@ -44,7 +41,16 @@ CONNECT_TIMEOUT = module_value("reconciliation_mirror", "connect_timeout")
 QUERY_TIMEOUT = module_value("reconciliation_mirror", "query_timeout")
 """Timeout in seconds for queries after Azure SQL accepts a connection."""
 
-MIRROR_ERRORS = (psycopg.Error, AzureError) + ((pyodbc.Error,) if pyodbc is not None else ())
+PAYLOAD_CHUNK_SIZE = module_value("reconciliation_mirror", "payload_chunk_size")
+"""Characters per dbt payload environment variable."""
+
+RETRY_DELAY_SECONDS = module_value("reconciliation_mirror", "retry_delay_seconds")
+"""Delay before replaying an idempotent dbt transaction after a driver failure."""
+
+RETRY_SQLSTATES = frozenset(module_value("reconciliation_mirror", "retry_sqlstates"))
+"""Driver states eligible for one immediate publication retry."""
+
+MIRROR_ERRORS = (psycopg.Error, AzureError)
 """Retryable database and authentication failures."""
 
 
@@ -53,112 +59,118 @@ def enabled() -> bool:
     return bool(os.getenv(AZURE_SQL_ENV, "").strip())
 
 
-def _connect_azure() -> "pyodbc.Connection":
-    """Open Azure SQL using managed identity in Azure or the desktop CLI login.
+def publication_failure_log(phase: str, exc: Exception, run_id: str = "") -> tuple[str, ...]:
+    """Build a log entry with the failed phase and database codes without connection details."""
+    state = getattr(exc, "sqlstate", None)
+    if not state and exc.args and isinstance(exc.args[0], str) and re.fullmatch(r"[A-Z0-9]{5}", exc.args[0]):
+        state = exc.args[0]
+    native = re.findall(r"\((-?\d+)\)(?=\s*(?:\(|;|$))", exc.args[1]) if len(exc.args) > 1 and isinstance(exc.args[1], str) else []
+    return ("Azure SQL publication failed: phase=%s run_id=%s exception=%s sqlstate=%s native_codes=%s",
+            phase, run_id or "-", type(exc).__name__, state or "-", ",".join(native) or "-")
 
-    Raises:
-        AzureError: An Entra access token could not be obtained.
-        pyodbc.Error: Azure SQL could not be reached.
-    """
+
+def _azure_dbt_credentials() -> dict[str, str]:
+    """Translate the configured Azure SQL destination and Entra token to the dbt profile."""
+    fields = {key.strip().casefold(): value.strip().strip("{}")
+              for key, value in re.findall(r"([^=;]+)=([^;]+)", os.environ[AZURE_SQL_ENV])}
+    server, _, port = fields["server"].removeprefix("tcp:").partition(",")
     credential = (
         ManagedIdentityCredential(client_id=os.getenv(MANAGED_IDENTITY_CLIENT_ENV) or None)
         if os.getenv(MANAGED_IDENTITY_ENDPOINT_ENV)
         else AzureCliCredential()
     )
     with credential:
-        token = credential.get_token(TOKEN_SCOPE).token.encode("utf-16-le")
-    packed = struct.pack("<I", len(token)) + token
-    azure = pyodbc.connect(os.environ[AZURE_SQL_ENV], attrs_before={TOKEN_ATTRIBUTE: packed}, timeout=CONNECT_TIMEOUT)
-    azure.timeout = QUERY_TIMEOUT
-    return azure
+        token = credential.get_token(TOKEN_SCOPE).token
+    env = {
+        "DBT_AZURE_MIRROR_DRIVER": fields["driver"],
+        "DBT_AZURE_MIRROR_SERVER": server,
+        "DBT_AZURE_MIRROR_DATABASE": fields["database"],
+        "DBT_AZURE_MIRROR_CONNECT_TIMEOUT": str(CONNECT_TIMEOUT),
+        "DBT_AZURE_MIRROR_QUERY_TIMEOUT": str(QUERY_TIMEOUT),
+        "DBT_ENV_SECRET_AZURE_MIRROR_TOKEN": token,
+    }
+    if port:
+        env["DBT_AZURE_MIRROR_PORT"] = port
+    return env
+
+
+def _publish_dbt(stage: str, payload: str, *, retry: bool = True) -> None:
+    """Execute the Azure dbt operation and leave the run pending on any failure.
+
+    Raises:
+        RuntimeError: The Azure dbt target is unavailable or did not commit.
+        AzureError: The Microsoft Entra token could not be obtained.
+    """
+    executable = dbt_executable()
+    if not executable:
+        raise RuntimeError("The Azure SQL mirror requires the dbt executable.")
+    try:
+        env = {**os.environ, **_azure_dbt_credentials()}
+        env["DBT_AZURE_MIRROR_CHUNK_SIZE"] = str(PAYLOAD_CHUNK_SIZE)
+        env["DBT_SEND_ANONYMOUS_USAGE_STATS"] = "false"
+        python = Path(executable).with_name("python.exe" if os.name == "nt" else "python")
+        launcher = DBT_PROJECT / "scripts" / "run_azure_mirror_dbt.py"
+        with TemporaryDirectory(prefix="autopilot-dbt-mirror-") as artifacts:
+            result = subprocess.run(
+                [str(python), str(launcher), "run-operation", "publish_azure_reconciliation_mirror", "--target", "azure_mirror",
+                 "--project-dir", str(DBT_PROJECT), "--profiles-dir", str(DBT_PROJECT),
+                 "--target-path", artifacts, "--log-path", artifacts, "--args", f"stage: {stage}"],
+                env=env, input=payload.encode("utf-8"), capture_output=True, timeout=DBT_TIMEOUT_SECONDS,
+                check=False, creationflags=NO_WINDOW,
+            )
+    except (OSError, KeyError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"The Azure SQL dbt {stage} operation could not complete.") from exc
+    if result.returncode:
+        detail = result.stdout.decode("utf-8", errors="replace")
+        state = re.search(r"\[([A-Z0-9]{5})\]", detail)
+        sqlstate = state[1] if state else "-"
+        logger.warning("Azure SQL dbt operation failed: stage=%s exit_code=%s sqlstate=%s",
+                       stage, result.returncode, sqlstate)
+        if retry and sqlstate in RETRY_SQLSTATES:
+            time.sleep(RETRY_DELAY_SECONDS)
+            _publish_dbt(stage, payload, retry=False)
+            return
+        raise RuntimeError(f"The Azure SQL dbt {stage} operation failed.")
 
 
 def publish_invoice_extractions(neon: psycopg.Connection) -> None:
-    """Publish the two dbt extraction projections in one Azure transaction.
+    """Publish both Neon dbt extraction projections via one Azure dbt transaction.
 
     Raises:
-        OSError: The packaged dbt SQL resources could not be read.
-        RuntimeError: The Azure SQL driver is unavailable.
+        RuntimeError: The dbt operation could not complete.
         psycopg.Error: The Neon export views could not be read.
-        pyodbc.Error: Azure rejected the snapshot.
         AzureError: An Entra access token could not be obtained.
     """
-    if pyodbc is None:
-        raise RuntimeError("Azure SQL extraction publication requires pyodbc.")
     snapshot = neon.execute(
-        """select
-            (select coalesce(jsonb_agg(payload::jsonb order by extraction_id), '[]'::jsonb)
-             from rpt_conciliacion.rpt_azure_invoice_extractions)::text as extractions,
-            (select coalesce(jsonb_agg(to_jsonb(i) order by extraction_id, item_number), '[]'::jsonb)
-             from rpt_conciliacion.rpt_azure_invoice_extraction_items i)::text as items"""
+        """select jsonb_build_object(
+            'extractions', (select coalesce(jsonb_agg(payload::jsonb order by extraction_id), '[]'::jsonb)
+                            from rpt_conciliacion.rpt_azure_invoice_extractions),
+            'items', (select coalesce(jsonb_agg(to_jsonb(i) order by extraction_id, item_number), '[]'::jsonb)
+                      from rpt_conciliacion.rpt_azure_invoice_extraction_items i)
+        )::text as payload"""
     ).fetchone()
-    sql = APP_DIR / "dbt_objects" / "sql" / "conciliacion_pagos"
-    azure = _connect_azure()
-    try:
-        azure.execute((sql / "05_invoice_extraction_mirror.sql").read_text(encoding="utf-8"), snapshot["extractions"])
-        azure.execute((sql / "06_invoice_extraction_items.sql").read_text(encoding="utf-8"), snapshot["items"])
-        azure.commit()
-    finally:
-        azure.close()
-    logger.info("Published and verified the invoice extraction and item snapshots in Azure SQL")
-
-
-def _write_snapshot(cursor, run: dict, is_test: bool) -> None:
-    """Upsert one version and verify the full stored result before committing.
-
-    Raises:
-        RuntimeError: The stored version or its contents do not match the source.
-        ValueError: Azure returned malformed JSON.
-        pyodbc.Error: Azure SQL rejected the snapshot.
-    """
-    outcomes = json.dumps(run["outcomes"], ensure_ascii=False, default=str)
-    version = run["mirror_version"]
-    counters = (run["matched"], run["review"], run["pending"], run["unidentified"])
-    cursor.execute(
-        """update mirror.reconciliation_runs with (updlock, holdlock)
-              set outcomes = ?, mirror_version = ?, matched = ?, review = ?, pending = ?, unidentified = ?
-            where run_id = ? and is_test = ? and mirror_version <= ?;
-           if not exists (select 1 from mirror.reconciliation_runs with (updlock, holdlock) where run_id = ?)
-               insert into mirror.reconciliation_runs
-                   (run_id, finished_at, matched, review, pending, unidentified, outcomes, is_test, mirror_version)
-               values (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-        outcomes, version, *counters, run["id"], is_test, version, run["id"],
-        run["id"], run["finished_at"].isoformat(), *counters, outcomes, is_test, version,
-    )
-    stored = cursor.execute(
-        """select is_test, mirror_version, matched, review, pending, unidentified, outcomes
-           from mirror.reconciliation_runs where run_id = ?""", run["id"],
-    ).fetchone()
-    if (stored is None or tuple(stored[:6]) != (is_test, version, *counters)
-            or json.loads(stored[6]) != json.loads(outcomes)):
-        raise RuntimeError("Azure SQL did not confirm the requested reconciliation snapshot.")
+    _publish_dbt("invoices", snapshot["payload"])
+    logger.info("Published and verified the invoice extraction and item snapshots through Azure dbt")
 
 
 def _commit_snapshots(runs: list[dict], *, is_test: bool) -> None:
-    """Write and verify an Azure batch before allowing the caller to acknowledge it in Neon.
-
-    Raises:
-        RuntimeError: The stored snapshot differs from the source.
-        ValueError: Azure returned malformed JSON.
-        pyodbc.Error: The connection, write, or commit failed.
-        AzureError: The Azure credential could not be obtained.
-    """
-    azure = _connect_azure()
-    try:
-        cursor = azure.cursor()
-        for run in runs:
-            _write_snapshot(cursor, run, is_test=is_test)
-        azure.commit()
-    finally:
-        azure.close()
+    """Ask dbt to write and verify the requested Azure run versions."""
+    payload = json.dumps([{**run, "is_test": is_test} for run in runs], ensure_ascii=True, default=str)
+    _publish_dbt("runs", payload)
 
 
 def publish_test_run(neon: psycopg.Connection, run_id: str) -> bool:
     """Mirror or re-verify one explicitly selected test by its existing run ID."""
-    if pyodbc is None or not enabled():
-        return False
+    return run_id in publish_test_runs(neon, run_id)
+
+
+def publish_test_runs(neon: psycopg.Connection, run_id: str | None = None, *, refresh_extractions: bool = False) -> set[str]:
+    """Publish a saved test or a bounded batch of tests still pending in Neon."""
+    confirmed = set()
+    if not enabled():
+        return confirmed
     try:
-        run = neon.execute(
+        runs = neon.execute(
             """select r.id::text as id, coalesce(r.finished_at, r.started_at) as finished_at,
                       r.matched, r.review, r.pending, r.unidentified, r.mirror_version,
                       coalesce((select jsonb_agg(m.details || jsonb_build_object(
@@ -166,46 +178,58 @@ def publish_test_run(neon: psycopg.Connection, run_id: str) -> bool:
                           'invoice_total', m.invoice_total, 'payment_amount', m.payment_amount
                       ) order by m.id) from ignite_flow.reconciliation_matches m where m.run_id = r.id), '[]'::jsonb) as outcomes
                from ignite_flow.reconciliation_runs r
-               where r.id = %s and r.es_prueba and r.status = 'done' and r.report_ready""",
-            (run_id,),
-        ).fetchone()
-        if run is None:
-            return False
-        _commit_snapshots([run], is_test=True)
-        neon.execute(
-            """update ignite_flow.reconciliation_runs set azure_mirror_pending = false
-               where id = %s and es_prueba and mirror_version = %s""",
-            (run_id, run["mirror_version"]),
-        )
-        return True
-    except (*MIRROR_ERRORS, RuntimeError, ValueError) as exc:
-        logger.warning("Azure SQL test mirror remains pending for %s (%s)", run_id, type(exc).__name__)
-        return False
+               where (r.id = %(id)s or (%(id)s::uuid is null and r.azure_mirror_pending))
+                 and r.es_prueba and r.status = 'done' and r.report_ready
+               order by r.finished_at, r.id limit %(limit)s""",
+            {"id": run_id, "limit": BATCH_SIZE},
+        ).fetchall()
+        if not runs:
+            return confirmed
+        if refresh_extractions:
+            publish_invoice_extractions(neon)
+        _commit_snapshots(runs, is_test=True)
+        for run in runs:
+            acknowledged = neon.execute(
+                """update ignite_flow.reconciliation_runs set azure_mirror_pending = false
+                   where id = %s and es_prueba and mirror_version = %s""",
+                (run["id"], run["mirror_version"]),
+            )
+            if acknowledged.rowcount == 1:
+                confirmed.add(run["id"])
+    except (*MIRROR_ERRORS, OSError, RuntimeError, ValueError) as exc:
+        logger.warning(*publication_failure_log("test_reconciliation_run", exc, run_id or ""))
+    return confirmed
 
 
-def publish_pending(neon: psycopg.Connection, *, refresh_extractions: bool = True) -> None:
+def publish_pending(neon: psycopg.Connection, *, refresh_extractions: bool = True,
+                    priority_run_id: str | None = None) -> set[str]:
     """Publish completed operational snapshots and acknowledge only the versions that committed."""
-    if pyodbc is None:
-        logger.warning("Azure SQL mirror requires the pyodbc desktop dependency")
-        return
+    acknowledged = set()
+    phase = "load_pending_runs"
     try:
         runs = neon.execute(
             """select run_id as id, finished_at, matched, review, pending, unidentified, outcomes, mirror_version
                from rpt_conciliacion.rpt_flow_lotes_publicables
-               order by finished_at, run_id limit %s""", (BATCH_SIZE,),
+               order by (run_id = %s) desc nulls last, finished_at, run_id limit %s""", (priority_run_id, BATCH_SIZE),
         ).fetchall()
         if not runs:
-            return
+            return acknowledged
+        phase = "refresh_extractions"
         if refresh_extractions:
             publish_invoice_extractions(neon)
+        phase = "operational_reconciliation_runs"
         _commit_snapshots(runs, is_test=False)
+        phase = "acknowledge_operational_runs"
         for run in runs:
-            neon.execute(
+            cursor = neon.execute(
                 """update ignite_flow.reconciliation_runs r set azure_mirror_pending = false
                    from rpt_conciliacion.rpt_flow_lotes_publicables pending
                    where r.id = %s and pending.run_id = r.id::text and r.mirror_version = %s and pending.outcomes = %s""",
                 (run["id"], run["mirror_version"], Jsonb(run["outcomes"])),
             )
+            if cursor.rowcount == 1:
+                acknowledged.add(run["id"])
         logger.info("Published %d completed reconciliation run(s) to Azure SQL", len(runs))
     except (*MIRROR_ERRORS, OSError, RuntimeError, ValueError) as exc:
-        logger.warning("Azure SQL reconciliation mirror remains pending (%s)", type(exc).__name__)
+        logger.warning(*publication_failure_log(phase, exc, priority_run_id or ""))
+    return acknowledged

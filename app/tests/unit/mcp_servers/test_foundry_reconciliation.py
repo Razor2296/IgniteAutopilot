@@ -3,7 +3,9 @@
 import json
 import logging
 from datetime import date
+from unittest.mock import Mock
 
+import psycopg
 import pytest
 
 from mcp_servers.business import foundry_reconciliation, reconciliation
@@ -48,6 +50,71 @@ def test_build_cases_minimizes_fields_and_keeps_document_ids_local():
     serialized = json.dumps(payload)
     for private_value in ("invoice-uuid", "payment-uuid", "12345678901234", "20123456789", "bank account"):
         assert private_value not in serialized
+
+
+def test_foundry_receives_matched_and_unmatched_outcomes():
+    """Pending invoices and unidentified payments enter the advice payload independently."""
+    pair = _review_pair()
+    cases = foundry_reconciliation.build_outcome_cases({
+        "matched": [pair], "pending": [pair["invoice"]], "unidentified": [pair["payment"]],
+    }, {})
+
+    by_id = {case["case_id"]: case for case in cases}
+    assert set(by_id) == {"matched-1", "pending-1", "unidentified-1"}
+    assert "payment" not in by_id["pending-1"]
+    assert "invoice" not in by_id["unidentified-1"]
+    assert by_id["matched-1"]["outcome"] == "matched"
+
+
+def test_review_requests_keep_the_dbt_outcome():
+    """Only unresolved outcomes request owner action, even if Foundry suggests a match."""
+    pair = _review_pair()
+    foundry = {"status": "completed", "agent": "advisor", "recommendations": [
+        {"case_id": "review-1", "recommendation": "suggested_match", "next_step": "Check the reference."},
+        {"case_id": "matched-1", "recommendation": "suggested_match", "next_step": "Keep as recorded."},
+    ]}
+
+    requests = foundry_reconciliation.review_requests({"review": [pair], "matched": [pair]}, foundry)
+
+    assert list(requests) == ["review-1"]
+    assert requests["review-1"]["dbt_outcome"] == "review"
+    assert requests["review-1"]["dbt_reasons"] == ["amount", "invoice number"]
+    assert requests["review-1"]["suggestion"]["recommendation"] == "suggested_match"
+
+
+def test_neon_history_attaches_only_minimized_observations(monkeypatch):
+    """The advisor receives historical facts without document or settlement identifiers."""
+    monkeypatch.setenv(foundry_reconciliation.FOUNDRY_REVIEW_ENABLED_ENV, "true")
+    cases = foundry_reconciliation.build_cases([_review_pair()], {"invoice.pdf [inv-id]": "invoice-uuid"})
+    history = Mock(return_value=[{
+        "case_id": "review-1", "outcome": "matched", "finished_on": date(2026, 11, 30),
+        "score": 100, "superseded": True, "payment_matches": False,
+    }])
+    connection = Mock()
+    monkeypatch.setattr(foundry_reconciliation.flow_store, "advisory_history", history)
+
+    foundry_reconciliation.attach_neon_history(cases, connection)
+
+    sent, = foundry_reconciliation._agent_cases(cases)
+    assert sent["neon_history"] == [{
+        "ref": "neon-1", "outcome": "matched", "date": "2026-11-30", "score": 100,
+        "superseded": True, "same_payment": False,
+    }]
+    args = history.call_args.args
+    assert args[0] is connection and args[1][0]["invoice_document_id"] == "invoice-uuid"
+    assert "history_keys" not in sent and "invoice-uuid" not in json.dumps(sent)
+
+
+def test_neon_history_failure_does_not_remove_current_case(monkeypatch):
+    """Connection errors leave the current deterministic evidence available to Foundry."""
+    monkeypatch.setenv(foundry_reconciliation.FOUNDRY_REVIEW_ENABLED_ENV, "true")
+    cases = foundry_reconciliation.build_cases([_review_pair()], {"invoice.pdf [inv-id]": "invoice-uuid"})
+    monkeypatch.setattr(foundry_reconciliation.flow_store, "advisory_history", Mock(side_effect=psycopg.OperationalError))
+
+    foundry_reconciliation.attach_neon_history(cases, Mock())
+
+    assert cases[0]["neon_history_status"] == "unavailable"
+    assert cases[0]["invoice"]["number"] == "FAC-001"
 
 
 def test_synthetic_amount_mismatch_enters_review_and_builds_foundry_case(reconciliation_sql):

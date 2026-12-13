@@ -25,8 +25,18 @@ from backend.core.logging_setup import get_logger
 from backend.core.module_config import module_value
 from backend.core.paths import data_dir
 from backend.core.policy import needs_approval
-from backend.core.schemas import ActivityRecord
+from backend.core.schemas import ActivityRecord, RunNotification, RunState
 from backend.core.settings import database_url, get_settings
+from backend.integrations.notifier import (
+    RECONCILIATION_MODULE,
+    RECONCILIATION_TOOLS,
+    extract_azure_mirror_status,
+    extract_batch_id,
+    extract_document_lines,
+    extract_reconciliation_review_notice,
+    extract_reconciliation_summary,
+    extract_report_paths,
+)
 from backend.tools.mcp_host import NO_OUTPUT, MCPHost, qualify
 from backend.tools.memory import connect
 
@@ -413,9 +423,12 @@ class ScheduledRoutine:
         logger.info("Scheduled routine %s runs for %s", self.key, f"{slot:%Y-%m-%d %H:%M}")
         outputs = []
         batch_id = ""
+        review_output = ""
         for step in self.steps:
             arguments = {"batch_id": batch_id} if batch_id and step.endswith("__reconcile_flow") else {}
             output, succeeded = await self._run_step(step, arguments)
+            if succeeded and step in RECONCILIATION_TOOLS and extract_reconciliation_review_notice(output):
+                review_output = output
             visible_lines = []
             for line in output.splitlines():
                 if line.startswith("AUTOPILOT_BATCH_ID="):
@@ -434,8 +447,21 @@ class ScheduledRoutine:
         self.state.data[self.key] = datetime.now().isoformat()
         self.state.save()
         detail = "\n\n".join(text for text in outputs if text) or tr("schedule_nothing_new")
-        await self.activity.record(ActivityRecord(kind="watcher", title=self.title, detail=detail,
-                                                  meta={"watcher": "schedule", "schedule": self.key, "slot": slot.isoformat()}))
+        notification = None
+        if review_output:
+            summary, metrics = extract_reconciliation_summary(review_output) or ("", {})
+            files = extract_report_paths(review_output)
+            notice = extract_reconciliation_review_notice(review_output)
+            notification = RunNotification(
+                state=RunState.DONE, module=RECONCILIATION_MODULE, task=self.title, answer=notice, summary=summary,
+                metrics=metrics, review_notice=notice, azure_mirror=extract_azure_mirror_status(review_output),
+                documents=extract_document_lines(review_output), batch_id=extract_batch_id(review_output, files),
+                actions=len(outputs), failed_actions=0, files=files,
+            )
+        await self.activity.record(ActivityRecord(
+            kind="run" if notification else "watcher", title=self.title, detail=detail, run_notification=notification,
+            meta={"watcher": "schedule", "schedule": self.key, "slot": slot.isoformat()},
+        ))
         return 1
 
 

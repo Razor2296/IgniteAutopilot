@@ -26,7 +26,7 @@ MODELS = DBT / "models" / "conciliacion_pagos"
 """Payment reconciliation models: erp (SQL Server) and neon (Neon)."""
 
 MACROS = DBT / "macros" / "conciliacion_pagos"
-"""Payment reconciliation macros (ERP keys and stored procedures)."""
+"""Payment reconciliation macros (ERP keys, Neon rules, and the Azure SQL mirror)."""
 
 SEEDS = DBT / "seeds" / "conciliacion_pagos"
 """Payment reconciliation reference data."""
@@ -58,7 +58,8 @@ def test_project_layout():
         assert (SQL / item).is_file(), item
     assert sorted(p.name for p in MACROS.glob("*.sql")) == [
         "crear_llaves_erp.sql", "crear_procedimientos_erp.sql", "estado_negocio.sql",
-        "instalar_reglas_flujo_neon.sql", "registrar_fuentes_e2e_neon.sql",
+        "instalar_reglas_flujo_neon.sql", "publish_azure_reconciliation_mirror.sql",
+        "registrar_fuentes_e2e_neon.sql",
     ]
     assert sorted(p.name for p in SEEDS.glob("*.csv")) == ["criterios_cruce.csv", "palabras_gasto_bancario.csv"]
     assert sorted(p.name for p in MODELS.iterdir() if p.is_dir()) == ["erp", "neon"]

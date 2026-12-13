@@ -78,6 +78,26 @@ async def test_extraction_is_cached_by_hash(env):
 
 
 @pytest.mark.asyncio
+async def test_extraction_refresh_returns_the_new_ignite_id(env, monkeypatch):
+    """An explicit refresh sends the file again and caches the returned Ignite extraction ID."""
+    ws, calls = env
+    path = ws / "factura1.pdf"
+    path.write_bytes(b"%PDF-1 factura")
+    await docs.extract_document(str(path))
+    original_extract = ignite_client.extract
+    extraction_id = "e2556ef0-ac3c-4065-96ad-3b5fd501861d"
+
+    async def extract_with_id(target, template):
+        """Return a fresh result with the API's extraction identifier."""
+        return {**await original_extract(target, template), "extraction_id": extraction_id}
+
+    monkeypatch.setattr(ignite_client, "extract", extract_with_id)
+    assert extraction_id in await docs.extract_document(str(path), refresh=True)
+    assert extraction_id in await docs.extract_document(str(path))
+    assert calls == [(path.name, "Invoice_Standard")] * 2
+
+
+@pytest.mark.asyncio
 async def test_reconcile_payments_refreshes_cached_invoice(env, reconciliation_sql):
     """An explicit reprocessing run calls Ignite again for the same invoice bytes."""
     ws, calls = env

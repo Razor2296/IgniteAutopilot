@@ -4,6 +4,10 @@ import re
 from urllib.parse import unquote, urlparse
 
 
+class UnknownAttachmentTemplate(ValueError):
+    """The attachment needs classification or manual review before extraction."""
+
+
 def event_topic_matches_storage_source(topic: str, storage_account_resource_id: str) -> bool:
     """Return whether an Event Grid topic identifies the configured Storage account source."""
     expected = storage_account_resource_id.strip()
@@ -48,7 +52,7 @@ def template_for_file_name(file_name: str, template_hints: dict[str, list[str]])
     for template, keywords in template_hints.items():
         if any(keyword.casefold().replace("_", " ") in normalized_name for keyword in keywords):
             return template
-    raise ValueError(f"Attachment filename does not identify an extraction template: {file_name}")
+    raise UnknownAttachmentTemplate(f"Attachment filename does not identify an extraction template: {file_name}")
 
 
 def should_start_document_processing(document_status: str, has_retryable_sibling: bool) -> bool:

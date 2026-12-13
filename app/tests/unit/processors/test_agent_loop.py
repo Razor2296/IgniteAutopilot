@@ -160,6 +160,25 @@ async def test_approve_for_me_skips_the_gate(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_foundry_review_always_waits_for_owner_decision(tmp_path):
+    """Approve for me cannot record a human reconciliation decision."""
+    name = "documents__record_reconciliation_review"
+    arguments = {"reconciliation_id": "saved-run", "case_id": "review-1", "decision": "reject", "reason": "Receipt differs."}
+    script = [([tool_use("decision", name, arguments)], "tool_use"), ([text("Recorded.")], "end_turn")]
+    runner, _claude, host = make_runner(tmp_path, script, {name: Risk.DESTRUCTIVE})
+    run = Run("thr_review")
+    task = asyncio.create_task(runner.execute(run, RunRequest(text="Reject review-1 because the receipt differs.", approve_for_me=True)))
+    for _ in range(100):
+        if run.approvals:
+            break
+        await asyncio.sleep(0.01)
+    assert host.calls == []
+    assert run.resolve_approval("decision", True)
+    await task
+    assert host.calls == [(name, arguments)]
+
+
+@pytest.mark.asyncio
 async def test_crash_ends_with_error_and_done(tmp_path):
     """Any exception becomes an error event and the run still finishes."""
     runner, _claude, _host = make_runner(tmp_path, [], {})

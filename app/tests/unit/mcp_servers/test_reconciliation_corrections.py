@@ -177,7 +177,6 @@ async def test_single_invoice_rerun_does_not_record_unrelated_payments(tmp_path,
     monkeypatch.setattr(flow_store, "save_run", save)
     monkeypatch.setattr(flow_store, "close_batch", close)
     monkeypatch.setattr(documents_server, "default_report", lambda *_: tmp_path / "report.xlsx")
-    monkeypatch.setattr(flow_store, "mark_reconciliation_report_ready", events.ready)
     monkeypatch.setattr(documents_server.reconciliation_mirror, "enabled", lambda: True)
     monkeypatch.setattr(documents_server.reconciliation_mirror, "publish_pending", events.mirror)
     conn = reconciliation_sql
@@ -188,12 +187,12 @@ async def test_single_invoice_rerun_does_not_record_unrelated_payments(tmp_path,
     assert settled.call_args.kwargs == {"invoice_document_ids": [invoice_id]}
     _, run, _, matches, completed = save.call_args.args
     assert run["supersede_invoice_document_id"] == invoice_id
-    assert run["report_ready"] is False
+    assert run["report_ready"] is True
+    assert run["report_path"] == str(tmp_path / "report.xlsx")
     assert [(m["outcome"], m["invoice_document_id"]) for m in matches] == [("pending", invoice_id)]
     assert completed == [invoice_id]
     close.assert_not_called()
-    events.ready.assert_called_once_with("correction-run", str(tmp_path / "report.xlsx"))
-    assert [call[0] for call in events.mock_calls] == ["save", "ready", "mirror"]
+    assert [call[0] for call in events.mock_calls] == ["save", "mirror"]
 
 
 def test_save_run_supersedes_old_outcomes_before_inserting_new_ones(monkeypatch):

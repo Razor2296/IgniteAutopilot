@@ -22,7 +22,7 @@ import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from email.message import EmailMessage
-from email.utils import parsedate_to_datetime
+from email.utils import parseaddr, parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 
@@ -81,6 +81,9 @@ IMAGE_SUFFIXES = tuple(module_value("payment_inbox", "image_suffixes"))
 
 OFFICE_SUFFIXES = tuple(module_value("payment_inbox", "office_suffixes"))
 """Attachments validated as Office (zip) packages."""
+
+GENERATED_REPORT_PATTERN = re.compile(module_value("payment_inbox", "generated_report_pattern"), re.IGNORECASE)
+"""Name format of Autopilot's automatically generated reconciliation workbooks."""
 
 PAYMENT_KEYWORDS = tuple(module_value("payment_inbox", "payment_keywords"))
 """Words (accent-insensitive) that make a message or attachment refer to a payment document."""
@@ -156,7 +159,7 @@ def message_attachments(message: EmailMessage) -> list[Attachment]:
     found = []
     for part in message.iter_attachments():
         name = part.get_filename() or ""
-        if not name.lower().endswith(ATTACHMENT_SUFFIXES):
+        if not name.lower().endswith(ATTACHMENT_SUFFIXES) or GENERATED_REPORT_PATTERN.fullmatch(Path(name).name):
             continue
         data = part.get_payload(decode=True) or b""
         found.append(Attachment(name=Path(name).name, mime_type=part.get_content_type(), data=data[: MAX_ATTACHMENT_BYTES + 1]))
@@ -176,7 +179,12 @@ def parse_message(uid: str, raw: bytes) -> InboundMessage:
         uid=uid, message_id=message_id, sender=str(message.get("From", "")), subject=str(message.get("Subject", "")),
         received_at=received, body=plain_body(message), attachments=message_attachments(message),
     )
-    if is_spam(message):
+    settings = get_settings()
+    sender = parseaddr(inbound.sender)[1].casefold()
+    prefix = settings.email_subject_prefix.strip()
+    if sender and sender == settings.smtp_user.casefold() and prefix and inbound.subject.startswith(prefix):
+        inbound.reject_reason = "not_payment"
+    elif is_spam(message):
         inbound.reject_reason = "spam"
     elif not inbound.attachments:
         inbound.reject_reason = "no_attachment"

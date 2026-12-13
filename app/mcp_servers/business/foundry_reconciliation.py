@@ -9,6 +9,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Literal
 
+import psycopg
 from pydantic import BaseModel, Field, ValidationError
 
 try:
@@ -19,6 +20,8 @@ except ImportError:  # The desktop unit-test environment may omit cloud SDKs.
     DefaultAzureCredential = None
 
 from backend.core.module_config import config_text, module_value
+from backend.tools.guardrails import redact_value
+from mcp_servers.business import flow_store, reconciliation
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +36,12 @@ FOUNDRY_REVIEW_ENABLED_ENV = "AUTOPILOT_FOUNDRY_REVIEW_ENABLED"
 
 MAX_CASES = module_value("foundry_reconciliation", "max_cases")
 """Maximum uncertain invoice/payment pairs sent in one model request."""
+
+MAX_DECISION_REASON_CHARS = module_value("foundry_reconciliation", "max_decision_reason_chars")
+"""Maximum length of a human decision reason retained in Neon."""
+
+MAX_HISTORY_PER_CASE = module_value("foundry_reconciliation", "max_history_per_case")
+"""Maximum historical Neon outcomes disclosed for one case."""
 
 MAX_EVIDENCE_ITEMS = module_value("foundry_reconciliation", "max_evidence_items")
 """Maximum evidence or concern statements accepted from the agent or deterministic matcher."""
@@ -76,6 +85,8 @@ class CandidateRecommendation(BaseModel):
     evidence: list[str] = Field(default_factory=list, max_length=MAX_EVIDENCE_ITEMS, description="Short evidence items grounded in supplied fields.")
     concerns: list[str] = Field(default_factory=list, max_length=MAX_EVIDENCE_ITEMS, description="Missing or conflicting evidence requiring a person.")
     explanation: str = Field(default="", max_length=MAX_EXPLANATION_CHARS, description="Concise rationale for a human reviewer.")
+    next_step: str = Field(default="", max_length=MAX_EXPLANATION_CHARS, description="Specific next action for a human reviewer.")
+    history_refs: list[str] = Field(default_factory=list, max_length=MAX_HISTORY_PER_CASE, description="Supplied Neon evidence references used.")
 
 
 class RecommendationResponse(BaseModel):
@@ -84,38 +95,120 @@ class RecommendationResponse(BaseModel):
     recommendations: list[CandidateRecommendation] = Field(description="One advisory for each supplied candidate pair.")
 
 
-def build_cases(review_pairs: list[dict[str, Any]], labels: dict[str, str]) -> list[dict[str, Any]]:
-    """Build a bounded, privacy-minimized Foundry payload from deterministic review pairs."""
-    cases = []
-    for index, pair in enumerate(review_pairs[:MAX_CASES], start=1):
-        invoice = pair.get("invoice")
-        payment = pair.get("payment")
-        if invoice is None or payment is None:
+def outcome_items(result: dict[str, list[Any]]) -> dict[str, dict[str, Any]]:
+    """Index review, matched and unmatched evidence with the same keys used in Excel."""
+    items = {}
+    for outcome in ("review", "pending", "unidentified", "matched"):
+        for index, item in enumerate(result.get(outcome, []), start=1):
+            pair = item if isinstance(item, dict) else {"invoice" if outcome == "pending" else "payment": item}
+            items[f"{outcome}-{index}"] = {**pair, "outcome": outcome}
+    return items
+
+
+def review_requests(result: dict[str, list[Any]], foundry: dict[str, Any]) -> dict[str, Any]:
+    """Select actionable advice and record the dbt outcome that prompted the request."""
+    if foundry.get("status") != "completed":
+        return {}
+    items = outcome_items(result)
+    requests = {}
+    for recommendation in foundry.get("recommendations", []):
+        case_id = recommendation["case_id"]
+        item = items.get(case_id)
+        if not item or item["outcome"] == "matched":
             continue
-        invoice_id = labels.get(str(invoice.source), "")
-        payment_id = labels.get(str(payment.source), "")
-        case_id = f"review-{index}"
-        invoice_number = (invoice.number or "").strip()
-        payment_reference = (payment.reference or "").strip()
-        cases.append({
+        invoice = item.get("invoice")
+        requests[case_id] = {
+            "dbt_outcome": item["outcome"],
+            "dbt_reasons": item.get("reasons", []),
+            "invoice_number": invoice.number if invoice else "",
+            "agent": foundry.get("agent", ""),
+            "suggestion": recommendation,
+        }
+    return redact_value(requests)
+
+
+def build_cases(review_pairs: list[dict[str, Any]], labels: dict[str, str]) -> list[dict[str, Any]]:
+    """Build Foundry cases for callers supplying review pairs."""
+    return build_outcome_cases({"review": review_pairs}, labels)
+
+
+def build_outcome_cases(result: dict[str, list[Any]], labels: dict[str, str]) -> list[dict[str, Any]]:
+    """Build bounded advice inputs, prioritizing unresolved outcomes and sampling matches."""
+    items = outcome_items(result)
+    matched_case = next((key for key, pair in items.items() if pair["outcome"] == "matched"), "")
+    selected = list(items)[:MAX_CASES]
+    if matched_case and matched_case not in selected and MAX_CASES > 1:
+        selected[-1] = matched_case
+    cases = []
+    for case_id in selected:
+        pair = items[case_id]
+        invoice, payment = pair.get("invoice"), pair.get("payment")
+        if invoice is None and payment is None:
+            continue
+        invoice_number = invoice.number.strip() if invoice else ""
+        case = {
             "case_id": case_id,
-            "review_document_id": invoice_id or payment_id,
-            "invoice": {
-                "number": invoice.number[:MAX_FIELD_CHARS],
-                "amount": round(invoice.total, 2),
-                "currency": invoice.currency,
-                "date": invoice.issued.isoformat() if invoice.issued else "",
-                "counterparty": invoice.issuer[:MAX_FIELD_CHARS],
-            },
-            "payment": {
-                "amount": round(payment.amount, 2),
-                "date": payment.paid.isoformat() if payment.paid else "",
-                "reference_contains_invoice_number": bool(invoice_number and invoice_number.casefold() in payment_reference.casefold()),
-            },
+            "outcome": pair["outcome"],
+            "review_document_id": (labels.get(str(invoice.source), "") if invoice else "")
+                                  or (labels.get(str(payment.source), "") if payment else ""),
             "deterministic_score": int(pair.get("score", 0)),
             "deterministic_reasons": [str(reason)[:MAX_FIELD_CHARS] for reason in pair.get("reasons", [])[:MAX_EVIDENCE_ITEMS]],
-        })
+        }
+        case["history_keys"] = {
+            "case_id": case_id,
+            "invoice_document_id": labels.get(str(invoice.source)) if invoice else None,
+            "invoice_sha256": invoice.document_sha if invoice else "",
+            "payment_document_id": labels.get(str(payment.source)) if payment else None,
+            "payment_sha256": payment.document_sha.partition(":")[0] if payment else "",
+            "payment_identity": reconciliation.payment_identity(payment) if payment else "",
+        }
+        if invoice:
+            case["invoice"] = {
+                "number": invoice.number[:MAX_FIELD_CHARS], "amount": round(invoice.total, 2),
+                "currency": invoice.currency, "date": invoice.issued.isoformat() if invoice.issued else "",
+                "counterparty": invoice.issuer[:MAX_FIELD_CHARS],
+            }
+        if payment:
+            case["payment"] = {
+                "amount": round(payment.amount, 2), "currency": payment.currency,
+                "date": payment.paid.isoformat() if payment.paid else "",
+                "reference_contains_invoice_number": bool(invoice_number and invoice_number.casefold() in (payment.reference or "").casefold()),
+            }
+        cases.append(case)
     return cases
+
+
+def attach_neon_history(cases: list[dict[str, Any]], conn: psycopg.Connection | None = None) -> None:
+    """Attach scoped, minimized Neon observations for an operational run."""
+    if not _review_enabled():
+        return
+    by_case = {case["case_id"]: case for case in cases if "history_keys" in case}
+    keys = [case["history_keys"] for case in by_case.values()
+            if any(case["history_keys"][key] for key in ("invoice_document_id", "invoice_sha256", "payment_document_id", "payment_sha256"))]
+    if not keys:
+        return
+    try:
+        if conn is None:
+            with flow_store.connect(read_only=True) as reader:
+                rows = flow_store.advisory_history(reader, keys, MAX_HISTORY_PER_CASE)
+        else:
+            rows = flow_store.advisory_history(conn, keys, MAX_HISTORY_PER_CASE)
+    except (psycopg.Error, RuntimeError) as exc:
+        logger.warning("Foundry advice continues without Neon history (%s)", type(exc).__name__)
+        for case in by_case.values():
+            case["neon_history_status"] = "unavailable"
+        return
+    for case in by_case.values():
+        case["neon_history_status"] = "no_prior_outcomes"
+    for row in rows:
+        case = by_case[row["case_id"]]
+        entries = case.setdefault("neon_history", [])
+        entries.append({
+            "ref": f"neon-{len(entries) + 1}", "outcome": row["outcome"],
+            "date": str(row["finished_on"] or ""), "score": row["score"],
+            "superseded": row["superseded"], "same_payment": row["payment_matches"],
+        })
+        case["neon_history_status"] = "available"
 
 
 def _parse_response(output_text: str, case_ids: set[str]) -> list[dict[str, Any]]:
@@ -141,9 +234,11 @@ def _parse_response(output_text: str, case_ids: set[str]) -> list[dict[str, Any]
                 if isinstance(values, list):
                     item[field] = [value[:MAX_FIELD_CHARS] if isinstance(value, str) else value
                                    for value in values[:MAX_EVIDENCE_ITEMS]]
-            explanation = item.get("explanation")
-            if isinstance(explanation, str):
-                item["explanation"] = explanation[:MAX_EXPLANATION_CHARS]
+            for field in ("explanation", "next_step"):
+                if isinstance(item.get(field), str):
+                    item[field] = item[field][:MAX_EXPLANATION_CHARS]
+            if isinstance(item.get("history_refs"), list):
+                item["history_refs"] = item["history_refs"][:MAX_HISTORY_PER_CASE]
     parsed = RecommendationResponse.model_validate(payload)
     if any(item.case_id not in case_ids for item in parsed.recommendations):
         raise ValueError("Foundry returned an unknown candidate identifier")
@@ -155,7 +250,7 @@ def _parse_response(output_text: str, case_ids: set[str]) -> list[dict[str, Any]
 
 def _agent_cases(cases: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Remove local-only document identifiers before sending cases to Foundry."""
-    return [{key: value for key, value in case.items() if key != "review_document_id"} for case in cases]
+    return [{key: value for key, value in case.items() if key not in ("review_document_id", "history_keys")} for case in cases]
 
 
 def service_metadata() -> dict[str, Any]:
@@ -212,10 +307,18 @@ def review_candidates(cases: list[dict[str, Any]]) -> dict[str, Any]:
             extra_body={"agent_reference": {"name": agent_name, "type": "agent_reference"}},
         )
         recommendations = _parse_response(response.output_text or "", {case["case_id"] for case in cases})
+        paired_ids = {case["case_id"] for case in cases if case.get("invoice") and case.get("payment")}
+        if any(item["recommendation"] == "suggested_match" and item["case_id"] not in paired_ids for item in recommendations):
+            raise ValueError("Foundry suggested a match without evidence for both sides")
+        history_refs = {case["case_id"]: {item["ref"] for item in case.get("neon_history", [])} for case in cases}
+        for item in recommendations:
+            item["history_refs"] = list(dict.fromkeys(ref for ref in item["history_refs"] if ref in history_refs[item["case_id"]]))
         return {
             "status": "completed",
             "agent": agent_name,
             "recommendations": recommendations,
+            "neon_context": {case["case_id"]: {"status": case.get("neon_history_status", "not_requested"),
+                                                   "history": case.get("neon_history", [])} for case in cases},
             "generated_at": datetime.now(timezone.utc).isoformat(),
         }
     except (ValidationError, ValueError, OSError) as exc:
@@ -251,12 +354,18 @@ def results_by_document(cases: list[dict[str, Any]], result: dict[str, Any]) -> 
         document_id = str(case.get("review_document_id") or "")
         if not document_id:
             continue
-        grouped[document_id] = {
+        record = grouped.setdefault(document_id, {
             "status": result.get("status", "error"),
             "agent": result.get("agent", ""),
             "generated_at": result.get("generated_at", datetime.now(timezone.utc).isoformat()),
-            "recommendations": [recommendations[case["case_id"]]] if case.get("case_id") in recommendations else [],
-        }
+            "recommendations": [],
+            "neon_context": {},
+        })
+        if case["case_id"] in recommendations:
+            record["recommendations"].append(recommendations[case["case_id"]])
+        context = result.get("neon_context", {}).get(case["case_id"])
+        if context:
+            record["neon_context"][case["case_id"]] = context
         if result.get("error"):
             grouped[document_id]["error"] = str(result["error"])
     return grouped

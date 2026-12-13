@@ -17,7 +17,7 @@ import httpx
 import psycopg
 from azure.identity import DefaultAzureCredential
 from azure.storage.blob import BlobServiceClient
-from event_contract import should_start_document_processing, template_for_file_name, validate_blob_event
+from event_contract import UnknownAttachmentTemplate, should_start_document_processing, template_for_file_name, validate_blob_event
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from ubl_invoice import extract_ubl_invoice
@@ -451,12 +451,12 @@ def _claim_recovery_document(event_id: str, metadata: dict[str, str]) -> bool:
         return False
 
 
-def _record_failure(event_id: str, error: str) -> None:
-    """Record a failed delivery for timer recovery without persisting document contents."""
+def _record_failure(event_id: str, error: str, *, terminal: bool = False) -> None:
+    """Record a failed delivery for retry or manual review."""
     with psycopg.connect(_required(DATABASE_URL_ENV)) as conn:
         conn.execute(
-            """update ignite_flow.event_deliveries set status='failed', error=%s where event_id=%s and status <> 'completed'""",
-            (error[:1000], event_id),
+            """update ignite_flow.event_deliveries set status=%s, error=%s where event_id=%s and status <> 'completed'""",
+            ("dead_lettered" if terminal else "failed", error[:1000], event_id),
         )
 
 
@@ -523,6 +523,9 @@ def process_blob_created(event: func.EventGridEvent) -> None:
         result = _extract(content, file_name, template)
         completed = _persist(event, blob_name, metadata, result)
         logger.info("Blob event %s processed=%s bytes=%d", event_id, completed, len(content))
+    except UnknownAttachmentTemplate as exc:
+        logger.warning("Blob event %s needs manual template review", event_id)
+        _record_failure(event_id, str(exc), terminal=True)
     except Exception as exc:
         logger.exception("Blob event %s failed", event_id)
         try:
@@ -552,6 +555,9 @@ def recover_stalled_events(timer: func.TimerRequest) -> None:
                 event_type=row["event_type"], event_time=row["event_time"],
             )
             _persist(event_data, row["blob_name"], metadata, result)
+        except UnknownAttachmentTemplate as exc:
+            logger.warning("Recovery event %s needs manual template review", row["event_id"])
+            _record_failure(row["event_id"], str(exc), terminal=True)
         except Exception as exc:
             logger.exception("Recovery of event %s failed", row["event_id"])
             try:

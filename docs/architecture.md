@@ -8,6 +8,16 @@ registrada y lo que cambia algo importante pide tu aprobación.
 > Fuente de verdad: el código en `app/` y los skills `.agents/skills/autopilot-core` y `autopilot-coding`.
 > El flujo event-driven de pagos (Gmail → Blob → Event Grid → Function → Ignite API/Neon) se detalla en [payment-event-flow.md](payment-event-flow.md).
 
+## Responsabilidades por componente
+
+| Componente | Responsabilidad |
+|---|---|
+| Ignite API | Extrae los campos y la evidencia de los documentos. |
+| dbt | Aplica las reglas de negocio, calcula los resultados deterministas y publica las réplicas de Azure SQL. |
+| Azure AI Foundry | Un agente por caso de uso interpreta los resultados de dbt y propone recomendaciones y próximos pasos al usuario. El usuario puede aprobar o rechazar una sugerencia con un motivo. |
+| Neon | Almacena las extracciones, resultados, historial y decisiones, y aporta contexto de solo lectura para RAG. |
+| Azure SQL | Almacena las réplicas verificadas de los resultados y las extracciones para su consulta y uso en reportes. |
+
 ## 🎨 Leyenda de colores (igual en todos los diagramas)
 
 | Color | Significa | Ejemplos |
@@ -40,10 +50,13 @@ flowchart LR
     end
 
     subgraph AZ["☁️ Azure"]
+        apim["🚪 API Management<br/>entrada externa de MCP"]:::nube
         cloud["☁️ Nodo en la nube<br/>Container App ignite-autopilot<br/>escala 0–1"]:::nube
+        advisor["🤖 Foundry<br/>recomendaciones y siguientes pasos"]:::nube
         kv[("🔐 Key Vault")]:::seguridad
         igniteapi["📄 Ignite API<br/>extracción de documentos"]:::ignite
         foundry["🤖 Azure OpenAI"]:::externo
+        azuresql[("🗄️ Azure SQL<br/>réplicas verificadas")]:::datos
     end
 
     subgraph EXT["🌍 Servicios externos"]
@@ -58,10 +71,11 @@ flowchart LR
     window -- "puente Python + token" --> engine
     engine -- "stdio" --> localmcp
     engine -- "MCP por HTTP + token" --> cloud
+    apim -- "clientes externos" --> cloud
     engine --> llms & foundry
     engine -- "secretos" --> kv
-    localmcp --> erp & defender & neon & gmail & igniteapi
-    cloud --> gmail & igniteapi & neon
+    localmcp --> erp & defender & neon & gmail & igniteapi & advisor & azuresql
+    cloud --> gmail & igniteapi & neon & advisor & azuresql
     cloud -- "Key Vault refs" --> kv
     igniteapi --> neon
     chat -- "solo lectura" --> neon
@@ -77,6 +91,11 @@ flowchart LR
     style AZ fill:#F7F4FC,stroke:#5E35B1,stroke-width:2px
     style EXT fill:#FFF8F5,stroke:#F4511E,stroke-width:2px
 ```
+
+API Management es la puerta externa del MCP. El registro de escritorio de este repositorio llama
+directo a la Container App en `/mcp/documents`; no cambia el despliegue. Gmail, Blob, Event Grid y la
+Function siguen su camino interno, sin pasar por API Management. El escritorio manda a dbt el cruce y
+a Foundry solo la recomendación. Azure SQL recibe la réplica verificada.
 
 ---
 
@@ -240,6 +259,7 @@ sequenceDiagram
     end
     box rgb(237,231,246) Nube (Azure)
         participant D as ☁️ Flujo de pagos
+        participant FY as 🤖 Foundry
     end
     box rgb(251,233,231) Externos
         participant GM as 📧 Gmail
@@ -248,6 +268,7 @@ sequenceDiagram
     end
     box rgb(224,242,241) Datos
         participant N as 🐘 Neon ignite_flow
+        participant AZ as 🗄️ Azure SQL
     end
 
     Note over WM: 03:00 · 08:00 · 12:00 · 16:00 · 19:00 · 00:00<br/>o "concilia ahora"
@@ -267,15 +288,21 @@ sequenceDiagram
         WM->>DL: conciliar
         DL->>N: documentos extraídos
         DL->>ERP: facturas y egresos del ERP (vistas rpt)
-        DL->>DL: puntaje fijo: monto 50 · n° 35 · proveedor 10 · fecha 5
-        DL->>N: guarda corrida y cruces
+        DL->>DL: dbt aplica las reglas y decide el cruce
+        DL->>N: guarda la corrida y el resultado de dbt
+        DL->>AZ: publica la réplica verificada
+        DL->>FY: resultado de dbt e historial acotado de Neon
+        FY-->>DL: recomendación y siguiente paso
+        DL->>N: registra aprobar o rechazar, con motivo y hora
         DL-->>WM: resumen + Excel en tu PC
     end
-    Note over WM,N: 💬 Ignite Chat lee la última conciliación de Neon
+    Note over WM,N: La decisión no cambia el resultado de dbt ni ejecuta la sugerencia.<br/>Un cambio de cruce vuelve a dbt. Ignite Chat solo lee Neon.
 ```
 
 Si la PC estuvo apagada a una hora programada, la corrida se hace una sola vez al prenderla. Cada paso se reintenta
-hasta 3 veces (por ejemplo, mientras la nube despierta).
+hasta 3 veces (por ejemplo, mientras la nube despierta). El detalle de Blob, Event Grid y la Function está en
+[payment-event-flow.md](payment-event-flow.md): el archivo limpio se guarda por hash y los metadatos llevan el
+documento de Neon.
 
 ### 📄 Ciclo de vida de un documento
 

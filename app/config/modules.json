@@ -3,7 +3,10 @@
     "token_scope": "https://database.windows.net/.default",
     "batch_size": 10,
     "connect_timeout": 90,
-    "query_timeout": 15
+    "query_timeout": 15,
+    "payload_chunk_size": 3000,
+    "retry_delay_seconds": 2,
+    "retry_sqlstates": ["08S01", "40001", "HY000", "HYT00", "HYT01"]
   },
   "activity": {
     "activity_list_limit": 200
@@ -140,6 +143,8 @@
       "bank"
     ],
     "document_line_pattern": "(?m)^(?:✔|🔎|⏳|❓|🏦|⚠|∅|☑)\\s+.+$",
+    "azure_mirror_pattern": "(?m)^AUTOPILOT_AZURE_MIRROR=(confirmed|pending)$",
+    "reconciliation_review_pattern": "(?m)^AUTOPILOT_REVIEW_REQUEST=(.+)$",
     "document_accents": {
       "✔": "matched",
       "☑": "matched",
@@ -151,10 +156,10 @@
       "∅": "pending"
     },
     "document_card_patterns": {
-      "matched": "(?is)^✔\\s+(?P<id>\\S+)\\s+\\((?P<amount>[^)]+)\\).*?(?:↔\\s+(?:pago|payment)\\s+(?P<paid>[^\\s]+)\\s+(?:del|on)\\s+(?P<date>\\S+))?(?:\\s+\\[(?P<meta>[^\\]]+)\\])?",
-      "review": "(?is)^🔎\\s+(?:Revisar|Review):\\s+(?P<id>\\S+)\\s+\\((?P<amount>[^)]+)\\).*?(?:pago|payment)\\s+(?P<paid>[^\\s]+).*?(?:del|on)\\s+(?P<date>\\S+).*?(?:\\[(?P<meta>[^\\]]+)\\])?",
+      "matched": "(?is)^✔\\s+(?P<id>\\S+)\\s+\\((?P<amount>[\\d.,-]+)(?:\\s+(?P<currency>[A-Z]{3}))?\\)(?:\\s+↔\\s+(?:pago|payment)\\s+(?P<paid>[\\d.,-]+(?:\\s+[A-Z]{3})?)\\s+(?:del|on)\\s+(?P<date>\\S+))?(?:\\s+\\[(?P<meta>[^\\]]+)\\])?",
+      "review": "(?is)^🔎\\s+(?:Revisar|Review):\\s+(?P<id>\\S+)\\s+\\((?P<amount>[\\d.,-]+)(?:\\s+(?P<currency>[A-Z]{3}))?\\)\\s+↔\\s+(?:pago|payment)\\s+(?P<paid>[\\d.,-]+(?:\\s+[A-Z]{3})?)\\s+(?:del|on)\\s+(?P<date>\\S+)(?:\\s+\\[(?P<meta>[^\\]]+)\\])?",
       "pending": "(?is)^⏳\\s+(?:Pendiente|Pending):\\s+(?P<id>\\S+)\\s+·\\s+(?P<detail>.+?)\\s+·\\s+(?P<amount>[\\d.,]+)\\s*(?P<currency>[A-Za-z]+)?",
-      "unidentified": "(?is)^❓\\s+(?:Sin identificar|Unidentified):\\s+(?P<amount>[\\d.,]+)\\s+(?:del|on)\\s+(?P<date>\\S+)\\s+·\\s+(?P<id>\\S+)\\s+·\\s+(?P<source>.+)"
+      "unidentified": "(?is)^❓\\s+(?:Sin identificar|Unidentified):\\s+(?P<amount>[\\d.,-]+)(?:\\s+(?P<currency>[A-Z]{3}))?\\s+(?:del|on)\\s+(?P<date>\\S+)\\s+·\\s+(?P<id>\\S+)\\s+·\\s+(?P<source>.+)"
     },
     "kpi_metric_keys": [
       "matched",
@@ -163,7 +168,6 @@
       "unidentified"
     ],
     "attachment_cid_domain": "ignite.autopilot",
-    "default_currency": "PEN",
     "month_names": {
       "en": [
         "Jan",
@@ -317,6 +321,7 @@
     ]
   },
   "agent": {
+    "owner_decision_tools": ["documents__record_reconciliation_review"],
     "history_max_messages": 60,
     "recall_limit": 4,
     "preview_chars": 600,
@@ -749,12 +754,14 @@
   },
   "foundry_reconciliation": {
     "max_cases": 20,
+    "max_decision_reason_chars": 600,
+    "max_history_per_case": 3,
     "max_evidence_items": 8,
     "max_field_chars": 200,
     "max_case_id_chars": 80,
     "max_explanation_chars": 1200,
     "timeout_seconds": 45,
-    "max_output_tokens": 1400,
+    "max_output_tokens": 5000,
     "service_name": "foundry_reconciliation_agent",
     "service_sku": "PromptAgent",
     "auth_method": "DefaultAzureCredential"
@@ -842,6 +849,7 @@
     ]
   },
   "payment_inbox": {
+    "generated_report_pattern": "^(?:conciliacion|reconciliation)_\\d{8}_\\d{6}_\\d{6}\\.xlsx$",
     "imap_timeout_seconds": 30,
     "max_messages_per_run": 25,
     "max_attachment_bytes": 26214400,

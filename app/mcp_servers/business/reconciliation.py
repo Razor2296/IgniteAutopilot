@@ -533,17 +533,23 @@ def reconcile(invoices: list[Invoice], payments: list[Payment], tolerance: float
     return result
 
 
+def dbt_executable() -> str | None:
+    """Find the installed dbt CLI on PATH or in the Windows application environment."""
+    executable = shutil.which("dbt")
+    if not executable and os.name == "nt":
+        local = Path(os.getenv(LOCAL_APPDATA_ENV) or Path.home()) / DATA_FOLDER_NAME / "dbt-venv" / "Scripts" / "dbt.exe"
+        if local.is_file():
+            return str(local)
+    return executable
+
+
 def _run_dbt_model(request_id: str) -> None:
     """Run only the request model, with separate artifacts for concurrent invocations.
 
     Raises:
         RuntimeError: dbt is absent, is unconfigured, or cannot complete the request.
     """
-    executable = shutil.which("dbt")
-    if not executable and os.name == "nt":
-        local = Path(os.getenv(LOCAL_APPDATA_ENV) or Path.home()) / DATA_FOLDER_NAME / "dbt-venv" / "Scripts" / "dbt.exe"
-        if local.is_file():
-            executable = str(local)
+    executable = dbt_executable()
     url = database_url()
     if not executable or not url:
         raise RuntimeError("The reconciliation dbt executable or Neon connection is unavailable.")
