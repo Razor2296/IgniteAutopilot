@@ -50,7 +50,6 @@ flowchart LR
     end
 
     subgraph AZ["☁️ Azure"]
-        apim["🚪 API Management<br/>entrada externa de MCP"]:::nube
         cloud["☁️ Nodo en la nube<br/>Container App ignite-autopilot<br/>escala 0–1"]:::nube
         advisor["🤖 Foundry<br/>recomendaciones y siguientes pasos"]:::nube
         kv[("🔐 Key Vault")]:::seguridad
@@ -71,7 +70,6 @@ flowchart LR
     window -- "puente Python + token" --> engine
     engine -- "stdio" --> localmcp
     engine -- "MCP por HTTP + token" --> cloud
-    apim -- "clientes externos" --> cloud
     engine --> llms & foundry
     engine -- "secretos" --> kv
     localmcp --> erp & defender & neon & gmail & igniteapi & advisor & azuresql
@@ -92,10 +90,9 @@ flowchart LR
     style EXT fill:#FFF8F5,stroke:#F4511E,stroke-width:2px
 ```
 
-API Management es la puerta externa del MCP. El registro de escritorio de este repositorio llama
-directo a la Container App en `/mcp/documents`; no cambia el despliegue. Gmail, Blob, Event Grid y la
-Function siguen su camino interno, sin pasar por API Management. El escritorio manda a dbt el cruce y
-a Foundry solo la recomendación. Azure SQL recibe la réplica verificada.
+El registro de escritorio llama directo a la Container App en `/mcp/documents`. Gmail, Blob, Event Grid
+y la Function siguen su camino interno. El escritorio manda a dbt el cruce y a Foundry solo la
+recomendación. Azure SQL recibe la réplica verificada.
 
 ---
 

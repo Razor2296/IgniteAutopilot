@@ -57,3 +57,16 @@ The owner can ask Autopilot to open the run or specify the run, case, approve or
 decision requires the normal owner approval card even if the task uses Approve for me. The reason is redacted and
 the decision is recorded once with its timestamp. Approval acknowledges the suggestion and does not execute it.
 Synthetic tests never create owner decision requests.
+
+## Evaluation
+
+The POC evaluation (2026-12-12) sent three synthetic cases to `ignite-reconciliation-advisor` through
+`review_candidates`: a match, an amount mismatch on the same invoice reference, and an unidentified payment. Each
+answer was checked for the expected recommendation, an explanation of the dbt outcome, a concrete next step, amounts
+taken only from the supplied evidence, and no invented history references. All 15 checks passed:
+
+| Case | dbt outcome | Advice | Confidence |
+| --- | --- | --- | --- |
+| Match | matched | `suggested_match` | 0.95 |
+| Amount mismatch | review | `review` (partial payment or deduction) | 0.40 |
+| Unidentified payment | unidentified | `review` (find remittance and candidate invoices) | 0.35 |
