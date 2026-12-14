@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Create or update the ignite-autopilot Container App (headless engine) after the CI image build.
 # Pulls the image and reads Key Vault secrets with the user-assigned identity id-ignite-autopilot
-# (AcrPull on the registry, Key Vault Secrets User on kvigniteautopilot); no registry password on the app.
+# (AcrPull on the registry, Key Vault Secrets User on kvigniteautopilot,
+# Foundry roles from app/config on the configured project); no registry password on the app.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -114,6 +115,58 @@ else
   az_retry az containerapp update -g "${RESOURCE_GROUP}" -n "${CONTAINER_APP_NAME}" \
     --image "${IMAGE}" "${RESOURCES[@]}" --set-env-vars "${ENV_VARS[@]}" --revision-suffix "${SUFFIX}" -o none
 fi
+
+# The review call uses this identity. Project, scope, and role ids come from app/config.
+PRINCIPAL_ID="$(az identity show --ids "${IDENTITY_ID}" --query principalId -o tsv)"
+CONFIG_DIR="${SCRIPT_DIR}/../../app/config"
+ENDPOINT="$(sed -n 's/^AUTOPILOT_FOUNDRY_PROJECT_ENDPOINT=//p' "${CONFIG_DIR}/autopilot.env")"
+ACCOUNT_NAME="${ENDPOINT#https://}"
+ACCOUNT_NAME="${ACCOUNT_NAME%%.*}"
+PROJECT_NAME="${ENDPOINT##*/}"
+if [ -z "${ACCOUNT_NAME}" ] || [ -z "${PROJECT_NAME}" ] || [ "${ACCOUNT_NAME}" = "${ENDPOINT}" ]; then
+  echo "::error::AUTOPILOT_FOUNDRY_PROJECT_ENDPOINT is missing from app/config/autopilot.env"
+  exit 1
+fi
+ROLE_FILE="$(mktemp)"
+SCOPE_FILE="$(mktemp)"
+trap 'rm -f "${ROLE_FILE}" "${SCOPE_FILE}"' EXIT
+python3 -c 'import json, sys
+from pathlib import Path
+modules = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["foundry_reconciliation"]
+roles = modules["required_role_definitions"]
+template = str(modules["role_scope_template"]).strip()
+if not roles or not template:
+    raise SystemExit("Foundry role configuration is incomplete")
+ids = []
+for item in roles:
+    role_id = str(item.get("id") or "").strip()
+    if not role_id:
+        raise SystemExit("A Foundry role definition is missing its id")
+    ids.append(role_id)
+Path(sys.argv[2]).write_text("\n".join(ids) + "\n", encoding="utf-8")
+Path(sys.argv[3]).write_text(template, encoding="utf-8")' \
+  "${CONFIG_DIR}/modules.json" "${ROLE_FILE}" "${SCOPE_FILE}"
+PROJECT_SCOPE="$(tr -d '\r' < "${SCOPE_FILE}")"
+PROJECT_SCOPE="${PROJECT_SCOPE//\{subscription\}/${AZURE_SUBSCRIPTION_ID}}"
+PROJECT_SCOPE="${PROJECT_SCOPE//\{resource_group\}/${RESOURCE_GROUP}}"
+PROJECT_SCOPE="${PROJECT_SCOPE//\{account\}/${ACCOUNT_NAME}}"
+PROJECT_SCOPE="${PROJECT_SCOPE//\{project\}/${PROJECT_NAME}}"
+if [[ "${PROJECT_SCOPE}" == *"{"* ]] || [ ! -s "${ROLE_FILE}" ]; then
+  echo "::error::Foundry role configuration could not be applied"
+  exit 1
+fi
+while IFS= read -r ROLE_ID; do
+  [ -n "${ROLE_ID}" ] || continue
+  EXISTING="$(az role assignment list --assignee-object-id "${PRINCIPAL_ID}" --role "${ROLE_ID}" --scope "${PROJECT_SCOPE}" --query "length(@)" -o tsv)"
+  if [ "${EXISTING}" = "0" ]; then
+    az_retry az role assignment create \
+      --assignee-object-id "${PRINCIPAL_ID}" \
+      --assignee-principal-type ServicePrincipal \
+      --role "${ROLE_ID}" \
+      --scope "${PROJECT_SCOPE}" \
+      -o none
+  fi
+done < "${ROLE_FILE}"
 
 FQDN="$(az containerapp show -g "${RESOURCE_GROUP}" -n "${CONTAINER_APP_NAME}" --query properties.configuration.ingress.fqdn -o tsv)"
 echo "Waiting for https://${FQDN}/health ..."

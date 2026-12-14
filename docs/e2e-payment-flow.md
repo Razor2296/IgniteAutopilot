@@ -109,8 +109,8 @@ extraction export views before deploying desktop or MCP writers.
    running through the selected window; this schedule is not a Function timer.
 7. The dedicated Prompt agent `ignite-reconciliation-advisor` is available in Foundry project `juliancuray-7914` with its
    current model deployment. The reconciliation instruction and bounded case payload are sent for each review request
-   by Autopilot. The Azure CLI user signed in on the desktop
-   can invoke that agent (Foundry Agent Consumer on the agent scope).
+   by Autopilot. `scripts/ci/deploy-autopilot-aca.sh` grants the Container App identity `foundry_reconciliation.required_role_definitions` on the project in `AUTOPILOT_FOUNDRY_PROJECT_ENDPOINT`. The Azure CLI user signed in on the desktop
+   needs that same project access.
 8. Set `AUTOPILOT_FOUNDRY_REVIEW_ENABLED=true` in the local Autopilot user `.env` before starting Autopilot. The
    versioned default stays `false`; restart the engine so the local MCP documents server loads the override. This
    scheduled reconciliation calls Foundry locally, using the signed-in desktop identity.

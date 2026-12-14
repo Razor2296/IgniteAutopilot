@@ -70,6 +70,12 @@ SERVICE_SKU = module_value("foundry_reconciliation", "service_sku")
 AUTH_METHOD = module_value("foundry_reconciliation", "auth_method")
 """Authentication mechanism used to connect to the Foundry project."""
 
+REQUIRED_ROLE_DEFINITIONS = tuple(module_value("foundry_reconciliation", "required_role_definitions"))
+"""Name and Azure role definition id for each data-plane role on the reconciliation project."""
+
+ROLE_SCOPE_TEMPLATE = module_value("foundry_reconciliation", "role_scope_template")
+"""Azure scope pattern for those roles. Account and project come from the Foundry endpoint."""
+
 REQUEST_PROMPT = config_text("prompts/foundry_reconciliation_request.md")
 """User message format sent to the configured existing Foundry agent."""
 
@@ -265,6 +271,8 @@ def service_metadata() -> dict[str, Any]:
             "project_endpoint": os.getenv(PROJECT_ENDPOINT_ENV, "").strip(),
             "agent": os.getenv(AGENT_NAME_ENV, "").strip(),
             "authentication": AUTH_METHOD,
+            "required_roles": [item["name"] for item in REQUIRED_ROLE_DEFINITIONS],
+            "role_scope_template": ROLE_SCOPE_TEMPLATE,
             "advisory_only": True,
             "enabled": os.getenv(FOUNDRY_REVIEW_ENABLED_ENV, "false").strip().lower() in {"1", "true", "yes", "on"},
         },
