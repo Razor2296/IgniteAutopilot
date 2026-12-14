@@ -73,15 +73,23 @@ def test_remote_mode_moves_the_payment_intake_to_the_cloud(monkeypatch):
     assert payments["tool_timeout_seconds"] < 240, "Container Apps ingress cuts requests at 240 s"
     assert payments["retry_tools"] == ["process_payment_inbox"], "only the idempotent inbox pass may auto-retry after reconnect"
     assert "watch" not in payments, "the intake runs only at the scheduled times or on demand (owner decision 2026-11-11)"
-    assert documents["exclude_tools"] == ["process_payment_inbox"]
+    assert documents["exclude_tools"] == [
+        "process_payment_inbox", "publish_reconciliation_mirrors", "retry_reconciliation_test_mirror",
+    ]
     assert [w["tool"] for w in documents["watch"]] == ["process_inbox", "contracts_due"]
     schedule = settings.load_mcp_registry()["schedules"]["payment_reconciliation"]
-    assert schedule["steps"] == ["payments__process_payment_inbox", "documents__reconcile_flow"], "cloud intake first, then the PC reconciles"
+    assert schedule["steps"] == [
+        "payments__process_payment_inbox", "documents__reconcile_flow", "mirror__publish_reconciliation_mirrors",
+    ], "cloud intake, PC reconcile, then cloud dashboard publish"
     assert schedule["at"] == "reconcile_times" and schedule["catch_up"] is True
+    mirror = servers["mirror"]
+    assert mirror["transport"] == "http" and mirror["url"] == "{cloud}/mcp/documents"
+    assert mirror["tools"] == ["publish_reconciliation_mirrors", "retry_reconciliation_test_mirror"]
+    assert mirror["retry_tools"] == ["publish_reconciliation_mirrors", "retry_reconciliation_test_mirror"]
     desktop = json.loads((APP_DIR / "config" / "mcp_servers.json").read_text(encoding="utf-8"))["servers"]["documents"]
     strip = lambda entry: {k: v for k, v in entry.items() if k not in ("watch", "exclude_tools")}  # noqa: E731
     assert strip(documents) == strip(desktop)
-    assert {k: v for k, v in servers.items() if k not in ("payments", "documents")} == {
+    assert {k: v for k, v in servers.items() if k not in ("payments", "documents", "mirror")} == {
         k: v for k, v in json.loads((APP_DIR / "config" / "mcp_servers.json").read_text(encoding="utf-8"))["servers"].items() if k != "documents"}
 
 

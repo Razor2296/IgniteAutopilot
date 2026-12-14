@@ -925,6 +925,11 @@ def mirror_reconciliation_test(run_id: str, *, diagnose: bool = False, language:
             logger.warning("Azure SQL reporting disabled for test %s", run_id)
             raise ToolError(text["sync_unavailable"])
         return False
+    if not reconciliation_mirror.publishes_locally():
+        if diagnose:
+            logger.warning("Azure SQL publication for test %s must run on the cloud node", run_id)
+            raise ToolError(text["sync_use_cloud"])
+        return False
     try:
         with flow_store.connect() as conn:
             if diagnose:
@@ -942,6 +947,15 @@ def mirror_reconciliation_test(run_id: str, *, diagnose: bool = False, language:
         if diagnose and isinstance(exc, reconciliation_mirror.MirrorConfigurationError):
             raise ToolError(text["sync_unavailable"]) from exc
         return False
+
+
+def publish_pending_mirrors(run_id: str | None = None) -> set[str]:
+    """Publish pending operational runs from the cloud node only."""
+    if not reconciliation_mirror.publishes_locally():
+        return set()
+    with flow_store.connect() as conn:
+        reconciliation_mirror.publish_invoice_extractions(conn)
+        return reconciliation_mirror.publish_pending(conn, priority_run_id=run_id, refresh_extractions=False)
 
 
 async def reconcile_payment_test(label: str, invoices: list[str], payments: list[str], output_path: str, tolerance: float | None,
@@ -1032,6 +1046,34 @@ async def reconcile_payment_test(label: str, invoices: list[str], payments: list
         raise ToolError(f"{text['test_save_error']} {reference}") from exc
     visible = "\n".join(line for line in proposal.splitlines() if not line.startswith(text["report"].split("{", 1)[0]))
     return f"{visible}\n{text['test_awaiting_approval']}\nAUTOPILOT_AWAITING_APPROVAL=true\nAUTOPILOT_RECONCILIATION_ID={run_id}"
+
+
+@server.tool(annotations=REVERSIBLE_WRITE)
+async def publish_reconciliation_mirrors(run_id: str = "", language: str = "") -> str:
+    """Publish pending Neon results to the Azure SQL dashboard from the cloud node. Use es or en.
+
+    Call after a desktop reconciliation left the dashboard pending. Optional run_id prioritizes one run.
+    Does not repeat matching or change payments.
+    """
+    text = REPORT_TEXT[report_language(language)]
+    if not reconciliation_mirror.publishes_locally():
+        raise ToolError(text["sync_use_cloud"])
+    target = None
+    if run_id.strip():
+        try:
+            target = str(uuid.UUID(run_id.strip()))
+        except ValueError as exc:
+            raise ToolError(text["sync_invalid"]) from exc
+    try:
+        confirmed = await asyncio.to_thread(publish_pending_mirrors, target)
+    except (*reconciliation_mirror.MIRROR_ERRORS, OSError, RuntimeError, ValueError) as exc:
+        logger.warning(*reconciliation_mirror.publication_failure_log("publish_reconciliation_mirrors", exc, target or ""))
+        raise ToolError(text["sync_retry_failed"]) from exc
+    if target and target not in confirmed:
+        raise ToolError(text["sync_retry_failed"])
+    if not confirmed:
+        return text["sync_nothing_pending"]
+    return text["sync_publish_ok"].format(count=len(confirmed))
 
 
 @server.tool(annotations=REVERSIBLE_WRITE)

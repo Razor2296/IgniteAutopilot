@@ -27,9 +27,11 @@ async def test_warmup_once_per_active_run(monkeypatch):
     wake = Mock()
     monkeypatch.setattr(reconciliation_mirror, "_wake_database", wake)
     monkeypatch.setattr(reconciliation_mirror, "enabled", lambda: False)
+    monkeypatch.setattr(reconciliation_mirror, "publishes_locally", lambda: False)
     async with reconciliation_mirror.readiness_scope():
         reconciliation_mirror.start_warmup()
     monkeypatch.setattr(reconciliation_mirror, "enabled", lambda: True)
+    monkeypatch.setattr(reconciliation_mirror, "publishes_locally", lambda: True)
     async with reconciliation_mirror.readiness_scope():
         await reconciliation_mirror.wait_for_warmup()
     wake.assert_not_called()
@@ -274,6 +276,7 @@ async def test_retry_validates_saved_test_before_publishing(monkeypatch):
     history = Mock(return_value=[{"is_test": False}])
     monkeypatch.setattr(flow_store, "reconciliation_history", history)
     monkeypatch.setattr(reconciliation_mirror, "enabled", lambda: True)
+    monkeypatch.setattr(reconciliation_mirror, "publishes_locally", lambda: True)
     refresh = Mock()
     monkeypatch.setattr(reconciliation_mirror, "publish_invoice_extractions", refresh)
     monkeypatch.setattr(reconciliation_mirror, "publish_test_run", Mock(side_effect=[False, True]))
@@ -343,6 +346,7 @@ async def test_failed_export_never_queues_or_mirrors_a_saved_test(test_inputs, m
 def test_azure_retry_acknowledges_only_after_commit(monkeypatch):
     """The same run ID is retried if commit succeeds but Neon acknowledgment fails."""
     monkeypatch.setattr(reconciliation_mirror, "enabled", lambda: True)
+    monkeypatch.setattr(reconciliation_mirror, "publishes_locally", lambda: True)
     run_id = "49955d5d-12fc-4c28-9983-a52ffaa5ccaa"
     run = {"id": run_id, "finished_at": datetime(2025, 10, 3),
            "matched": 1, "review": 0, "pending": 0, "unidentified": 0, "mirror_version": 1, "outcomes": [{"outcome": "matched"}]}
@@ -415,6 +419,7 @@ def test_azure_mirror_uses_dbt_virtual_environment(monkeypatch, tmp_path):
 def test_incomplete_reporting_settings_preserve_saved_test(monkeypatch, executable):
     """Isolate missing dbt from invalid settings without relying on a local installation."""
     monkeypatch.setattr(reconciliation_mirror, "dbt_executable", lambda: executable)
+    monkeypatch.setattr(reconciliation_mirror, "publishes_locally", lambda: True)
     monkeypatch.setenv(reconciliation_mirror.AZURE_SQL_ENV, "Server=private-host")
     expected = "Incomplete Azure SQL" if executable else "requires the dbt executable"
     with pytest.raises(reconciliation_mirror.MirrorConfigurationError, match=expected):
@@ -431,6 +436,7 @@ def test_incomplete_reporting_settings_preserve_saved_test(monkeypatch, executab
 def test_missing_dbt_adapter_is_reported_on_explicit_retry(monkeypatch):
     """dbt-sqlserver reports an absent optional dependency in stdout with no SQLSTATE."""
     monkeypatch.setattr(reconciliation_mirror, "enabled", lambda: True)
+    monkeypatch.setattr(reconciliation_mirror, "publishes_locally", lambda: True)
     monkeypatch.setattr(reconciliation_mirror, "dbt_executable", lambda: "dbt")
     monkeypatch.setattr(reconciliation_mirror, "_azure_dbt_credentials", lambda: {})
     monkeypatch.setattr(flow_store, "connect", MagicMock())
@@ -442,6 +448,16 @@ def test_missing_dbt_adapter_is_reported_on_explicit_retry(monkeypatch):
     with pytest.raises(ToolError, match="reporting service") as error:
         documents_server.mirror_reconciliation_test("test", diagnose=True, language="en")
     assert "pyodbc" not in str(error.value)
+
+
+def test_desktop_defers_azure_publish_to_the_cloud_node(monkeypatch):
+    """Without managed identity, the PC leaves the dashboard pending for the cloud publisher."""
+    monkeypatch.setattr(reconciliation_mirror, "enabled", lambda: True)
+    monkeypatch.setattr(reconciliation_mirror, "publishes_locally", lambda: False)
+    assert documents_server.mirror_reconciliation_test("test") is False
+    with pytest.raises(ToolError, match="cloud node"):
+        documents_server.mirror_reconciliation_test("test", diagnose=True, language="en")
+    assert reconciliation_mirror.publish_pending(Mock()) == set()
 
 
 def test_azure_dbt_retries_driver_failure_once(monkeypatch):
@@ -462,6 +478,7 @@ def test_operational_mirror_keeps_run_pending_when_extraction_refresh_fails(monk
     """A failed extraction refresh leaves the run eligible for publication retry."""
     refresh = Mock(side_effect=RuntimeError("extraction publication failed"))
     commit = Mock()
+    monkeypatch.setattr(reconciliation_mirror, "publishes_locally", lambda: True)
     monkeypatch.setattr(reconciliation_mirror, "publish_invoice_extractions", refresh)
     monkeypatch.setattr(reconciliation_mirror, "_commit_snapshots", commit)
     neon = Mock()
@@ -477,6 +494,7 @@ def test_operational_mirror_keeps_run_pending_when_extraction_refresh_fails(monk
 def test_operational_mirror_updates_a_superseded_run_in_place(monkeypatch):
     """An existing Azure run receives replacement metadata and acknowledges the published snapshot."""
     events = Mock()
+    monkeypatch.setattr(reconciliation_mirror, "publishes_locally", lambda: True)
     monkeypatch.setattr(reconciliation_mirror, "_publish_dbt", events.dbt)
     monkeypatch.setattr(reconciliation_mirror, "publish_invoice_extractions", events.refresh)
     run = {"id": "49955d5d-12fc-4c28-9983-a52ffaa5ccaa", "finished_at": datetime(2025, 10, 3),

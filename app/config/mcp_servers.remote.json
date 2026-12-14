@@ -7,7 +7,7 @@
       "args": ["-m", "mcp_servers.business.documents_server"],
       "cwd": "{app}",
       "tool_timeout_seconds": 900,
-      "exclude_tools": ["process_payment_inbox"],
+      "exclude_tools": ["process_payment_inbox", "publish_reconciliation_mirrors", "retry_reconciliation_test_mirror"],
       "env": {
         "AUTOPILOT_RECONCILIATION_AZURE_SQL": "{env:AUTOPILOT_RECONCILIATION_AZURE_SQL}",
         "IGNITE_API_URL": "https://ignite-autopilot-apim.azure-api.net/ignite",
@@ -43,15 +43,27 @@
       "tools": ["process_payment_inbox"],
       "tool_timeout_seconds": 239,
       "retry_tools": ["process_payment_inbox"]
+    },
+    "mirror": {
+      "title": "Panel Azure SQL (nube)",
+      "transport": "http",
+      "url": "{cloud}/mcp/documents",
+      "headers": {
+        "X-Autopilot-Token": "{secret:AUTOPILOT_CLOUD_TOKEN}",
+        "Ocp-Apim-Subscription-Key": "{secret:AUTOPILOT_APIM_AUTOPILOT_KEY}"
+      },
+      "tools": ["publish_reconciliation_mirrors", "retry_reconciliation_test_mirror"],
+      "tool_timeout_seconds": 239,
+      "retry_tools": ["publish_reconciliation_mirrors", "retry_reconciliation_test_mirror"]
     }
   },
   "schedules": {
     "payment_reconciliation": {
-      "title": "Conciliación programada (nube: Gmail → Ignite API; PC: conciliación)",
-      "description": "A las horas de AUTOPILOT_RECONCILE_TIMES despierta la nube para leer los correos nuevos con adjuntos (descarta spam, dañados, con virus o que no son de pago) y extraerlos con Ignite API, y luego concilia en tu PC contra tus fuentes locales; si la PC estaba apagada, lo hace al prenderla.",
+      "title": "Conciliación programada (nube: Gmail → Ignite API; PC: conciliación; nube: panel)",
+      "description": "A las horas de AUTOPILOT_RECONCILE_TIMES despierta la nube para leer los correos nuevos con adjuntos (descarta spam, dañados, con virus o que no son de pago) y extraerlos con Ignite API, concilia en tu PC contra tus fuentes locales y publica el panel desde la nube (identidad administrada); si la PC estaba apagada, lo hace al prenderla.",
       "at": "reconcile_times",
       "catch_up": true,
-      "steps": ["payments__process_payment_inbox", "documents__reconcile_flow"]
+      "steps": ["payments__process_payment_inbox", "documents__reconcile_flow", "mirror__publish_reconciliation_mirrors"]
     }
   }
 }

@@ -77,8 +77,18 @@ class MissingMirrorDriver(MirrorConfigurationError):
 
 
 def enabled() -> bool:
-    """Whether this desktop is configured to publish reconciliation runs."""
+    """Whether Azure SQL reporting is configured for this product environment."""
     return bool(os.getenv(AZURE_SQL_ENV, "").strip())
+
+
+def publishes_locally() -> bool:
+    """True only on the cloud node, which authenticates to Azure SQL with managed identity.
+
+    Desktop and remote-mode PCs keep the connection string for configuration detection but must
+    not open Azure SQL themselves: home IPs change and the POC firewall allows Azure services only.
+    Those runtimes leave `azure_mirror_pending` and call `publish_reconciliation_mirrors` on the cloud.
+    """
+    return enabled() and bool(os.getenv(MANAGED_IDENTITY_ENDPOINT_ENV, "").strip())
 
 
 def _wake_database() -> None:
@@ -117,7 +127,7 @@ async def readiness_scope():
 
 def start_warmup() -> None:
     """Overlap connection startup with extraction without waking SQL on empty polls."""
-    if enabled() and _warmup.get() is None:
+    if publishes_locally() and _warmup.get() is None:
         _warmup.set(asyncio.create_task(asyncio.to_thread(_wake_database)))
 
 
@@ -244,7 +254,7 @@ def publish_test_run(neon: psycopg.Connection, run_id: str) -> bool:
 def publish_test_runs(neon: psycopg.Connection, run_id: str | None = None, *, refresh_extractions: bool = False) -> set[str]:
     """Publish a saved test or a bounded batch of tests still pending in Neon."""
     confirmed = set()
-    if not enabled():
+    if not publishes_locally():
         return confirmed
     try:
         runs = neon.execute(
@@ -282,6 +292,8 @@ def publish_pending(neon: psycopg.Connection, *, refresh_extractions: bool = Tru
                     priority_run_id: str | None = None) -> set[str]:
     """Publish completed operational snapshots and acknowledge only the versions that committed."""
     acknowledged = set()
+    if not publishes_locally():
+        return acknowledged
     phase = "load_pending_runs"
     try:
         runs = neon.execute(
