@@ -42,12 +42,11 @@ def main(argv: list[str] | None = None) -> int:
             raise RuntimeError("Azure SQL publication must run on the cloud node with managed identity.")
         confirmed: set[str] = set()
         with flow_store.connect() as neon:
-            reconciliation_mirror.publish_invoice_extractions(neon)
             for run_id in targets:
-                confirmed |= reconciliation_mirror.publish_pending(
-                    neon, run_id=run_id, refresh_extractions=False, raise_on_error=True,
+                confirmed |= reconciliation_mirror.publish_pending(neon, run_id=run_id, raise_on_error=True)
+                confirmed |= reconciliation_mirror.publish_test_runs(
+                    neon, run_id=run_id, refresh_extractions=True, raise_on_error=True,
                 )
-                confirmed |= reconciliation_mirror.publish_test_runs(neon, run_id=run_id, raise_on_error=True)
         if not confirmed:
             logger.info("Empty mirror queue for run id(s): %s", ", ".join(targets))
             return EXIT_EMPTY

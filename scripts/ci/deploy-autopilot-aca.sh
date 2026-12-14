@@ -29,8 +29,8 @@ IDENTITY_CLIENT_ID="$(az identity show --ids "${IDENTITY_ID}" --query clientId -
 
 # "ENV_NAME:KV-SECRET-NAME" — required first, then optional (bound only when present in Key Vault).
 REQUIRED=("AUTOPILOT_ENGINE_TOKEN:AUTOPILOT-ENGINE-TOKEN" "AUTOPILOT_APIM_IGNITE_KEY:AUTOPILOT-APIM-IGNITE-KEY")
+REQUIRED+=("AUTOPILOT_APPROVAL_OWNERS:AUTOPILOT-APPROVAL-OWNERS")
 OPTIONAL=(
-  "AUTOPILOT_APPROVAL_OWNERS:AUTOPILOT-APPROVAL-OWNERS"
   "ANTHROPIC_API_KEY:ANTHROPIC-API-KEY"
   "GEMINI_API_KEY:GEMINI-API-KEY"
   "AZURE_OPENAI_API_KEY:AZURE-OPENAI-API-KEY"
@@ -64,11 +64,7 @@ for pair in "${OPTIONAL[@]}"; do
   if az keyvault secret show --vault-name "${KEY_VAULT_NAME}" --name "${pair##*:}" -o none 2>/dev/null; then
     bind "${pair}"
   else
-    if [[ "${pair%%:*}" == "AUTOPILOT_APPROVAL_OWNERS" ]]; then
-      echo "NOTE: ${KEY_VAULT_NAME}/${pair##*:} not found — hosted decide_task approvals fail closed until Julian stores AUTOPILOT-APPROVAL-OWNERS (see docs/owner-approvals-provisioning.md)."
-    else
-      echo "NOTE: ${KEY_VAULT_NAME}/${pair##*:} not found — ${pair%%:*} stays unset."
-    fi
+    echo "NOTE: ${KEY_VAULT_NAME}/${pair##*:} not found — ${pair%%:*} stays unset."
   fi
 done
 

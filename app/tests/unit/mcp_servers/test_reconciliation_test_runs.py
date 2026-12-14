@@ -395,9 +395,47 @@ def test_invoice_extractions_are_sent_to_one_dbt_operation(monkeypatch):
     payload = '{"extractions": [], "items": []}'
     neon.execute.return_value.fetchone.return_value = {"payload": payload}
 
-    reconciliation_mirror.publish_invoice_extractions(neon)
+    run_id = str(uuid.uuid4())
+    reconciliation_mirror.publish_invoice_extractions(neon, run_id)
+    assert neon.execute.call_args.args[1] == (run_id,)
 
     publish.assert_called_once_with("invoices", payload)
+
+
+def test_named_run_excludes_unrelated_invoices_and_items(reconciliation_dsn, monkeypatch):
+    """Exercise the real projection query with two invoices and only one approved link.
+
+    Raises:
+        psycopg.Error: The disposable PostgreSQL fixture could not execute the query.
+    """
+    run_id, selected, other = (str(uuid.uuid4()) for _ in range(3))
+    publish = Mock()
+    monkeypatch.setattr(reconciliation_mirror, "_publish_dbt", publish)
+    with psycopg.connect(reconciliation_dsn, row_factory=dict_row) as db:
+        try:
+            flow_store.ensure_schema(db)
+            monkeypatch.setattr(flow_store, "connect", lambda: nullcontext(db))
+            db.execute("create temporary table rpt_azure_invoice_extractions (extraction_id uuid, payload text)")
+            db.execute("create temporary table rpt_azure_invoice_extraction_items (extraction_id uuid, item_number int)")
+            for key in (selected, other):
+                db.execute("insert into rpt_azure_invoice_extractions values (%s, %s)", (key, json.dumps({"id": key})))
+                db.execute("insert into rpt_azure_invoice_extraction_items values (%s, 1)", (key,))
+            neon = Mock()
+            neon.execute.side_effect = lambda query, args: db.execute(query.replace("rpt_conciliacion.", "pg_temp."), args)
+            flow_store.start_reconciliation_test(run_id, "Scoped", [], "hash")
+            inputs = [{"ignite_extraction_id": selected}]
+            flow_store.stage_reconciliation_test(run_id, [], inputs, "report.xlsx")
+            reconciliation_mirror.publish_invoice_extractions(neon, run_id)
+            publish.assert_not_called()
+            flow_store.finish_reconciliation_test(run_id, "completed", [], actor="owner", invoice_inputs=inputs,
+                                                  report_path="report.xlsx", reason="Checked")
+            reconciliation_mirror.publish_invoice_extractions(neon, run_id)
+            reconciliation_mirror.publish_invoice_extractions(neon, str(uuid.uuid4()))
+            publish.assert_called_once()
+            payload = json.loads(publish.call_args.args[1])
+            assert payload == {"extractions": [{"id": selected}], "items": [{"extraction_id": selected, "item_number": 1}]}
+        finally:
+            db.rollback()
 
 
 def test_azure_mirror_uses_dbt_virtual_environment(monkeypatch, tmp_path):
@@ -523,8 +561,27 @@ def test_operational_mirror_updates_a_superseded_run_in_place(monkeypatch):
 
     assert [call[0] for call in events.mock_calls] == ["neon", "neon().fetchall", "refresh", "dbt", "neon"]
     assert neon.execute.call_args_list[0].args[1][0] == run["id"]
+    events.refresh.assert_called_once_with(neon, run["id"])
     stage, payload = events.dbt.call_args.args
     assert stage == "runs" and json.loads(payload)[0]["outcomes"] == run["outcomes"]
+
+
+@pytest.mark.asyncio
+async def test_dashboard_retry_confirms_only_a_saved_operational_success(monkeypatch):
+    """A lost first response can be recovered without republishing an empty queue."""
+    target = str(uuid.uuid4())
+    row = {"status": "done", "report_ready": True, "is_test": False, "azure_mirror_pending": False}
+    monkeypatch.setattr(flow_store, "connect", MagicMock())
+    monkeypatch.setattr(flow_store, "reconciliation_history", Mock(return_value=[row]))
+    monkeypatch.setattr(reconciliation_mirror, "publishes_locally", lambda: True)
+    monkeypatch.setattr(reconciliation_mirror, "publish_pending", Mock(return_value=set()))
+    result = await documents_server.publish_reconciliation_mirrors(target, language="en")
+    assert "AUTOPILOT_AZURE_MIRROR=confirmed" in result
+    row["azure_mirror_pending"] = True
+    with pytest.raises(ToolError, match="synchronization failed"):
+        await documents_server.publish_reconciliation_mirrors(target, language="en")
+    row["is_test"] = True
+    assert "confirmed" not in await documents_server.publish_reconciliation_mirrors(target, language="en")
 
 
 @pytest.mark.asyncio

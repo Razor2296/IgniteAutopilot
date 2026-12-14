@@ -112,6 +112,7 @@ def test_the_cloud_image_serves_the_intake_around_the_clock():
     assert "--min-replicas 0" in aca and "--max-replicas 1" in aca
     assert "--min-replicas 1" not in aca and "--memory 2.0Gi" in aca
     assert "AUTOPILOT_RUNTIME_MODE=local" in aca
+    assert "AUTOPILOT_APPROVAL_OWNERS:AUTOPILOT-APPROVAL-OWNERS" in aca.split("OPTIONAL=(")[0]
     assert '"${RESOURCES[@]}" --set-env-vars' in aca, "updates apply the same scale settings"
     cloudrun = (root / "scripts" / "ci" / "deploy-autopilot-cloudrun.sh").read_text(encoding="utf-8")
     assert "AUTOPILOT_RUNTIME_MODE=local" in cloudrun
@@ -407,7 +408,10 @@ def test_cursor_and_example_mcp_clients_source_owner_token_from_env():
     root = APP_DIR.parent
     cursor = json.loads((root / ".cursor" / "mcp.json").read_text(encoding="utf-8"))
     example = json.loads((root / "docs" / "mcp-clients" / "cursor-ignite-chat.mcp.example.json").read_text(encoding="utf-8"))
+    assert cursor["mcpServers"] == example["mcpServers"]
     for config in (cursor, example):
+        assert config["mcpServers"]["ignite-autopilot"]["url"].endswith(".azure-api.net/autopilot/mcp/agent")
+        assert config["mcpServers"]["ignite-autopilot"]["headers"]["Ocp-Apim-Subscription-Key"] == "${env:AUTOPILOT_APIM_AUTOPILOT_KEY}"
         headers = config["mcpServers"]["ignite-autopilot"]["headers"]
         assert headers["X-Autopilot-Token"].startswith("${env:")
         assert headers["X-Autopilot-Owner-Token"] == "${env:AUTOPILOT_OWNER_TOKEN}"

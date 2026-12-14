@@ -20,13 +20,7 @@ Store/rotate with the hidden prompt (value never on a command line):
 .\scripts\Set-AutopilotSecret.ps1 -Name AUTOPILOT-APPROVAL-OWNERS
 ```
 
-Or recover a one-time plaintext delivery secret (if an agent created one) **without pasting it into chat**:
-
-```powershell
-az keyvault secret show --vault-name kvigniteautopilot --name AUTOPILOT-OWNER-CREDENTIAL-JULIAN-ONCE --query value -o tsv
-# Put that value only in your password manager / AUTOPILOT_OWNER_TOKEN env, then delete the one-time secret:
-az keyvault secret delete --vault-name kvigniteautopilot --name AUTOPILOT-OWNER-CREDENTIAL-JULIAN-ONCE
-```
+Generate and store each credential in the reviewer's password manager. Only the digest belongs in the owner map. Never print a credential to a terminal. If a temporary copy was used, verify the digest and confirm secure delivery with the reviewer before removing that copy.
 
 Confirm metadata only (do not print values):
 
@@ -51,10 +45,10 @@ API: `ignite-autopilot-apim` / `autopilot` (path `/autopilot`). Canonical policy
 
 | Client | Config |
 | --- | --- |
-| Cursor | `.cursor/mcp.json` — `X-Autopilot-Token` ← `${env:AUTOPILOT_MCP_AUTH}`, `X-Autopilot-Owner-Token` ← `${env:AUTOPILOT_OWNER_TOKEN}` |
+| Cursor / APIM | `.cursor/mcp.json` uses `AUTOPILOT_MCP_AUTH`, `AUTOPILOT_OWNER_TOKEN` and `AUTOPILOT_APIM_AUTOPILOT_KEY`. |
 | Ignite Chat / APIM URL | `docs/mcp-clients/cursor-ignite-chat.mcp.example.json` — same headers + `Ocp-Apim-Subscription-Key` ← `${env:AUTOPILOT_APIM_AUTOPILOT_KEY}` |
 
-Set those environment variables on the machine that runs the client. Never commit values.
+Inject these three variables into the client process from a trusted secret store. Restart the client after configuration. Check that it discovers `decide_task` at the APIM endpoint. Do not fall back to a direct container URL. Never commit values.
 
 ## 4. Durable pending proposals
 

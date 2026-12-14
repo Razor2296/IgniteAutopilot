@@ -426,20 +426,26 @@ class ScheduledRoutine:
         batch_id = ""
         reconciliation_id = ""
         review_output = ""
+        publication = ""
+        failed_actions = 0
         for step in self.steps:
+            publishing = step.endswith("__publish_reconciliation_mirrors")
             arguments: dict[str, Any] = {}
             if batch_id and step.endswith("__reconcile_flow"):
                 arguments["batch_id"] = batch_id
-            elif "publish_reconciliation_mirrors" in step:
+            elif publishing:
                 if not reconciliation_id:
                     logger.info("Scheduled mirror skipped: no AUTOPILOT_RECONCILIATION_ID from earlier steps")
                     continue
                 arguments["run_id"] = reconciliation_id
             output, succeeded = await self._run_step(step, arguments)
-            if succeeded and step in RECONCILIATION_TOOLS and (
-                extract_reconciliation_review_notice(output) or extract_pending_steps(output) or extract_azure_mirror_status(output) == "pending"
-            ):
-                review_output = output
+            if publishing:
+                publication = extract_azure_mirror_status(output) if succeeded else "pending"
+            elif succeeded and step in RECONCILIATION_TOOLS:
+                reconciliation_id = ""
+                publication = ""
+                review_output = output if (extract_reconciliation_review_notice(output) or extract_pending_steps(output)
+                                           or extract_azure_mirror_status(output) == "pending") else ""
             visible_lines = []
             for line in output.splitlines():
                 if line.startswith("AUTOPILOT_BATCH_ID="):
@@ -448,17 +454,19 @@ class ScheduledRoutine:
                     except ValueError:
                         logger.warning("Scheduled intake returned an invalid batch identifier")
                     continue
-                if line.startswith("AUTOPILOT_RECONCILIATION_ID="):
+                if not publishing and step in RECONCILIATION_TOOLS and line.startswith("AUTOPILOT_RECONCILIATION_ID="):
                     try:
                         reconciliation_id = str(uuid.UUID(line.partition("=")[2].strip()))
                     except ValueError:
                         logger.warning("Scheduled reconciliation returned an invalid run identifier")
                     continue
-                visible_lines.append(line)
+                if not line.startswith("AUTOPILOT_"):
+                    visible_lines.append(line)
             visible_output = "\n".join(visible_lines)
             if visible_output:
                 outputs.append(visible_output)
             if not succeeded:
+                failed_actions += 1
                 logger.error("Scheduled routine %s stopped after required step %s failed", self.key, step)
                 break
         self.state.data[self.key] = datetime.now().isoformat()
@@ -469,12 +477,15 @@ class ScheduledRoutine:
             summary, metrics = extract_reconciliation_summary(review_output) or ("", {})
             files = extract_report_paths(review_output)
             notice = extract_reconciliation_review_notice(review_output)
+            pending = extract_pending_steps(review_output)
+            if publication == "confirmed":
+                pending = [step for step in pending if step != "azure"]
             notification = RunNotification(
                 state=RunState.DONE, module=RECONCILIATION_MODULE, task=self.title, answer=notice, summary=summary,
-                metrics=metrics, review_notice=notice, azure_mirror=extract_azure_mirror_status(review_output),
-                pending_steps=extract_pending_steps(review_output),
+                metrics=metrics, review_notice=notice, azure_mirror=publication or extract_azure_mirror_status(review_output),
+                pending_steps=pending,
                 documents=extract_document_lines(review_output), batch_id=extract_batch_id(review_output, files),
-                actions=len(outputs), failed_actions=0, files=files,
+                actions=len(outputs), failed_actions=failed_actions, files=files,
             )
         await self.activity.record(ActivityRecord(
             kind="run" if notification else "watcher", title=self.title, detail=detail, run_notification=notification,

@@ -220,7 +220,7 @@ def _publish_dbt(stage: str, payload: str, *, retry: bool = True) -> None:
         raise RuntimeError(f"The Azure SQL dbt {stage} operation failed.")
 
 
-def publish_invoice_extractions(neon: psycopg.Connection) -> None:
+def publish_invoice_extractions(neon: psycopg.Connection, run_id: str) -> None:
     """Publish both Neon dbt extraction projections via one Azure dbt transaction.
 
     Raises:
@@ -229,15 +229,39 @@ def publish_invoice_extractions(neon: psycopg.Connection) -> None:
         AzureError: An Entra access token could not be obtained.
     """
     snapshot = neon.execute(
-        """select jsonb_build_object(
-            'extractions', (select coalesce(jsonb_agg(payload::jsonb order by extraction_id), '[]'::jsonb)
-                            from rpt_conciliacion.rpt_azure_invoice_extractions),
-            'items', (select coalesce(jsonb_agg(to_jsonb(i) order by extraction_id, item_number), '[]'::jsonb)
-                      from rpt_conciliacion.rpt_azure_invoice_extraction_items i)
-        )::text as payload"""
+        """with target as (
+               select id, case when es_prueba then summary::jsonb->'invoice_inputs' end as inputs
+               from ignite_flow.reconciliation_runs
+               where id = %s::uuid and product = 'autopilot' and status = 'done' and report_ready
+           ), linked as (
+               select x.ignite_extraction_id::text as ref
+               from target t join ignite_flow.reconciliation_matches m on m.run_id = t.id
+               join ignite_flow.extractions x on x.document_id = m.invoice_document_id
+               union
+               select m.details->>'ignite_extraction_id'
+               from target t join ignite_flow.reconciliation_matches m on m.run_id = t.id
+               union
+               select entry->>'ignite_extraction_id' from target t
+               cross join lateral jsonb_array_elements(
+                   case when jsonb_typeof(t.inputs) = 'array' then t.inputs else '[]'::jsonb end
+               ) entry
+           ), invoices as (
+               select e.extraction_id, e.payload from rpt_conciliacion.rpt_azure_invoice_extractions e
+               join linked on linked.ref = e.extraction_id::text
+           )
+           select jsonb_build_object(
+               'extractions', (select jsonb_agg(payload::jsonb order by extraction_id) from invoices),
+               'items', (select coalesce(jsonb_agg(to_jsonb(i) order by i.extraction_id, i.item_number), '[]'::jsonb)
+                         from rpt_conciliacion.rpt_azure_invoice_extraction_items i
+                         join invoices e on e.extraction_id = i.extraction_id)
+           )::text as payload where exists (select 1 from invoices)""",
+        (run_id,),
     ).fetchone()
+    if not snapshot:
+        logger.info("No linked invoice extractions for run %s", run_id)
+        return
     _publish_dbt("invoices", snapshot["payload"])
-    logger.info("Published and verified the invoice extraction and item snapshots through Azure dbt")
+    logger.info("Published and verified invoice extractions and items for run %s", run_id)
 
 
 def _commit_snapshots(runs: list[dict], *, is_test: bool) -> None:
@@ -275,7 +299,7 @@ def publish_test_runs(neon: psycopg.Connection, run_id: str | None = None, *, re
         if not runs:
             return confirmed
         if refresh_extractions:
-            publish_invoice_extractions(neon)
+            publish_invoice_extractions(neon, run_id)
         _commit_snapshots(runs, is_test=True)
         for run in runs:
             acknowledged = neon.execute(
@@ -318,7 +342,7 @@ def publish_pending(neon: psycopg.Connection, *, refresh_extractions: bool = Tru
             return acknowledged
         phase = "refresh_extractions"
         if refresh_extractions:
-            publish_invoice_extractions(neon)
+            publish_invoice_extractions(neon, target)
         phase = "operational_reconciliation_runs"
         _commit_snapshots(runs, is_test=False)
         phase = "acknowledge_operational_runs"
@@ -331,6 +355,8 @@ def publish_pending(neon: psycopg.Connection, *, refresh_extractions: bool = Tru
             )
             if cursor.rowcount == 1:
                 acknowledged.add(run["id"])
+        if target not in acknowledged:
+            raise RuntimeError("The saved version changed before publication was acknowledged.")
         logger.info("Published reconciliation run %s to Azure SQL", target)
     except (*MIRROR_ERRORS, OSError, RuntimeError, ValueError) as exc:
         logger.warning(*publication_failure_log(phase, exc, target))
