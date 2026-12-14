@@ -68,6 +68,14 @@ MIRROR_ERRORS = (psycopg.Error, AzureError)
 """Retryable database and authentication failures."""
 
 
+class MirrorConfigurationError(RuntimeError):
+    """The reporting runtime needs configuration or dependency repair."""
+
+
+class MissingMirrorDriver(MirrorConfigurationError):
+    """The isolated dbt runtime cannot load the SQL Server Python adapter."""
+
+
 def enabled() -> bool:
     """Whether this desktop is configured to publish reconciliation runs."""
     return bool(os.getenv(AZURE_SQL_ENV, "").strip())
@@ -134,6 +142,8 @@ def _azure_dbt_credentials() -> dict[str, str]:
     """Translate the configured Azure SQL destination and Entra token to the dbt profile."""
     fields = {key.strip().casefold(): value.strip().strip("{}")
               for key, value in re.findall(r"([^=;]+)=([^;]+)", os.environ[AZURE_SQL_ENV])}
+    if not all(fields.get(key) for key in ("server", "driver", "database")):
+        raise MirrorConfigurationError("Incomplete Azure SQL reporting connection settings")
     server, _, port = fields["server"].removeprefix("tcp:").partition(",")
     credential = (
         ManagedIdentityCredential(client_id=os.getenv(MANAGED_IDENTITY_CLIENT_ENV) or None)
@@ -183,6 +193,10 @@ def _publish_dbt(stage: str, payload: str, *, retry: bool = True) -> None:
     except (OSError, KeyError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError(f"The Azure SQL dbt {stage} operation could not complete.") from exc
     if result.returncode:
+        if re.search(rb"(?:No module named ['\x60]pyodbc['\x60]|optional dependency ['\x60]pyodbc['\x60] is not installed)",
+                     result.stdout + result.stderr):
+            logger.error("Azure SQL dbt operation failed: stage=%s missing_module=pyodbc", stage)
+            raise MissingMirrorDriver("The dbt environment requires pyodbc.")
         detail = result.stdout.decode("utf-8", errors="replace")
         state = re.search(r"\[([A-Z0-9]{5})\]", detail)
         sqlstate = state[1] if state else "-"

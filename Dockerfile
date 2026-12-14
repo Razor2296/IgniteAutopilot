@@ -11,9 +11,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /build
 COPY requirements-server.txt .
-RUN pip install --upgrade pip && pip install --prefix=/install -r requirements-server.txt "pyodbc>=5.1"
+RUN python -m pip install --upgrade "pip>=26.2" "setuptools>=84.1" && python -m pip install --prefix=/install -r requirements-server.txt "pyodbc>=5.1"
 
-RUN python -m venv /opt/dbt && /opt/dbt/bin/pip install "dbt-core>=1.12,<1.13" "dbt-postgres>=1.11,<1.12" "dbt-sqlserver>=1.12,<1.13"
+RUN python -m venv /opt/dbt && /opt/dbt/bin/python -m pip install --upgrade "pip>=26.2" "setuptools>=84.1" \
+    && /opt/dbt/bin/pip install "dbt-core>=1.12,<1.13" "dbt-postgres>=1.11,<1.12" "dbt-sqlserver>=1.12,<1.13" "pyodbc>=5.1" "sqlparse>=0.6,<0.7"
 
 FROM python:3.11-slim-bookworm AS runtime
 
@@ -43,6 +44,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 
 COPY --from=builder /install /usr/local
 COPY --from=builder /opt/dbt /opt/dbt
+RUN python -m pip install --upgrade "pip>=26.2" "setuptools>=84.1"
 RUN ln -s /opt/dbt/bin/dbt /usr/local/bin/dbt
 WORKDIR /app
 COPY app/ /app
@@ -50,6 +52,10 @@ COPY app/ /app
 RUN mkdir -p /data/workspace/inbox && chown -R autopilot:autopilot /app /data
 
 USER autopilot
+# Check the isolated dbt interpreter and the runtime driver, independently of the engine.
+RUN python -m pip check && /opt/dbt/bin/python -m pip check \
+    && python -c "import mcp, httpx2, openai, azure.ai.projects, azure.storage.blob, psycopg, pyodbc, PIL, openpyxl, pypdf" \
+    && /opt/dbt/bin/python -c "import pyodbc, sys, dbt.adapters.sqlserver, dbt.adapters.postgres; sys.exit(0 if 'ODBC Driver 18 for SQL Server' in pyodbc.drivers() else 'Missing SQL Server ODBC driver')"
 EXPOSE 8765
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \

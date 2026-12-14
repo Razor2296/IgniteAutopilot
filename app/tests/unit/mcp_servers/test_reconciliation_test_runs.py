@@ -60,9 +60,9 @@ def test_partial_completion_notice():
     notice = documents_server.reconciliation_notice
     assert notice("en", "completed", "run", True) == ""
     assert notice("es", "not_applicable", "run", True) == ""
-    assert "Foundry" in notice("en", "error", "run", True)
-    assert "Neon" in notice("en", "completed", "", False)
-    assert "Azure SQL" in notice("es", "completed", "run", False)
+    assert "automated review" in notice("en", "error", "run", True)
+    assert "saving the results" in notice("en", "completed", "", False)
+    assert "actualización del panel" in notice("es", "completed", "run", False)
     assert "AUTOPILOT_RECONCILIATION_STATUS=partial" in notice("en", "disabled", "run", True)
 
 
@@ -156,7 +156,7 @@ async def test_reconciliation_test_records_neon_before_reporting_azure_pending(t
     }]
     calls.mirror.assert_called_once_with(run_id)
     assert calls.finish.call_args.kwargs["report_path"] == test_inputs["output_path"]
-    assert run_id in summary and "mirror is pending" in summary
+    assert run_id in summary and "dashboard update is pending" in summary
 
 
 @pytest.mark.asyncio
@@ -202,6 +202,51 @@ async def test_reconciliation_status_exposes_provenance_only_for_an_explicit_tes
 
 
 @pytest.mark.asyncio
+async def test_status_distinguishes_payment_and_dashboard(monkeypatch):
+    """A reporting delay does not make the four matched invoices unpaid."""
+    row = dict(is_test=True, matched=4, pending=0, review=0, unidentified=0, status="done",
+               report_ready=True, azure_mirror_pending=True, report_path="report.xlsx")
+    monkeypatch.setattr(documents_server, "open_flow", Mock(return_value=Mock()))
+    monkeypatch.setattr(flow_store, "reconciliation_history", Mock(return_value=[row.copy()]))
+    result = json.loads(await documents_server.reconciliation_status(language="es"))[0]
+    assert result["azure_mirror_pending"] and result["matched"] == 4
+    message = result["message"]
+    assert "conciliadas: 4" in message and "Pendientes de pago: 0" in message
+    assert "Excel" in message and "Falta actualizar el panel" in message
+    assert all(term not in message for term in ("Neon", "Azure", "AUTOPILOT_", "pyodbc"))
+    row["azure_mirror_pending"] = False
+    assert "dashboard update was confirmed" in documents_server.reconciliation_message(row, "en")
+    row["report_ready"] = False
+    assert "not ready" in documents_server.reconciliation_message(row, "en")
+    row["status"] = "failed"
+    assert "did not finish" in documents_server.reconciliation_message(row, "en")
+
+
+@pytest.mark.asyncio
+async def test_retry_validates_saved_test_before_publishing(monkeypatch):
+    """Block live and incomplete records, then verify the localized retry result."""
+    run_id = "185b569a-e99c-4e74-8960-63808e68a9e3"
+    retry = documents_server.retry_reconciliation_test_mirror
+    monkeypatch.setattr(flow_store, "connect", MagicMock())
+    history = Mock(return_value=[{"is_test": False}])
+    monkeypatch.setattr(flow_store, "reconciliation_history", history)
+    monkeypatch.setattr(reconciliation_mirror, "enabled", lambda: True)
+    refresh = Mock()
+    monkeypatch.setattr(reconciliation_mirror, "publish_invoice_extractions", refresh)
+    monkeypatch.setattr(reconciliation_mirror, "publish_test_run", Mock(side_effect=[False, True]))
+    with pytest.raises(ToolError, match="No encontramos"):
+        await retry(run_id, "es")
+    history.return_value = [{"is_test": True, "status": "waiting"}]
+    with pytest.raises(ToolError, match="still pending"):
+        await retry(run_id, "en")
+    refresh.assert_not_called()
+    history.return_value = [{"is_test": True, "status": "done", "report_ready": True}]
+    with pytest.raises(ToolError, match="No se pudo confirmar"):
+        await retry(run_id, "es")
+    assert "Panel actualizado" in await retry(run_id, "es")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("refresh", [True, False])
 async def test_reconciliation_test_refuses_a_fresh_shared_extraction(test_inputs, monkeypatch, refresh):
     """A requested refresh or cache miss records a Neon failure without uploading a file."""
@@ -228,7 +273,7 @@ async def test_reconciliation_test_does_not_publish_after_neon_write_failure(tes
     mirror = Mock()
     monkeypatch.setattr(documents_server, "mirror_reconciliation_test", mirror)
 
-    with pytest.raises(ToolError, match="results could not be confirmed in Neon"):
+    with pytest.raises(ToolError, match="could not confirm that your test results were saved"):
         await documents_server.reconcile_payments(**test_inputs)
 
     mirror.assert_not_called()
@@ -244,7 +289,7 @@ async def test_failed_export_never_queues_or_mirrors_a_saved_test(test_inputs, m
     monkeypatch.setattr(flow_store, "finish_reconciliation_test", events.finish)
     monkeypatch.setattr(documents_server, "mirror_reconciliation_test", events.mirror)
 
-    with pytest.raises(ToolError, match="Failure recorded in Neon"):
+    with pytest.raises(ToolError, match="Test reference"):
         await documents_server.reconcile_payments(**test_inputs)
 
     assert [call[0] for call in events.mock_calls] == ["start", "finish"]
@@ -323,6 +368,34 @@ def test_azure_mirror_uses_dbt_virtual_environment(monkeypatch, tmp_path):
     assert interpreter.parent == target.parent and interpreter.stem == "python"
 
 
+def test_incomplete_reporting_settings_preserve_saved_test(monkeypatch):
+    """Missing connection fields never expose a configuration value or interrupt a saved test."""
+    monkeypatch.setenv(reconciliation_mirror.AZURE_SQL_ENV, "Server=private-host")
+    monkeypatch.setattr(flow_store, "connect", MagicMock())
+    monkeypatch.setattr(flow_store, "reconciliation_history", Mock(return_value=[
+        {"is_test": True, "status": "done", "report_ready": True}]))
+    assert documents_server.mirror_reconciliation_test("test") is False
+    with pytest.raises(ToolError, match="servicio de informes") as error:
+        documents_server.mirror_reconciliation_test("test", diagnose=True, language="es")
+    assert "private-host" not in str(error.value)
+
+
+def test_missing_dbt_adapter_is_reported_on_explicit_retry(monkeypatch):
+    """dbt-sqlserver reports an absent optional dependency in stdout with no SQLSTATE."""
+    monkeypatch.setattr(reconciliation_mirror, "enabled", lambda: True)
+    monkeypatch.setattr(reconciliation_mirror, "dbt_executable", lambda: "dbt")
+    monkeypatch.setattr(reconciliation_mirror, "_azure_dbt_credentials", lambda: {})
+    monkeypatch.setattr(flow_store, "connect", MagicMock())
+    error = Mock(returncode=1, stdout=b"The optional dependency `pyodbc` is not installed.", stderr=b"")
+    monkeypatch.setattr(reconciliation_mirror.subprocess, "run", Mock(return_value=error))
+    assert documents_server.mirror_reconciliation_test("test") is False
+    monkeypatch.setattr(flow_store, "reconciliation_history", Mock(return_value=[
+        {"is_test": True, "status": "done", "report_ready": True}]))
+    with pytest.raises(ToolError, match="reporting service") as error:
+        documents_server.mirror_reconciliation_test("test", diagnose=True, language="en")
+    assert "pyodbc" not in str(error.value)
+
+
 def test_azure_dbt_retries_driver_failure_once(monkeypatch):
     """Retry a driver failure with the same snapshot and a new dbt process."""
     monkeypatch.setattr(reconciliation_mirror, "dbt_executable", lambda: "dbt")
@@ -388,7 +461,7 @@ async def test_retry_of_completed_request_reuses_existing_neon_run(test_inputs, 
 
     result = await documents_server.reconcile_payments(**test_inputs, test_run_id=run_id)
 
-    assert run_id in result and "mirror confirmed" in result
+    assert run_id in result and "dashboard update was confirmed" in result
     assert start.call_args.args[0] == run_id
     mirror.assert_called_once_with(run_id)
     finish.assert_not_called()

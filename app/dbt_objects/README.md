@@ -47,7 +47,7 @@ A source checkout can create the same folder by hand:
 ```powershell
 # once, when the installer has not already created it: dbt in its own venv (not in Autopilot's)
 py -3.11 -m venv "$env:LOCALAPPDATA\IgniteAutopilot\dbt-venv"
-& "$env:LOCALAPPDATA\IgniteAutopilot\dbt-venv\Scripts\pip" install "dbt-core>=1.12,<1.13" "dbt-sqlserver>=1.12,<1.13" "dbt-postgres>=1.11"
+& "$env:LOCALAPPDATA\IgniteAutopilot\dbt-venv\Scripts\python" -m pip install "dbt-core>=1.12,<1.13" "dbt-sqlserver>=1.12,<1.13" "dbt-postgres>=1.11,<1.12" "pyodbc>=5.1" "sqlparse>=0.6,<0.7" "setuptools>=84.1" "pip>=26.2"
 
 sqlcmd -S . -E -C -i sql\conciliacion_pagos\01_crear_base_y_datos.sql          # ERP tables + sample data
 .\run_dbt.ps1 -Target erp -Command "run-operation crear_procedimientos_erp"    # keys + stored procedures

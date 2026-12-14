@@ -1,5 +1,6 @@
 # Ignite Autopilot desktop (Windows, Python 3.11 x64): the portable engine plus the Windows-only pieces.
 -r requirements-server.txt
+setuptools>=84.1
 pywebview>=5.0
 pythonnet==3.1.0
 pyodbc>=5.1

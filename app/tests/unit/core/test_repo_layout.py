@@ -158,6 +158,9 @@ def test_container_image_includes_dbt_runtime_without_desktop_or_build_artifacts
     assert "app/desktop" in ignored and "app/dbt_objects" not in ignored
     assert {"app/dbt_objects/target", "app/dbt_objects/logs"}.issubset(ignored)
     assert "dbt-postgres" in dockerfile and "/opt/dbt/bin/dbt /usr/local/bin/dbt" in dockerfile
+    dbt_packages = dockerfile.split("/opt/dbt/bin/pip install", 1)[1].splitlines()[0]
+    assert "pyodbc>=5.1" in dbt_packages
+    assert '/opt/dbt/bin/python -c "import pyodbc' in dockerfile.split("USER autopilot", 1)[1]
 
 
 def test_unit_tests_mirror_the_layers():
