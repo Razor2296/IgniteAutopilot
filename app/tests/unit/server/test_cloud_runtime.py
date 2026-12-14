@@ -61,7 +61,13 @@ def test_remote_mode_moves_the_payment_intake_to_the_cloud(monkeypatch):
     payments, documents = servers["payments"], servers["documents"]
     assert payments["transport"] == "http" and payments["url"] == "{cloud}/mcp/documents" and payments["tools"] == ["process_payment_inbox"]
     assert payments["headers"]["X-Autopilot-Token"] == "{secret:AUTOPILOT_CLOUD_TOKEN}"
+    assert payments["headers"]["Ocp-Apim-Subscription-Key"] == "{secret:AUTOPILOT_APIM_AUTOPILOT_KEY}"
     assert settings.SECRET_ENV_TO_VAULT["AUTOPILOT_CLOUD_TOKEN"] == "AUTOPILOT-ENGINE-TOKEN"
+    for suffix in ("", ".remote", ".cloud"):
+        registry = json.loads((APP_DIR / "config" / f"mcp_servers{suffix}.json").read_text(encoding="utf-8"))
+        env = registry["servers"]["documents"]["env"]
+        assert env["IGNITE_API_URL"].endswith(".azure-api.net/ignite")
+        assert env["AUTOPILOT_APIM_IGNITE_KEY"] == "{secret:AUTOPILOT_APIM_IGNITE_KEY}"
     assert payments["tool_timeout_seconds"] < 240, "Container Apps ingress cuts requests at 240 s"
     assert payments["retry_tools"] == ["process_payment_inbox"], "only the idempotent inbox pass may auto-retry after reconnect"
     assert "watch" not in payments, "the intake runs only at the scheduled times or on demand (owner decision 2026-11-11)"

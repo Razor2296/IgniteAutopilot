@@ -7,7 +7,8 @@ select
     linea.datos ->> 'Descripcion' as descripcion,
     linea.datos ->> 'Cantidad' as cantidad,
     linea.datos ->> 'Precio_Unitario' as precio_unitario,
-    linea.datos ->> 'Importe_Total' as monto_individual,
+    case when {{ campo_extraccion_presente("linea.datos ->> 'Importe_Individual'") }}
+         then linea.datos ->> 'Importe_Individual' else linea.datos ->> 'Importe_Total' end as monto_individual,
     x.currency as moneda,
     v.documento_version_id as documento_extraccion_id,
     x.ignite_extraction_id,

@@ -44,7 +44,7 @@ vars:
       stated_total: [Total_Factura]
       subtotal: [Subtotal]
       tax: [IVA]
-      line_amount: [Importe_Total]
+      line_amount: [Importe_Individual, Importe_Total]
       quantity: [Cantidad]
       unit_price: [Precio_Unitario]
     text_presence:

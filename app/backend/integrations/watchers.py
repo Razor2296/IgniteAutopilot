@@ -33,6 +33,7 @@ from backend.integrations.notifier import (
     extract_azure_mirror_status,
     extract_batch_id,
     extract_document_lines,
+    extract_pending_steps,
     extract_reconciliation_review_notice,
     extract_reconciliation_summary,
     extract_report_paths,
@@ -427,7 +428,9 @@ class ScheduledRoutine:
         for step in self.steps:
             arguments = {"batch_id": batch_id} if batch_id and step.endswith("__reconcile_flow") else {}
             output, succeeded = await self._run_step(step, arguments)
-            if succeeded and step in RECONCILIATION_TOOLS and extract_reconciliation_review_notice(output):
+            if succeeded and step in RECONCILIATION_TOOLS and (
+                extract_reconciliation_review_notice(output) or extract_pending_steps(output) or extract_azure_mirror_status(output) == "pending"
+            ):
                 review_output = output
             visible_lines = []
             for line in output.splitlines():
@@ -455,6 +458,7 @@ class ScheduledRoutine:
             notification = RunNotification(
                 state=RunState.DONE, module=RECONCILIATION_MODULE, task=self.title, answer=notice, summary=summary,
                 metrics=metrics, review_notice=notice, azure_mirror=extract_azure_mirror_status(review_output),
+                pending_steps=extract_pending_steps(review_output),
                 documents=extract_document_lines(review_output), batch_id=extract_batch_id(review_output, files),
                 actions=len(outputs), failed_actions=0, files=files,
             )

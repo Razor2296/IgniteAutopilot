@@ -1,10 +1,13 @@
 """Publish completed Neon reconciliation results to Azure SQL in bounded batches."""
 
+import asyncio
 import json
 import os
 import re
 import subprocess
 import time
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -13,12 +16,23 @@ from azure.core.exceptions import AzureError
 from azure.identity import AzureCliCredential, ManagedIdentityCredential
 from psycopg.types.json import Jsonb
 
+try:
+    import pyodbc
+except ImportError:
+    pyodbc = None
+
 from backend.core.module_config import module_value
 from backend.core.settings import NO_WINDOW
 from mcp_servers.business.reconciliation import DBT_PROJECT, DBT_TIMEOUT_SECONDS, dbt_executable
 from mcp_servers.shared.common import setup_server_logging
 
 logger = setup_server_logging("reconciliation_mirror")
+
+_warmup: ContextVar[asyncio.Task | None] = ContextVar("azure_mirror_warmup", default=None)
+"""One optional connection attempt shared by intake and matching in a single run."""
+
+ACCESS_TOKEN_ATTRIBUTE = module_value("reconciliation_mirror", "access_token_attribute")
+"""SQL_COPT_SS_ACCESS_TOKEN for Microsoft's SQL Server ODBC driver."""
 
 AZURE_SQL_ENV = "AUTOPILOT_RECONCILIATION_AZURE_SQL"
 """Encrypted Azure SQL ODBC connection string without authentication parameters."""
@@ -57,6 +71,53 @@ MIRROR_ERRORS = (psycopg.Error, AzureError)
 def enabled() -> bool:
     """Whether this desktop is configured to publish reconciliation runs."""
     return bool(os.getenv(AZURE_SQL_ENV, "").strip())
+
+
+def _wake_database() -> None:
+    """Open and immediately close an authenticated connection. Only dbt publishes data."""
+    if pyodbc is None:
+        logger.warning("Azure SQL warm-up skipped because the ODBC adapter is unavailable")
+        return
+    try:
+        token = _azure_dbt_credentials()["DBT_ENV_SECRET_AZURE_MIRROR_TOKEN"].encode("utf-16-le")
+        attribute = len(token).to_bytes(4, "little") + token
+        for attempt in range(2):
+            try:
+                connection = pyodbc.connect(os.environ[AZURE_SQL_ENV], timeout=CONNECT_TIMEOUT,
+                                             attrs_before={ACCESS_TOKEN_ATTRIBUTE: attribute}, autocommit=True)
+                connection.close()
+                logger.info("Azure SQL is ready for reconciliation publication")
+                return
+            except pyodbc.Error as exc:
+                if attempt or not exc.args or exc.args[0] not in RETRY_SQLSTATES:
+                    raise
+                time.sleep(RETRY_DELAY_SECONDS)
+    except Exception as exc:
+        # Readiness is advisory. Preserve the final dbt attempt even on driver or identity failures.
+        logger.warning(*publication_failure_log("warmup", exc))
+
+
+@asynccontextmanager
+async def readiness_scope():
+    """Keep readiness local to the current reconciliation, including nested inbox processing."""
+    token = _warmup.set(_warmup.get())
+    try:
+        yield
+    finally:
+        _warmup.reset(token)
+
+
+def start_warmup() -> None:
+    """Overlap connection startup with extraction without waking SQL on empty polls."""
+    if enabled() and _warmup.get() is None:
+        _warmup.set(asyncio.create_task(asyncio.to_thread(_wake_database)))
+
+
+async def wait_for_warmup() -> None:
+    """Join the optional connection attempt only once the report is ready for publication."""
+    task = _warmup.get()
+    if task is not None:
+        await task
 
 
 def publication_failure_log(phase: str, exc: Exception, run_id: str = "") -> tuple[str, ...]:
@@ -108,7 +169,8 @@ def _publish_dbt(stage: str, payload: str, *, retry: bool = True) -> None:
         env = {**os.environ, **_azure_dbt_credentials()}
         env["DBT_AZURE_MIRROR_CHUNK_SIZE"] = str(PAYLOAD_CHUNK_SIZE)
         env["DBT_SEND_ANONYMOUS_USAGE_STATS"] = "false"
-        python = Path(executable).with_name("python.exe" if os.name == "nt" else "python")
+        # Resolve the container's dbt symlink first. Resolving Python itself would bypass its venv.
+        python = Path(executable).resolve().with_name("python.exe" if os.name == "nt" else "python")
         launcher = DBT_PROJECT / "scripts" / "run_azure_mirror_dbt.py"
         with TemporaryDirectory(prefix="autopilot-dbt-mirror-") as artifacts:
             result = subprocess.run(
@@ -124,8 +186,9 @@ def _publish_dbt(stage: str, payload: str, *, retry: bool = True) -> None:
         detail = result.stdout.decode("utf-8", errors="replace")
         state = re.search(r"\[([A-Z0-9]{5})\]", detail)
         sqlstate = state[1] if state else "-"
-        logger.warning("Azure SQL dbt operation failed: stage=%s exit_code=%s sqlstate=%s",
-                       stage, result.returncode, sqlstate)
+        missing_module = re.search(rb"ModuleNotFoundError: No module named '([\w.]+)'", result.stderr or b"")
+        logger.warning("Azure SQL dbt operation failed: stage=%s exit_code=%s sqlstate=%s missing_module=%s",
+                       stage, result.returncode, sqlstate, missing_module[1].decode("ascii") if missing_module else "-")
         if retry and sqlstate in RETRY_SQLSTATES:
             time.sleep(RETRY_DELAY_SECONDS)
             _publish_dbt(stage, payload, retry=False)

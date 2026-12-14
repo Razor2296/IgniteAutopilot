@@ -8,6 +8,26 @@ registrada y lo que cambia algo importante pide tu aprobación.
 > Fuente de verdad: el código en `app/` y los skills `.agents/skills/autopilot-core` y `autopilot-coding`.
 > El flujo event-driven de pagos (Gmail → Blob → Event Grid → Function → Ignite API/Neon) se detalla en [payment-event-flow.md](payment-event-flow.md).
 
+## Conciliación de pagos y diagrama de referencia
+
+Revisión del 14 de diciembre de 2026. Se compararon el código, la configuración del contenedor y los recursos de Azure. La preparación anticipada de SQL y los nuevos correos corresponden al código local pendiente de despliegue.
+
+| Etapa | Comportamiento comprobado | Diferencia o límite |
+|---|---|---|
+| Entrada | API Management publica los prefijos `/ignite`, `/autopilot`, `/chat` y `/website`. | El diagrama usa `/api` y `/agent`. El contenedor también admite entrada externa. No se verificó que todo el tráfico pase por la puerta de enlace. |
+| Correo | Autopilot filtra los mensajes, registra el SHA-256 y evita reprocesar documentos conocidos. La nube tiene habilitada la carga en Blob Storage. Event Grid tiene una suscripción activa a una Azure Function. | Autopilot orquesta la entrada de Gmail. La función procesa el evento del archivo. No se comprobó una entrega nueva de extremo a extremo. |
+| Archivos manuales | El servidor de documentos acepta rutas y usa la caché o Ignite API. Las pruebas requieren extracciones en caché y una tabla de pagos explícita. | Estos archivos no recorren siempre la ruta de Blob y Event Grid. |
+| Preparación de informes | Al comenzar un trabajo se abre y cierra una conexión autenticada a Azure SQL en paralelo con el procesamiento. El sondeo sin trabajo no inicia una conexión. | No se cambia la pausa automática. Si la conexión falla, dbt aún intenta publicar al final. |
+| Procesamiento | Ignite API extrae los datos. Neon conserva la evidencia y dbt aplica las reglas de conciliación. | Las capas del dibujo son conceptuales. Las pruebas y la operación usan rutas distintas para registrar los resultados. |
+| Revisión | Foundry asesora sobre casos pendientes y una muestra de coincidencias. Autopilot registra las decisiones sobre sugerencias operativas. | Una sugerencia aprobada no ejecuta una transacción. Las coincidencias automáticas pueden registrarse sin aprobación individual. No se verificó una etapa obligatoria en Ignite Chat. |
+| Publicación | Después del informe Excel y del registro en Neon, dbt actualiza y verifica las tablas de Azure SQL de facturas, partidas y resultados. | Añadir Azure SQL al diagrama como destino de informes. Un resultado guardado puede seguir pendiente de publicación. Para reintentar una prueba se reutiliza su identificador. |
+| Avisos | El historial conserva el detalle técnico. El correo distingue los pasos pendientes de la cantidad de facturas sin pago. | Un fallo de publicación no justifica repetir la conciliación. |
+| Infraestructura | GitHub Actions despliega en Container Apps. Se observaron identidad administrada, Key Vault, Application Insights y Log Analytics. | No se verificaron aislamiento por empresa, cobertura de red privada, trazas completas ni métricas de costo y retorno por operación. |
+
+Las rutas principales se encuentran en [documents_server.py](../app/mcp_servers/business/documents_server.py),
+[reconciliation_mirror.py](../app/mcp_servers/business/reconciliation_mirror.py) y
+[la función de ingesta](../functions/payment_ingestion/function_app.py).
+
 ## Responsabilidades por componente
 
 | Componente | Responsabilidad |
@@ -50,6 +70,7 @@ flowchart LR
     end
 
     subgraph AZ["☁️ Azure"]
+        apim["Azure API Management<br/>Suscripción por API"]:::seguridad
         cloud["☁️ Nodo en la nube<br/>Container App ignite-autopilot<br/>escala 0–1"]:::nube
         advisor["🤖 Foundry<br/>recomendaciones y siguientes pasos"]:::nube
         kv[("🔐 Key Vault")]:::seguridad
@@ -69,11 +90,13 @@ flowchart LR
     user --> window
     window -- "puente Python + token" --> engine
     engine -- "stdio" --> localmcp
-    engine -- "MCP por HTTP + token" --> cloud
+    engine -- "MCP por HTTP + token" --> apim
+    apim -- "/autopilot/mcp/documents y /autopilot/mcp/agent" --> cloud
+    apim -- "/ignite/api/v1" --> igniteapi
     engine --> llms & foundry
     engine -- "secretos" --> kv
-    localmcp --> erp & defender & neon & gmail & igniteapi & advisor & azuresql
-    cloud --> gmail & igniteapi & neon & advisor & azuresql
+    localmcp --> erp & defender & neon & gmail & apim & advisor & azuresql
+    cloud --> gmail & apim & neon & advisor & azuresql
     cloud -- "Key Vault refs" --> kv
     igniteapi --> neon
     chat -- "solo lectura" --> neon
@@ -90,8 +113,16 @@ flowchart LR
     style EXT fill:#FFF8F5,stroke:#F4511E,stroke-width:2px
 ```
 
-El registro de escritorio llama directo a la Container App en `/mcp/documents`. Gmail, Blob, Event Grid
-y la Function siguen su camino interno. El escritorio manda a dbt el cruce y a Foundry solo la
+El escritorio usa `https://ignite-autopilot-apim.azure-api.net/autopilot/mcp/documents`.
+Los agentes pueden usar `/autopilot/mcp/agent`. Ambas rutas aceptan POST y requieren el token
+del motor y la suscripción de Autopilot. Para la extracción y la consulta de trabajos se utiliza
+`/ignite/api/v1` con una suscripción distinta y la clave de Ignite API. Las claves se resuelven desde
+Key Vault. Los clientes existentes de Chat conservan el prefijo `/chat`.
+
+Las rutas MCP se verificaron en la puerta de enlace. Para activar el cambio en los clientes
+desplegados hay que actualizar el escritorio, la imagen del contenedor y la Function con sus referencias
+a Key Vault. La entrada directa a los servicios permanece disponible para clientes anteriores.
+El escritorio manda a dbt el cruce y a Foundry solo la
 recomendación. Azure SQL recibe la réplica verificada.
 
 ---

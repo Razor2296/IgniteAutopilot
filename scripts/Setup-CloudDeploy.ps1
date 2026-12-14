@@ -62,6 +62,7 @@ $map = [ordered]@{
     'AZURE-OPENAI-ENDPOINT' = 'autopilot-azure-openai-endpoint'; 'GROK-API-KEY' = 'autopilot-grok-api-key'
     'DEEPSEEK-API-KEY' = 'autopilot-deepseek-api-key'; 'AUTOPILOT-DATABASE-URL' = 'autopilot-database-url'
     'IGNITE-API-KEY' = 'autopilot-ignite-api-key'; 'AUTOPILOT-SMTP-PASSWORD' = 'autopilot-smtp-password'
+    'AUTOPILOT-APIM-IGNITE-KEY' = 'autopilot-apim-ignite-key'
 }
 foreach ($kv in $map.Keys) {
     $gcp = $map[$kv]

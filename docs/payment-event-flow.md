@@ -9,7 +9,8 @@ flowchart LR
     grid -->|delivery retries| function["Azure Function<br/>Flex Consumption · 2 GB"]
     grid -->|exhausted deliveries| dlq[("Event Grid dead-letter container")]
     function -->|recover stale lease/event| function
-    function --> ignite["Ignite API<br/>document extraction"]
+    function -->|upload and poll| gateway["Azure API Management<br/>/ignite"]
+    gateway --> ignite["Ignite API<br/>document extraction"]
     ignite --> neon
     function -->|service, event, attempt metadata| neon
     neon --> dbt["dbt<br/>matching evidence and business rules"]
@@ -27,14 +28,15 @@ flowchart LR
     classDef review fill:#FFEBEE,stroke:#E53935,color:#7F1D1D
     class gmail,chat source
     class validation,ignite,dbt compute
-    class grid,function,foundry cloud
+    class grid,function,foundry,gateway cloud
     class blob,neon,azure,dlq data
     class review review
 ```
 
 The repository implements the Gmail-to-Blob-to-Event-Grid-to-Function path and records operational metadata in Neon.
 A clean attachment is stored at `{sha256[:2]}/{sha256}` in `raw-documents`. The blob metadata carries the Neon
-document ID and the hash. The desktop registry calls the Container App at `/mcp/documents` directly.
+document ID and the hash. The desktop registry uses API Management at `/autopilot/mcp/documents`.
+The Function sends both extraction uploads and job polls through the Ignite API subscription.
 
 dbt reads the Neon inputs, decides the match, and Autopilot publishes the verified replica to Azure SQL. Foundry
 receives that dbt outcome and a scoped Neon history, then recommends a next step. The owner approves or rejects
