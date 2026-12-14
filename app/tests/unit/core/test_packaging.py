@@ -48,13 +48,14 @@ def test_build_is_windowless_and_outside_onedrive():
 
 
 def test_installer_creates_the_existing_dbt_venv_when_it_is_missing():
-    """The setup keeps %LOCALAPPDATA%\\IgniteAutopilot\\dbt-venv and creates it only when dbt.exe is absent."""
+    """The installer checks existing dbt environments as well as new installations."""
     script = (REPO_DIR / "packaging" / "Install-DbtVenv.ps1").read_text(encoding="utf-8")
     readme = (REPO_DIR / "app" / "dbt_objects" / "README.md").read_text(encoding="utf-8")
     assert "Install-DbtVenv.ps1" in INSTALLER and "dontcopy" in INSTALLER and "ExtractTemporaryFile('Install-DbtVenv.ps1')" in INSTALLER
     assert "IgniteAutopilot\\dbt-venv" in script and "Test-Path $Dbt" in script and "exit 0" in script
     assert "Programs\\Python\\Python311\\python.exe" in script
-    for package in ("dbt-core>=1.12,<1.13", "dbt-sqlserver>=1.12,<1.13", "dbt-postgres>=1.11"):
+    assert "pip check" in script and "pyodbc.drivers()" in script
+    for package in ("dbt-core>=1.12,<1.13", "dbt-sqlserver>=1.12,<1.13", "dbt-postgres>=1.11", "pyodbc>=5.1"):
         assert package in script and package in readme
 
 

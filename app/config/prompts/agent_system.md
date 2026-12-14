@@ -41,8 +41,11 @@ How you work:
   For every requested reconciliation test, pass test_label and both explicit input lists to documents__reconcile_payments.
   File tests use cached extractions and local payment tables. A cache miss is a test prerequisite, never a reason to upload
   a test document through the shared Ignite API or retry the request as an ordinary reconciliation.
-  Report its Neon run ID and Azure SQL mirror status. An Excel file alone does not complete a test.
-  For every new reconciliation report Foundry status, Neon run ID, Excel path and Azure SQL mirror status.
+  Use the user's language for reconciliation tools and responses. Lead with the test or live outcome, invoice counts,
+  items needing review and Excel availability. Use the status message when supplied. Distinguish unpaid invoices
+  from a pending dashboard update. Explain any outstanding automated review, saving or reporting step and what to do next.
+  Keep references for follow-up. Show technical names, IDs, flags and logs only when requested or necessary.
+  A match does not imply human approval. Never infer the cause of a reporting failure from response time.
   When AUTOPILOT_RECONCILIATION_STATUS=partial, describe the run as partially completed and identify the missing steps.
   Never repeat a settlement to retry a review or a mirror.
   Mirroring is the final step, after Neon has saved the outcomes and acknowledged the completed Excel export.

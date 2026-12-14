@@ -4,7 +4,7 @@
 
 .DESCRIPTION
     Target: %LOCALAPPDATA%\IgniteAutopilot\dbt-venv, the same folder run_dbt.ps1 and the
-    reconciliation MCP already use. An existing dbt.exe is left unchanged.
+    reconciliation MCP already use. Reuse an existing environment and repair missing dependencies.
     Python 3.11 is taken from the source launcher path, then the Autopilot app venv, then py -3.11.
 #>
 $ErrorActionPreference = 'Stop'
@@ -16,7 +16,10 @@ $Log = Join-Path $DataRoot 'logs\dbt-venv-install.log'
 $Packages = @(
     'dbt-core>=1.12,<1.13',
     'dbt-sqlserver>=1.12,<1.13',
-    'dbt-postgres>=1.11'
+    'pyodbc>=5.1',
+    'dbt-postgres>=1.11,<1.12',
+    'sqlparse>=0.6,<0.7',
+    'setuptools>=84.1'
 )
 
 function Write-InstallLog {
@@ -52,25 +55,23 @@ try {
     if (-not $env:LOCALAPPDATA) {
         throw 'LOCALAPPDATA is not set.'
     }
-    if (Test-Path $Dbt) {
-        Write-InstallLog "dbt already present at $Dbt"
-        exit 0
-    }
-    $python = Find-Python311
-    if (-not $python) {
-        throw 'Python 3.11 was not found. Install it at %LOCALAPPDATA%\Programs\Python\Python311\python.exe or run run_autopilot.bat once.'
-    }
-    Write-InstallLog "Creating $Venv with $($python.Path)"
-    if ($python.Kind -eq 'py') {
-        & py -3.11 -m venv $Venv
-    } else {
-        & $python.Path -m venv $Venv
-    }
-    if ($LASTEXITCODE -ne 0) {
-        throw "venv creation failed ($LASTEXITCODE)"
-    }
     $venvPython = Join-Path $Venv 'Scripts\python.exe'
-    & $venvPython -m pip install --upgrade pip
+    if (-not (Test-Path $venvPython)) {
+        $python = Find-Python311
+        if (-not $python) {
+            throw 'Python 3.11 was not found. Install it or run run_autopilot.bat once.'
+        }
+        Write-InstallLog "Creating $Venv with $($python.Path)"
+        if ($python.Kind -eq 'py') {
+            & py -3.11 -m venv $Venv
+        } else {
+            & $python.Path -m venv $Venv
+        }
+        if ($LASTEXITCODE -ne 0) {
+            throw "venv creation failed ($LASTEXITCODE)"
+        }
+    }
+    & $venvPython -m pip install 'pip>=26.2'
     if ($LASTEXITCODE -ne 0) {
         throw "pip upgrade failed ($LASTEXITCODE)"
     }
@@ -81,6 +82,10 @@ try {
     if (-not (Test-Path $Dbt)) {
         throw "dbt.exe was not created at $Dbt"
     }
+    & $venvPython -m pip check
+    if ($LASTEXITCODE) { throw 'dbt package compatibility check failed.' }
+    & $venvPython -c "import dbt.adapters.postgres, dbt.adapters.sqlserver, pyodbc, sys; sys.exit(0 if 'ODBC Driver 18 for SQL Server' in pyodbc.drivers() else 'Install Microsoft ODBC Driver 18 for SQL Server.')"
+    if ($LASTEXITCODE) { throw 'Check dbt adapters and Microsoft ODBC Driver 18 for SQL Server.' }
     Write-InstallLog "dbt environment ready at $Dbt"
     exit 0
 } catch {

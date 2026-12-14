@@ -3,6 +3,9 @@
 import ast
 import logging
 from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
 
 import backend.tools.mcp_gateway as mcp_gateway
 
@@ -43,3 +46,20 @@ def test_mcp_gateway_oauth_auth_constants_are_not_local_literals():
     assert mcp_gateway.AUTHORIZATION_HEADER == b"authorization"
     assert "/.well-known/" in mcp_gateway.OAUTH_PATH_MARKERS
     assert isinstance(mcp_gateway.OAUTH_NOT_SUPPORTED.get("error"), str)
+
+
+@pytest.mark.asyncio
+async def test_status_gateway_has_friendly_empty_and_error_messages(monkeypatch):
+    """Keep the structured run list and suppress internal exceptions."""
+    server = Mock()
+    monkeypatch.setattr(mcp_gateway, "Server", server)
+    handler = Mock(side_effect=[{"runs": []}, RuntimeError("internal failure")])
+    gateway = mcp_gateway.MCPGateway(Mock(), [], lambda: "", {"reconciliation_status": handler})
+    gateway._agent_server()
+    call = server.call_args.kwargs["on_call_tool"]
+    request = mcp_gateway.types.CallToolRequestParams(name="reconciliation_status", arguments={"language": "es"})
+    empty = await call(None, request)
+    assert "No encontramos" in empty.content[0].text and '"runs": []' in empty.content[0].text
+    failure = await call(None, request)
+    assert failure.model_dump(by_alias=True)["isError"] and "No pudimos consultar" in failure.content[0].text
+    assert "RuntimeError" not in failure.content[0].text

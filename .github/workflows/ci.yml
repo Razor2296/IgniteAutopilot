@@ -40,6 +40,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+          python -m pip check
 
       - name: Ruff
         run: python -m ruff check app
@@ -88,9 +89,14 @@ jobs:
 
       - name: Test payment ingestion
         run: |
-          python -m pip install -r functions/payment_ingestion/requirements.txt
           python -m ruff check functions
-          python -m pytest functions/payment_ingestion/tests --tb=short
+          python -m venv "$RUNNER_TEMP/ingestion"
+          py="$RUNNER_TEMP/ingestion/bin/python"
+          "$py" -m pip install -r functions/payment_ingestion/requirements.txt
+          "$py" -m pip check
+          (cd functions/payment_ingestion && "$py" -c "import function_app")
+          "$py" -m pip install pytest pytest-asyncio
+          "$py" -m pytest functions/payment_ingestion/tests --tb=short
 
       - name: Build image
         run: docker build -t ignite-autopilot:ci .

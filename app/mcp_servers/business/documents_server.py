@@ -752,16 +752,17 @@ async def review_with_retry(cases: list[dict[str, Any]]) -> dict[str, Any]:
 
 def reconciliation_notice(language: str, foundry_status: str, run_id: str, mirrored: bool) -> str:
     """Flag missing downstream confirmations after Excel export, separately from match outcomes."""
+    text = REPORT_TEXT[report_language(language)]
     missing = {}
     if foundry_status not in ("completed", "not_applicable"):
-        missing["foundry"] = f"Foundry ({foundry_status})"
+        missing["foundry"] = text["step_foundry"]
     if not run_id:
-        missing["neon"] = "Neon"
+        missing["neon"] = text["step_neon"]
     if not mirrored:
-        missing["azure"] = "Azure SQL"
+        missing["azure"] = text["step_azure"]
     if not missing:
         return ""
-    notice = REPORT_TEXT[report_language(language)]["partial_run"].format(steps=", ".join(missing.values()))
+    notice = text["partial_run"].format(steps=", ".join(missing.values()))
     steps = ",".join(missing)
     return f"{notice}\nAUTOPILOT_RECONCILIATION_STATUS=partial\nAUTOPILOT_PENDING_STEPS={steps}\n"
 
@@ -903,16 +904,30 @@ def reconciliation_test_outcomes(result: dict[str, list[Any]]) -> list[dict[str,
     return outcomes
 
 
-def mirror_reconciliation_test(run_id: str) -> bool:
+def mirror_reconciliation_test(run_id: str, *, diagnose: bool = False, language: str = "") -> bool:
     """Publish a recorded test and preserve its pending flag when Azure SQL is unavailable."""
+    text = REPORT_TEXT[report_language(language)]
     if not reconciliation_mirror.enabled():
+        if diagnose:
+            logger.warning("Azure SQL reporting disabled for test %s", run_id)
+            raise ToolError(text["sync_unavailable"])
         return False
     try:
         with flow_store.connect() as conn:
+            if diagnose:
+                rows = flow_store.reconciliation_history(conn, run_id, 1)
+                if not rows or not rows[0]["is_test"]:
+                    raise ToolError(text["sync_not_test"])
+                if rows[0]["status"] != "done" or not rows[0]["report_ready"]:
+                    raise ToolError(reconciliation_message(rows[0], language))
             reconciliation_mirror.publish_invoice_extractions(conn)
             return reconciliation_mirror.publish_test_run(conn, run_id)
-    except (*reconciliation_mirror.MIRROR_ERRORS, OSError, RuntimeError) as exc:
+    except ToolError:
+        raise
+    except (*reconciliation_mirror.MIRROR_ERRORS, OSError, RuntimeError, ValueError) as exc:
         logger.warning(*reconciliation_mirror.publication_failure_log("refresh_test_extractions", exc, run_id))
+        if diagnose and isinstance(exc, reconciliation_mirror.MirrorConfigurationError):
+            raise ToolError(text["sync_unavailable"]) from exc
         return False
 
 
@@ -933,16 +948,17 @@ async def reconcile_payment_test(label: str, invoices: list[str], payments: list
     parameters = [tolerance if tolerance is not None else defaults["tolerancia_monto"],
                   days_window if days_window is not None else defaults["ventana_dias_despues"]]
     fingerprint = hashlib.sha256(json.dumps([label, manifest, *parameters, refresh_extractions]).encode()).hexdigest()
+    text = REPORT_TEXT[report_language(language)]
+    reference = text["sync_reference"].format(run_id=run_id)
     try:
         recorded = await asyncio.to_thread(flow_store.start_reconciliation_test, run_id, redact(label)[0],
                                            [redact(path.name)[0] for path in payment_paths], fingerprint)
     except (psycopg.Error, RuntimeError) as exc:
         logger.error("Cannot register reconciliation test %s in Neon (%s)", run_id, type(exc).__name__)
-        raise ToolError(f"Test {run_id} could not be registered in Neon. No documents were processed.") from exc
-    text = REPORT_TEXT[report_language(language)]
+        raise ToolError(text["test_start_error"]) from exc
     if recorded and recorded["status"] == "done":
         if not recorded["report_ready"]:
-            raise ToolError(f"Test {run_id} is saved in Neon. Its Excel report must be completed before mirroring.")
+            raise ToolError(f"{text['status_no_excel']} {reference}")
         reconciliation_mirror.start_warmup()
         await reconciliation_mirror.wait_for_warmup()
         mirrored = await asyncio.to_thread(mirror_reconciliation_test, run_id)
@@ -982,19 +998,19 @@ async def reconcile_payment_test(label: str, invoices: list[str], payments: list
         except (psycopg.Error, RuntimeError) as audit_error:
             logger.error("Cannot close reconciliation test %s in Neon (%s)", run_id, type(audit_error).__name__)
             if status != "cancelled":
-                raise ToolError(f"Test {run_id} failed and its Neon audit record could not be closed.") from audit_error
+                raise ToolError(f"{text['test_save_error']} {reference}") from audit_error
         if status == "cancelled":
             raise
         logger.error("Reconciliation test %s failed (%s)", run_id, type(exc).__name__)
         if isinstance(exc, ToolError):
-            raise ToolError(f"{exc} Failure recorded in Neon as test {run_id}.") from exc
-        raise ToolError(f"Test {run_id} failed. The failure is recorded in Neon.") from exc
+            raise ToolError(f"{exc} {reference}") from exc
+        raise ToolError(f"{text['test_failed']} {reference}") from exc
     try:
         await asyncio.to_thread(flow_store.finish_reconciliation_test, run_id, "completed", outcomes,
                                 invoice_inputs=invoice_inputs, report_path=str(report))
     except (psycopg.Error, RuntimeError) as exc:
         logger.error("Cannot save reconciliation test results for %s (%s)", run_id, type(exc).__name__)
-        raise ToolError(f"Test {run_id} is incomplete: its results could not be confirmed in Neon.") from exc
+        raise ToolError(f"{text['test_save_error']} {reference}") from exc
     summary = summarize(result, report, language=language, foundry_status=foundry["status"], foundry_agent=foundry["agent"])
     await reconciliation_mirror.wait_for_warmup()
     mirrored = await asyncio.to_thread(mirror_reconciliation_test, run_id)
@@ -1005,15 +1021,16 @@ async def reconcile_payment_test(label: str, invoices: list[str], payments: list
 
 
 @server.tool(annotations=REVERSIBLE_WRITE)
-async def retry_reconciliation_test_mirror(run_id: str) -> str:
-    """Retry the Azure SQL mirror for one existing completed Neon test by its run ID."""
+async def retry_reconciliation_test_mirror(run_id: str, language: str = "") -> str:
+    """Update reporting for a saved test without repeating the reconciliation. Use es or en."""
+    text = REPORT_TEXT[report_language(language)]
     try:
         run_id = str(uuid.UUID(run_id))
     except ValueError as exc:
-        raise ToolError("Provide a valid Neon reconciliation test run ID.") from exc
-    if not await asyncio.to_thread(mirror_reconciliation_test, run_id):
-        raise ToolError(f"Azure SQL mirror was not confirmed for test {run_id}. Check its Neon record and Azure SQL configuration.")
-    return f"Azure SQL mirror confirmed for reconciliation test {run_id}."
+        raise ToolError(text["sync_invalid"]) from exc
+    if not await asyncio.to_thread(mirror_reconciliation_test, run_id, diagnose=True, language=language):
+        raise ToolError(text["sync_retry_failed"])
+    return f"{text['sync_retry_ok']} {text['sync_reference'].format(run_id=run_id)}"
 
 
 @server.tool(annotations=REVERSIBLE_WRITE)
@@ -2200,23 +2217,52 @@ async def reconcile_pending() -> str:
     return text
 
 
+def reconciliation_message(row: dict[str, Any], language: str = "") -> str:
+    """Keep payment outcomes separate from report availability and publication."""
+    text = REPORT_TEXT[report_language(language)]
+    parts = [text["status_test" if row["is_test"] else "status_live"] + "."]
+    if row.get("status") != "done":
+        state = {"waiting": "status_waiting", "running": "status_waiting",
+                 "failed": "status_failed", "cancelled": "status_failed"}
+        parts.append(text[state.get(row.get("status"), "status_unknown")])
+    else:
+        parts.append(text["status_counts"].format(**row))
+        pending = row.get("azure_mirror_pending")
+        if not row["report_ready"]:
+            parts.append(text["status_no_excel"])
+        elif pending is True and row["is_test"]:
+            parts.append(text["test_mirror_pending"])
+        else:
+            parts.append(text["status_excel"])
+            if pending is False:
+                parts.append(text["test_mirrored" if row["is_test"] else "mirror_confirmed"])
+            elif pending is True:
+                parts.append(text["mirror_pending"])
+    return " ".join(parts)
+
+
 @server.tool(annotations=READ)
-async def reconciliation_status(reconciliation_id: str = "", limit: int = 5) -> str:
-    """Return persisted history and invoice input provenance for a specific test UUID, or list recent runs."""
+async def reconciliation_status(reconciliation_id: str = "", limit: int = 5, language: str = "") -> str:
+    """Use message for the user-facing summary (es or en). A specific test also returns input provenance."""
     try:
         run_id = str(uuid.UUID(reconciliation_id)) if reconciliation_id else None
     except ValueError as exc:
-        raise ToolError("Provide the reconciliation UUID shown in the report summary.") from exc
-    conn = await asyncio.to_thread(open_flow)
+        raise ToolError(REPORT_TEXT[report_language(language)]["status_invalid"]) from exc
     try:
-        rows = await asyncio.to_thread(flow_store.reconciliation_history, conn, run_id, max(1, min(limit, 20)))
-    finally:
-        conn.close()
+        conn = await asyncio.to_thread(open_flow)
+        try:
+            rows = await asyncio.to_thread(flow_store.reconciliation_history, conn, run_id, max(1, min(limit, 20)))
+        finally:
+            conn.close()
+    except (ToolError, psycopg.Error, RuntimeError) as exc:
+        logger.warning("Reconciliation history unavailable (%s)", type(exc).__name__)
+        raise ToolError(REPORT_TEXT[report_language(language)]["status_unknown"]) from exc
     for row in rows:
         row["report_name"] = Path(row.pop("report_path")).name
         if not run_id or not row["is_test"]:
             row.pop("invoice_inputs", None)
-    return json.dumps(rows, ensure_ascii=False, default=str)
+    return json.dumps([{"message": reconciliation_message(row, language), **row} for row in rows],
+                      ensure_ascii=False, default=str)
 
 
 @server.tool(annotations=READ)

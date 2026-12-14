@@ -20,6 +20,7 @@ from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from starlette.responses import JSONResponse
 from starlette.types import Receive, Scope, Send
 
+from backend.core.i18n import current_language, tr_language
 from backend.core.logging_setup import get_logger
 from backend.core.module_config import module_value
 from backend.core.schemas import MCPStartTaskRequest, UploadRequest
@@ -114,9 +115,10 @@ class MCPGateway:
                 ),
                 types.Tool(
                     name="reconciliation_status",
-                    description="Read a persisted reconciliation by its Neon run UUID, or list recent runs. Survives an engine restart.",
+                    description="Read a saved reconciliation or recent runs. Present each message to the user in their language.",
                     inputSchema={"type": "object", "properties": {
                         "reconciliation_id": {"type": "string", "format": "uuid"},
+                        "language": {"type": "string", "enum": ["es", "en"]},
                         "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 5},
                     }, "additionalProperties": False},
                     annotations=types.ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False),
@@ -151,13 +153,19 @@ class MCPGateway:
             handler = self.agent_handlers.get(params.name)
             if handler is None:
                 return error_result(f"Autopilot agent has no tool {params.name}")
+            arguments = dict(params.arguments or {})
             try:
-                result = handler(dict(params.arguments or {}))
+                result = handler(arguments)
                 if hasattr(result, "__await__"):
                     result = await result
+                if params.name == "reconciliation_status" and not result["runs"]:
+                    language = arguments.get("language") or current_language()
+                    result = {"message": tr_language(language, "reconciliation_empty"), **result}
                 return types.CallToolResult(content=[types.TextContent(type="text", text=json.dumps(result, ensure_ascii=False, default=str))])
             except Exception as exc:
                 logger.error("Autopilot agent MCP tool %s failed: %s", params.name, exc, exc_info=True)
+                if params.name == "reconciliation_status":
+                    return error_result(tr_language(arguments.get("language") or current_language(), "reconciliation_unavailable"))
                 return error_result(f"Autopilot agent tool {params.name} failed: {type(exc).__name__}")
 
         return Server("autopilot-agent", on_list_tools=list_tools, on_call_tool=call_tool)

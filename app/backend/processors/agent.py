@@ -344,17 +344,20 @@ class AgentRunner:
         limit = get_settings().tool_result_max_chars
         if len(text) > limit:
             text = text[:limit] + f"\n…[truncated {len(text) - limit} chars]"
-        run.emit(EventType.TOOL_RESULT, call_id=call_id, status=status, output=preview(text))
+        display = text
+        if name in RECONCILIATION_TOOLS:
+            display = "\n".join(line for line in text.splitlines() if not line.startswith("AUTOPILOT_"))
+        run.emit(EventType.TOOL_RESULT, call_id=call_id, status=status, output=preview(display))
         thread["transcript"].append({
             "role": "tool", "name": name, "risk": risk.value, "status": status, "summary": summary,
-            "input": preview(arguments, 200), "output": preview(text, 300),
+            "input": preview(arguments, 200), "output": preview(display, 300),
         })
         action = {
             "server": info.server if info else "?", "tool": info.name if info else name, "risk": risk.value, "status": status,
             "summary": summary,
             "approval": approval_label(gated, request.approve_for_me, risk, status),
             "duration_ms": int((time.monotonic() - started) * 1000),
-            "input": preview(arguments), "output": preview(text),
+            "input": preview(arguments), "output": preview(display),
         }
         if status == "ok" and name in RECONCILIATION_TOOLS:
             action["email_module"] = RECONCILIATION_EMAIL_MODULE
