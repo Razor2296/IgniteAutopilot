@@ -154,7 +154,7 @@ Agent sessions and event cursors are in memory. After a restart, call `list_task
 
 ### Configure remote approvers
 
-Cursor, Ignite Chat and Autopilot share one owner-approval path. Full provisioning checklist (Key Vault `AUTOPILOT-APPROVAL-OWNERS`, APIM header policy, client headers): [`docs/owner-approvals-provisioning.md`](docs/owner-approvals-provisioning.md). Policy fragment (apply manually; not deployed by CI): [`scripts/azure/apim-forward-owner-token.policy.xml`](scripts/azure/apim-forward-owner-token.policy.xml).
+Cursor, Ignite Chat and Autopilot share one owner-approval path. Checklist: [`docs/owner-approvals-provisioning.md`](docs/owner-approvals-provisioning.md). APIM policy: [`scripts/azure/apim-forward-owner-token.policy.xml`](scripts/azure/apim-forward-owner-token.policy.xml). Client MCP examples: [`.cursor/mcp.json`](.cursor/mcp.json) and [`docs/mcp-clients/cursor-ignite-chat.mcp.example.json`](docs/mcp-clients/cursor-ignite-chat.mcp.example.json) (env refs only).
 
 1. Generate a distinct, high-entropy random credential for each reviewer in a secure credential manager. Use at least 32 random bytes encoded as hex. Keep the actual credential out of chat, prompts, tool arguments and logs.
 2. Store a JSON object mapping each pseudonymous owner alias to the lowercase SHA-256 hex digest of the exact credential text. Use `scripts/Set-AutopilotSecret.ps1 -Name AUTOPILOT-APPROVAL-OWNERS` with the hidden prompt. Preserve existing entries when adding owners. Use letters, digits, underscores or hyphens for aliases, up to 48 characters.

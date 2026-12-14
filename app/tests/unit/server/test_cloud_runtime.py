@@ -402,6 +402,18 @@ def test_mcp_reads_reconciliation_history_without_live_task_state(monkeypatch):
     }
 
 
+def test_cursor_and_example_mcp_clients_source_owner_token_from_env():
+    """Cursor and Ignite Chat MCP configs forward the owner header from env refs, never literals."""
+    root = APP_DIR.parent
+    cursor = json.loads((root / ".cursor" / "mcp.json").read_text(encoding="utf-8"))
+    example = json.loads((root / "docs" / "mcp-clients" / "cursor-ignite-chat.mcp.example.json").read_text(encoding="utf-8"))
+    for config in (cursor, example):
+        headers = config["mcpServers"]["ignite-autopilot"]["headers"]
+        assert headers["X-Autopilot-Token"].startswith("${env:")
+        assert headers["X-Autopilot-Owner-Token"] == "${env:AUTOPILOT_OWNER_TOKEN}"
+        assert not any(value and "${" not in value for value in headers.values())
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("approved", [True, False])
 async def test_saved_proposal_after_restart(monkeypatch, approved):

@@ -1,57 +1,80 @@
-# Owner approvals — what Julian / admin must provision
+# Owner approvals — Key Vault, APIM and MCP clients
 
-This branch wires Cursor, Ignite Chat and Autopilot so owner decisions (`decide_task`) work with **Key Vault** and **APIM**. It does **not** create secrets, change live APIM, or deploy Container Apps. Apply the steps below once in your subscription.
-
-## Goal
-
-Approvals from:
+Cursor, Ignite Chat and Autopilot share one owner-approval path for `decide_task` / Approve.
 
 | Client | How the owner confirms |
 | --- | --- |
 | Autopilot desktop | Approve / Reject in the window (local engine auth) |
-| Cursor | MCP `decide_task` with engine + owner headers |
-| Ignite Chat | Same MCP path through APIM after the user confirms |
+| Cursor | MCP `decide_task` with engine + owner headers (see `.cursor/mcp.json`) |
+| Ignite Chat | Same MCP path through APIM (see `docs/mcp-clients/cursor-ignite-chat.mcp.example.json`) |
 
 Fail closed: without a valid owner credential mapped in Key Vault, hosted `decide_task` is rejected.
 
 ## 1. Key Vault — `AUTOPILOT-APPROVAL-OWNERS`
 
-1. For each reviewer, generate a distinct high-entropy credential (at least 32 random bytes, hex-encoded) in a password manager. Never paste it into chat, commits, prompts or logs.
-2. Build a JSON object: `{ "alias": "<lowercase SHA-256 hex of the exact credential text>", ... }`. Aliases: letters, digits, `_` or `-`, max 48 characters.
-3. Store it with the repo helper (hidden prompt, value never on the command line):
+Shape: JSON `{ "alias": "<lowercase SHA-256 hex of the exact credential text>", ... }`.
 
-   ```powershell
-   .\scripts\Set-AutopilotSecret.ps1 -Name AUTOPILOT-APPROVAL-OWNERS
-   ```
+Store/rotate with the hidden prompt (value never on a command line):
 
-4. Confirm the Container App secret binding exists as env `AUTOPILOT_APPROVAL_OWNERS` → Key Vault reference `AUTOPILOT-APPROVAL-OWNERS` (see `scripts/ci/deploy-autopilot-aca.sh` optional bind). Refresh / restart the app after creating or rotating the secret. Do **not** put the JSON in GitHub Actions variables or in this repo.
+```powershell
+.\scripts\Set-AutopilotSecret.ps1 -Name AUTOPILOT-APPROVAL-OWNERS
+```
+
+Or recover a one-time plaintext delivery secret (if an agent created one) **without pasting it into chat**:
+
+```powershell
+az keyvault secret show --vault-name kvigniteautopilot --name AUTOPILOT-OWNER-CREDENTIAL-JULIAN-ONCE --query value -o tsv
+# Put that value only in your password manager / AUTOPILOT_OWNER_TOKEN env, then delete the one-time secret:
+az keyvault secret delete --vault-name kvigniteautopilot --name AUTOPILOT-OWNER-CREDENTIAL-JULIAN-ONCE
+```
+
+Confirm metadata only (do not print values):
+
+```powershell
+az keyvault secret show --vault-name kvigniteautopilot --name AUTOPILOT-APPROVAL-OWNERS --query "{name:name,enabled:attributes.enabled}" -o json
+```
+
+Container App must bind env `AUTOPILOT_APPROVAL_OWNERS` → Key Vault `AUTOPILOT-APPROVAL-OWNERS` (`scripts/ci/deploy-autopilot-aca.sh`). **Restart or redeploy ACA after creating/rotating the secret** so the process loads it (`AUTOPILOT_DISABLE_VAULT=1` on ACA means the secret must be injected as an env binding).
 
 ## 2. APIM — forward owner + engine headers
 
-1. Open product / API for Autopilot MCP (`ignite-autopilot-apim`, paths under `/autopilot`).
-2. Apply the inbound policy fragment in `scripts/azure/apim-forward-owner-token.policy.xml` (or merge its `set-header` / `check-header` rules into the existing API policy).
-3. Ensure HTTPS only; exclude `X-Autopilot-Token` and `X-Autopilot-Owner-Token` from diagnostics, traces and Application Insights.
-4. Subscription key for Autopilot MCP remains `AUTOPILOT-APIM-AUTOPILOT-KEY` (already referenced from Key Vault in `mcp_servers.remote.json` / cloud registry). Do not reuse that key as an owner credential.
+API: `ignite-autopilot-apim` / `autopilot` (path `/autopilot`). Canonical policy in repo:
 
-Header names (also in `app/config/modules.json` → `mcp_gateway`):
+`scripts/azure/apim-forward-owner-token.policy.xml`
 
-- Engine: `X-Autopilot-Token`
-- Owner: `X-Autopilot-Owner-Token`
+- Requires `X-Autopilot-Token`
+- Forwards `X-Autopilot-Token` and `X-Autopilot-Owner-Token` to ACA
+- Exclude both credentials from diagnostics / Application Insights
+- Subscription key remains `AUTOPILOT-APIM-AUTOPILOT-KEY` (not an owner credential)
 
-## 3. Clients
+## 3. MCP clients (no literals)
 
-- **Cursor / Ignite Chat**: after the signed-in reviewer explicitly confirms, send `decide_task` with `run_id`, `call_id`, JSON boolean `approved`, optional `reason`, plus both headers. Never auto-approve.
-- **Autopilot desktop**: no APIM owner header; local engine authentication continues to apply for the Approve button.
+| Client | Config |
+| --- | --- |
+| Cursor | `.cursor/mcp.json` — `X-Autopilot-Token` ← `${env:AUTOPILOT_MCP_AUTH}`, `X-Autopilot-Owner-Token` ← `${env:AUTOPILOT_OWNER_TOKEN}` |
+| Ignite Chat / APIM URL | `docs/mcp-clients/cursor-ignite-chat.mcp.example.json` — same headers + `Ocp-Apim-Subscription-Key` ← `${env:AUTOPILOT_APIM_AUTOPILOT_KEY}` |
 
-## 4. Verify (read-only)
+Set those environment variables on the machine that runs the client. Never commit values.
 
-1. `az keyvault secret show --vault-name kvigniteautopilot --name AUTOPILOT-APPROVAL-OWNERS` (metadata only; do not print the value).
-2. From a trusted client, call `list_tasks` / `get_task` then `decide_task` with a **non-production** pending call using a test owner credential.
-3. Confirm Neon records the owner alias (not the raw credential).
+## 4. Durable pending proposals
 
-## Out of scope for agents
+Saved tests waiting for approval live in Neon (`ignite_flow.reconciliation_runs`, status `waiting`). They do **not** need the original agent session.
 
-- Do not create or rotate the live secret.
-- Do not run `az apim` / portal changes unless Julian asks.
-- Do not deploy ACA/Cloud Run as part of a code PR.
-- Do not publish historical reconciliation lots unless Julian names their run ids.
+- `list_tasks` with `include_saved=true` → `proposal_<uuid>` + `pending_calls`
+- `get_task` with that `proposal_*` run id
+- `reconciliation_status` with `reconciliation_id` or `pending_only=true`
+
+Then, only after Julian confirms, `decide_task` with the exact `pending_decision` pair.
+
+## 5. Verify without deciding a real proposal
+
+1. Read-only: `reconciliation_status` / `list_tasks(include_saved=true)` for a known waiting id.
+2. Auth deny: `decide_task` without `X-Autopilot-Owner-Token` → owner-required error.
+3. Autopilot UI/API: hosted `/api/runs/.../approvals/...` returns 403 without an independent owner token (unit-covered).
+4. Positive accept with a valid owner token needs ACA already bound to `AUTOPILOT-APPROVAL-OWNERS` (restart/deploy with Julian's OK). Do not use a live business proposal for the first proof.
+
+## Agent rules
+
+- Never print or commit secret values.
+- Do not approve/reject/cancel real reconciliations unless Julian names them.
+- Do not merge to `Develop` or deploy ACA without Julian's explicit OK.
