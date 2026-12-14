@@ -17,6 +17,27 @@ from mcp_servers.business.reconciliation import Invoice, Payment, reconcile, val
 logger = logging.getLogger(__name__)
 
 
+def test_partial_completion_notice():
+    """A successful match alone cannot confirm downstream steps."""
+    notice = documents_server.reconciliation_notice
+    assert notice("en", "completed", "run", True) == ""
+    assert notice("es", "not_applicable", "run", True) == ""
+    assert "Foundry" in notice("en", "error", "run", True)
+    assert "Neon" in notice("en", "completed", "", False)
+    assert "Azure SQL" in notice("es", "completed", "run", False)
+    assert "AUTOPILOT_RECONCILIATION_STATUS=partial" in notice("en", "disabled", "run", True)
+
+
+@pytest.mark.asyncio
+async def test_retry_only_transient_advisory_errors(monkeypatch):
+    """Retry one transient call and leave configuration failures alone."""
+    review = Mock(side_effect=[{"status": "error", "error": "APITimeoutError"}, {"status": "completed"}, {"status": "disabled"}])
+    monkeypatch.setattr(documents_server.foundry_reconciliation, "review_candidates", review)
+    assert (await documents_server.review_with_retry([{}]))["status"] == "completed"
+    assert (await documents_server.review_with_retry([{}]))["status"] == "disabled"
+    assert review.call_count == 3
+
+
 def test_audit_preserves_a_formatted_invoice_number(monkeypatch):
     """Whitespace around an invoice separator cannot trigger personal-ID redaction."""
     invoice = Invoice("F004 - 00006392", datetime(2025, 10, 3).date(), "Supplier", "", "", "PEN", [50], "invoice.pdf")
