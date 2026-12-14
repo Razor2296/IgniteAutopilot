@@ -39,9 +39,7 @@ configuration uses the dedicated `ignite-reconciliation-advisor` for the payment
 matches, review pairs, pending invoices and unidentified payments. The call is advisory and fail-open: a timeout, missing agent, invalid
 response, or unavailable permission does not prevent the deterministic reconciliation from completing.
 
-For the scheduled E2E, the local Autopilot desktop runs `documents__reconcile_flow`; sign in with Azure CLI and grant
-that user the Foundry Agent Consumer role on `ignite-reconciliation-advisor`. If reconciliation is later
-moved into ACA, grant the same role to the existing Autopilot managed identity. Autopilot does not create or refresh
+The cloud identity `id-ignite-autopilot` calls this agent from Container Apps. `scripts/ci/deploy-autopilot-aca.sh` grants `foundry_reconciliation.required_role_definitions` on the project in `AUTOPILOT_FOUNDRY_PROJECT_ENDPOINT`, using `role_scope_template`. Those roles let the identity invoke the saved agent, call the project Responses API, and create and delete the short-lived review conversation. The desktop Azure CLI user needs the same project access. Autopilot does not create or refresh
 agents at runtime. Do not overwrite the saved agent's instructions without reviewing the impact on its existing
 orchestration uses.
 
@@ -56,7 +54,7 @@ notifications. The notice identifies the run and case and explains the dbt outco
 The owner can ask Autopilot to open the run or specify the run, case, approve or reject, and a reason. Recording the
 decision requires the normal owner approval card even if the task uses Approve for me. The reason is redacted and
 the decision is recorded once with its timestamp. Approval acknowledges the suggestion and does not execute it.
-Synthetic tests never create owner decision requests.
+A file test waits for one owner decision through `documents__approve_reconciliation_test` before its Excel report is released and before Azure SQL is updated. That decision does not execute a Foundry suggestion. Case-by-case Foundry decisions stay on operational runs.
 
 ## Evaluation
 

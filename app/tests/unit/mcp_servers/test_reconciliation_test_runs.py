@@ -117,13 +117,11 @@ def test_inputs(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_reconciliation_test_records_neon_before_reporting_azure_pending(test_inputs, monkeypatch):
-    """The same ID is used for registration, outcomes, and Azure publication."""
+async def test_reconciliation_test_waits_for_approval_before_excel_release(test_inputs, monkeypatch):
+    """A proposal is saved in Neon, wakes Azure SQL, and does not publish before the owner approves."""
     calls = Mock()
     calls.start.return_value = {"status": "waiting"}
-    calls.mirror.return_value = False
-    monkeypatch.setattr(reconciliation_mirror, "enabled", lambda: True)
-    monkeypatch.setattr(reconciliation_mirror, "_wake_database", calls.warmup)
+    monkeypatch.setattr(reconciliation_mirror, "start_warmup", calls.warmup)
     history = Mock(side_effect=AssertionError("Synthetic test tried to read operational history"))
     monkeypatch.setattr(documents_server.foundry_reconciliation, "attach_neon_history", history)
     Path(test_inputs["payments"][0]).write_text(
@@ -132,21 +130,21 @@ async def test_reconciliation_test_records_neon_before_reporting_azure_pending(t
         encoding="utf-8",
     )
     monkeypatch.setattr(flow_store, "start_reconciliation_test", calls.start)
-    monkeypatch.setattr(flow_store, "finish_reconciliation_test", calls.finish)
+    monkeypatch.setattr(flow_store, "stage_reconciliation_test", calls.stage)
     monkeypatch.setattr(documents_server, "mirror_reconciliation_test", calls.mirror)
 
     summary = await documents_server.reconcile_payments(**test_inputs)
 
     history.assert_not_called()
-    assert [call[0] for call in calls.mock_calls if call[0] != "warmup"] == ["start", "finish", "mirror"]
     calls.warmup.assert_called_once_with()
-    assert calls.mock_calls[-1][0] == "mirror"
+    calls.mirror.assert_not_called()
+    assert [call[0] for call in calls.mock_calls] == ["start", "warmup", "stage"]
     run_id = calls.start.call_args.args[0]
-    assert calls.finish.call_args.args[:2] == (run_id, "completed")
-    assert [row["outcome"] for row in calls.finish.call_args.args[2]] == ["matched"]
-    assert calls.finish.call_args.args[2][0]["payment_reference"] == "TEST-F001-123"
+    assert calls.stage.call_args.args[0] == run_id
+    assert [row["outcome"] for row in calls.stage.call_args.args[1]] == ["matched"]
+    assert calls.stage.call_args.args[1][0]["payment_reference"] == "TEST-F001-123"
     assert len(reconciliation._execute_dbt.call_args.args[1]["payments"]) == 1
-    assert calls.finish.call_args.kwargs["invoice_inputs"] == [{
+    assert calls.stage.call_args.args[2] == [{
         "sha256": documents_server.file_hash(Path(test_inputs["invoices"][0])),
         "invoice_number": "F001-123",
         "source": "local_ledger_cache",
@@ -154,9 +152,42 @@ async def test_reconciliation_test_records_neon_before_reporting_azure_pending(t
         "autopilot_extraction_id": None,
         "ignite_extraction_id": None,
     }]
-    calls.mirror.assert_called_once_with(run_id)
-    assert calls.finish.call_args.kwargs["report_path"] == test_inputs["output_path"]
-    assert run_id in summary and "dashboard update is pending" in summary
+    assert calls.stage.call_args.args[3] == test_inputs["output_path"]
+    assert "waiting for your approval" in summary and "AUTOPILOT_AWAITING_APPROVAL=true" in summary
+    assert "dashboard update is pending" not in summary.split("AUTOPILOT_", 1)[0]
+    assert test_inputs["output_path"] not in summary.split("AUTOPILOT_", 1)[0]
+
+
+@pytest.mark.asyncio
+async def test_owner_approval_releases_the_report_then_the_dashboard(monkeypatch):
+    """Approval finishes the Neon row and then publishes. Rejection publishes nothing."""
+    run_id = "49955d5d-12fc-4c28-9983-a52ffaa5ccaa"
+    staged = {"report_path": "reports/proposal.xlsx", "outcomes": [{"outcome": "matched"}], "invoice_inputs": []}
+    finish = Mock()
+    reject = Mock(return_value=True)
+    mirror = Mock(return_value=True)
+    monkeypatch.setattr(flow_store, "staged_reconciliation_test", Mock(return_value=staged))
+    monkeypatch.setattr(flow_store, "finish_reconciliation_test", finish)
+    monkeypatch.setattr(flow_store, "reject_staged_reconciliation_test", reject)
+    monkeypatch.setattr(documents_server, "mirror_reconciliation_test", mirror)
+
+    approved = await documents_server.approve_reconciliation_test(
+        run_id, "approve", "The four invoices match.", language="en",
+    )
+
+    finish.assert_called_once_with(run_id, "completed", staged["outcomes"], invoice_inputs=[], report_path=staged["report_path"])
+    mirror.assert_called_once_with(run_id)
+    assert "Report: reports/proposal.xlsx" in approved and "AUTOPILOT_AZURE_MIRROR=confirmed" in approved
+
+    mirror.reset_mock()
+    rejected = await documents_server.approve_reconciliation_test(
+        run_id, "reject", "Hold this proposal.", language="es",
+    )
+
+    reject.assert_called_once()
+    mirror.assert_not_called()
+    finish.assert_called_once()
+    assert "Rechazado" in rejected and "reports/proposal.xlsx" not in rejected
 
 
 @pytest.mark.asyncio
@@ -169,13 +200,13 @@ async def test_test_fixture_records_only_its_ignite_extraction(test_inputs, monk
         "rows": cached["rows"], "source": "test_fixture_cache", "ignite_extraction_id": extraction_id,
     }))
     monkeypatch.setattr(flow_store, "start_reconciliation_test", Mock(return_value={"status": "waiting"}))
-    finish = Mock()
-    monkeypatch.setattr(flow_store, "finish_reconciliation_test", finish)
+    stage = Mock()
+    monkeypatch.setattr(flow_store, "stage_reconciliation_test", stage)
     monkeypatch.setattr(documents_server, "mirror_reconciliation_test", Mock(return_value=False))
 
     await documents_server.reconcile_payments(**test_inputs)
 
-    source, = finish.call_args.kwargs["invoice_inputs"]
+    source, = stage.call_args.args[2]
     assert source["source"] == "test_fixture_cache"
     assert source["ignite_extraction_id"] == extraction_id
     assert source["document_id"] is None and source["autopilot_extraction_id"] is None
@@ -269,7 +300,7 @@ async def test_reconciliation_test_refuses_a_fresh_shared_extraction(test_inputs
 async def test_reconciliation_test_does_not_publish_after_neon_write_failure(test_inputs, monkeypatch):
     """A failed outcomes update returns an incomplete error and leaves Azure untouched."""
     monkeypatch.setattr(flow_store, "start_reconciliation_test", Mock(return_value={"status": "waiting"}))
-    monkeypatch.setattr(flow_store, "finish_reconciliation_test", Mock(side_effect=psycopg.OperationalError))
+    monkeypatch.setattr(flow_store, "stage_reconciliation_test", Mock(side_effect=psycopg.OperationalError))
     mirror = Mock()
     monkeypatch.setattr(documents_server, "mirror_reconciliation_test", mirror)
 

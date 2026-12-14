@@ -31,8 +31,10 @@ Use this sequence for a single-invoice operational run. The Gmail procedure belo
 4. Verify the new run ID, outcome, amount and any payment reference in Neon. Verify the Excel report is ready and
    check whether Azure SQL publication was confirmed or remains pending.
 
-For a file-scoped test, query `documents__reconciliation_status` with its exact run ID. New completed tests record
-the cache source and available invoice IDs in `invoice_inputs`. Older tests have no recorded input provenance.
+For a file-scoped test, the proposal stays waiting until `documents__approve_reconciliation_test`. Approval releases
+the Excel report and then updates Azure SQL. Query `documents__reconciliation_status` with its exact run ID. New
+completed tests record the cache source and available invoice IDs in `invoice_inputs`. Older tests have no recorded
+input provenance.
 
 ## What must be ready
 
@@ -109,8 +111,8 @@ extraction export views before deploying desktop or MCP writers.
    running through the selected window; this schedule is not a Function timer.
 7. The dedicated Prompt agent `ignite-reconciliation-advisor` is available in Foundry project `juliancuray-7914` with its
    current model deployment. The reconciliation instruction and bounded case payload are sent for each review request
-   by Autopilot. The Azure CLI user signed in on the desktop
-   can invoke that agent (Foundry Agent Consumer on the agent scope).
+   by Autopilot. `scripts/ci/deploy-autopilot-aca.sh` grants the Container App identity `foundry_reconciliation.required_role_definitions` on the project in `AUTOPILOT_FOUNDRY_PROJECT_ENDPOINT`. The Azure CLI user signed in on the desktop
+   needs that same project access.
 8. Set `AUTOPILOT_FOUNDRY_REVIEW_ENABLED=true` in the local Autopilot user `.env` before starting Autopilot. The
    versioned default stays `false`; restart the engine so the local MCP documents server loads the override. This
    scheduled reconciliation calls Foundry locally, using the signed-in desktop identity.

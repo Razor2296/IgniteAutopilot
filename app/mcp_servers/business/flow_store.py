@@ -110,7 +110,8 @@ def start_reconciliation_test(run_id: str, label: str, payment_sources: list[str
         )
         row = conn.execute(
             """select status, matched, review, pending, unidentified, report_ready,
-                      summary::jsonb->>'input_fingerprint' as fingerprint
+                      summary::jsonb->>'input_fingerprint' as fingerprint,
+                      coalesce(summary::jsonb->>'awaiting_owner', '') as awaiting_owner
                from ignite_flow.reconciliation_runs where id = %s and es_prueba for update""",
             (run_id,),
         ).fetchone()
@@ -120,6 +121,72 @@ def start_reconciliation_test(run_id: str, label: str, payment_sources: list[str
             conn.execute("update ignite_flow.reconciliation_runs set status = 'waiting', finished_at = null where id = %s", (run_id,))
             row["status"] = "waiting"
         return row
+
+
+def stage_reconciliation_test(run_id: str, outcomes: list[dict[str, Any]], invoice_inputs: list[dict[str, Any]],
+                              report_path: str) -> None:
+    """Hold a finished proposal until the owner approves. The workbook stays unreleased and unpublished.
+
+    Raises:
+        RuntimeError: Neon is unconfigured or the test is missing or no longer waiting.
+        psycopg.Error: The proposal could not be saved.
+    """
+    counts = {key: sum(item["outcome"] == key for item in outcomes)
+              for key in ("matched", "review", "pending", "unidentified")}
+    with connect() as conn, conn.transaction():
+        cursor = conn.execute(
+            """update ignite_flow.reconciliation_runs
+               set matched = %(matched)s, review = %(review)s, pending = %(pending)s, unidentified = %(unidentified)s,
+                   report_ready = false, azure_mirror_pending = false,
+                   summary = (summary::jsonb || jsonb_build_object(
+                       'awaiting_owner', true, 'report_path', %(report_path)s::text,
+                       'invoice_inputs', %(invoice_inputs)s::jsonb, 'outcomes', %(outcomes)s::jsonb))::text
+               where id = %(run_id)s and es_prueba and status = 'waiting'""",
+            {**counts, "run_id": run_id, "report_path": report_path,
+             "invoice_inputs": Jsonb(invoice_inputs, dumps=to_json), "outcomes": Jsonb(outcomes, dumps=to_json)},
+        )
+        if cursor.rowcount != 1:
+            raise RuntimeError("Reconciliation test is missing or already finished.")
+
+
+def staged_reconciliation_test(run_id: str) -> dict[str, Any] | None:
+    """Return the proposal saved for an owner who has not decided yet.
+
+    Raises:
+        RuntimeError: Neon is unconfigured.
+        psycopg.Error: The proposal could not be read.
+    """
+    with connect() as conn:
+        row = conn.execute(
+            """select summary::jsonb as summary from ignite_flow.reconciliation_runs
+               where id = %s and es_prueba and status = 'waiting'
+                 and coalesce(summary::jsonb->>'awaiting_owner', '') = 'true'""",
+            (run_id,),
+        ).fetchone()
+    if not row:
+        return None
+    summary = row["summary"]
+    return summary if isinstance(summary, dict) else json.loads(summary)
+
+
+def reject_staged_reconciliation_test(run_id: str, reason: str) -> bool:
+    """Close a proposal without releasing its workbook or queueing a dashboard update.
+
+    Raises:
+        RuntimeError: Neon is unconfigured.
+        psycopg.Error: The rejection could not be saved.
+    """
+    with connect() as conn, conn.transaction():
+        cursor = conn.execute(
+            """update ignite_flow.reconciliation_runs
+               set status = 'failed', finished_at = now(), report_ready = false, azure_mirror_pending = false,
+                   summary = (summary::jsonb || jsonb_build_object(
+                       'awaiting_owner', false, 'owner_decision', 'reject', 'owner_reason', %(reason)s::text))::text
+               where id = %(run_id)s and es_prueba and status = 'waiting'
+                 and coalesce(summary::jsonb->>'awaiting_owner', '') = 'true'""",
+            {"run_id": run_id, "reason": reason},
+        )
+    return cursor.rowcount == 1
 
 
 def finish_reconciliation_test(run_id: str, status: str, outcomes: list[dict[str, Any]], error_type: str = "",
@@ -138,7 +205,8 @@ def finish_reconciliation_test(run_id: str, status: str, outcomes: list[dict[str
                    matched = %(matched)s, review = %(review)s, pending = %(pending)s, unidentified = %(unidentified)s,
                    azure_mirror_pending = %(ready)s, report_ready = %(ready)s, report_path = %(report_path)s,
                    summary = (summary::jsonb || jsonb_build_object('test_status', %(test_status)s::text,
-                       'error_type', nullif(%(error_type)s, ''), 'invoice_inputs', %(invoice_inputs)s::jsonb))::text
+                       'awaiting_owner', false, 'error_type', nullif(%(error_type)s, ''),
+                       'invoice_inputs', %(invoice_inputs)s::jsonb))::text
                where id = %(run_id)s and es_prueba and status = 'waiting'""",
             {**counts, "status": "done" if status == "completed" else "failed", "test_status": status,
              "run_id": run_id, "error_type": error_type, "invoice_inputs": Jsonb(invoice_inputs, dumps=to_json),

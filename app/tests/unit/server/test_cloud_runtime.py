@@ -111,6 +111,27 @@ def test_the_cloud_image_serves_the_intake_around_the_clock():
     assert '"AUTOPILOT_EXPOSE_MCP_SERVERS=documents;agent"' in aca
 
 
+def test_cloud_identity_foundry_roles_come_from_config():
+    """Deploy grants Foundry roles from modules.json on the project named in autopilot.env."""
+    root = APP_DIR.parent
+    deploy = (root / "scripts" / "ci" / "deploy-autopilot-aca.sh").read_text(encoding="utf-8")
+    modules = json.loads((APP_DIR / "config" / "modules.json").read_text(encoding="utf-8"))
+    env = (APP_DIR / "config" / "autopilot.env").read_text(encoding="utf-8")
+    roles = modules["foundry_reconciliation"]["required_role_definitions"]
+    endpoint = next(line.split("=", 1)[1].strip() for line in env.splitlines() if line.startswith("AUTOPILOT_FOUNDRY_PROJECT_ENDPOINT="))
+    account = endpoint.removeprefix("https://").split(".", 1)[0]
+    project = endpoint.rstrip("/").rsplit("/", 1)[-1]
+    assert roles and all(item["name"] and item["id"] for item in roles)
+    assert modules["foundry_reconciliation"]["role_scope_template"]
+    assert "AUTOPILOT_FOUNDRY_PROJECT_ENDPOINT" in deploy
+    assert "required_role_definitions" in deploy and "role_scope_template" in deploy
+    assert "mapfile" not in deploy and "print(" not in deploy
+    assert account not in deploy and project not in deploy
+    assert "Microsoft.CognitiveServices" not in deploy
+    assert all(item["id"] not in deploy and item["name"] not in deploy for item in roles)
+    logger.info("Foundry role grant reads configuration")
+
+
 def test_watches_can_be_switched_off_per_node(monkeypatch):
     """AUTOPILOT_MCP_WATCHES_ENABLED=false builds no MCP tool watches (Cloud Run); the default keeps them."""
     host = SimpleNamespace(registry={"servers": {"documents": {"watch": [{"tool": "process_payment_inbox", "interval_seconds": 300}]}}})

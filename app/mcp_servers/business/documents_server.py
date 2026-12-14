@@ -904,6 +904,17 @@ def reconciliation_test_outcomes(result: dict[str, list[Any]]) -> list[dict[str,
     return outcomes
 
 
+def test_proposal_reply(language: str, run_id: str, counts: dict[str, Any]) -> str:
+    """Ask the owner to approve a proposal without releasing the workbook or the dashboard."""
+    text = REPORT_TEXT[report_language(language)]
+    summary = text["summary"].format(
+        matched=counts.get("matched") or 0, review=counts.get("review") or 0,
+        pending=counts.get("pending") or 0, unidentified=counts.get("unidentified") or 0, bank="—",
+    )
+    return (f"{summary}\n{text['test_awaiting_approval']}\n"
+            f"AUTOPILOT_AWAITING_APPROVAL=true\nAUTOPILOT_RECONCILIATION_ID={run_id}")
+
+
 def mirror_reconciliation_test(run_id: str, *, diagnose: bool = False, language: str = "") -> bool:
     """Publish a recorded test and preserve its pending flag when Azure SQL is unavailable."""
     text = REPORT_TEXT[report_language(language)]
@@ -933,7 +944,7 @@ def mirror_reconciliation_test(run_id: str, *, diagnose: bool = False, language:
 
 async def reconcile_payment_test(label: str, invoices: list[str], payments: list[str], output_path: str, tolerance: float | None,
                                  days_window: int | None, language: str, refresh_extractions: bool, request_id: str = "") -> str:
-    """Run a file-scoped test with a Neon audit record and Azure SQL mirror status."""
+    """Run a file-scoped test. Neon stores the proposal until the owner approves the Excel report and dashboard update."""
     if not invoices or not payments:
         raise ToolError("Provide explicit invoice and payment inputs for a reconciliation test.")
     try:
@@ -956,6 +967,9 @@ async def reconcile_payment_test(label: str, invoices: list[str], payments: list
     except (psycopg.Error, RuntimeError) as exc:
         logger.error("Cannot register reconciliation test %s in Neon (%s)", run_id, type(exc).__name__)
         raise ToolError(text["test_start_error"]) from exc
+    if recorded and recorded.get("awaiting_owner") == "true":
+        reconciliation_mirror.start_warmup()
+        return test_proposal_reply(language, run_id, recorded)
     if recorded and recorded["status"] == "done":
         if not recorded["report_ready"]:
             raise ToolError(f"{text['status_no_excel']} {reference}")
@@ -991,6 +1005,7 @@ async def reconcile_payment_test(label: str, invoices: list[str], payments: list
             for entry in entries if entry["type"] == "factura"
         ]
         write_report(result, report, language=language, foundry_result=foundry, tolerance=tolerance, days_window=days_window)
+        proposal = summarize(result, report, language=language, foundry_status=foundry["status"], foundry_agent=foundry["agent"])
     except (Exception, asyncio.CancelledError) as exc:
         status = "cancelled" if isinstance(exc, asyncio.CancelledError) else "failed"
         try:
@@ -1006,18 +1021,12 @@ async def reconcile_payment_test(label: str, invoices: list[str], payments: list
             raise ToolError(f"{exc} {reference}") from exc
         raise ToolError(f"{text['test_failed']} {reference}") from exc
     try:
-        await asyncio.to_thread(flow_store.finish_reconciliation_test, run_id, "completed", outcomes,
-                                invoice_inputs=invoice_inputs, report_path=str(report))
+        await asyncio.to_thread(flow_store.stage_reconciliation_test, run_id, outcomes, invoice_inputs, str(report))
     except (psycopg.Error, RuntimeError) as exc:
         logger.error("Cannot save reconciliation test results for %s (%s)", run_id, type(exc).__name__)
         raise ToolError(f"{text['test_save_error']} {reference}") from exc
-    summary = summarize(result, report, language=language, foundry_status=foundry["status"], foundry_agent=foundry["agent"])
-    await reconciliation_mirror.wait_for_warmup()
-    mirrored = await asyncio.to_thread(mirror_reconciliation_test, run_id)
-    summary = reconciliation_notice(language, foundry["status"], run_id, mirrored) + summary
-    return (f"{summary}\n{text['test_recorded'].format(run_id=run_id)}\n"
-            f"{text['test_mirrored' if mirrored else 'test_mirror_pending']}\n"
-            f"AUTOPILOT_AZURE_MIRROR={'confirmed' if mirrored else 'pending'}\nAUTOPILOT_RECONCILIATION_ID={run_id}")
+    visible = "\n".join(line for line in proposal.splitlines() if not line.startswith(text["report"].split("{", 1)[0]))
+    return f"{visible}\n{text['test_awaiting_approval']}\nAUTOPILOT_AWAITING_APPROVAL=true\nAUTOPILOT_RECONCILIATION_ID={run_id}"
 
 
 @server.tool(annotations=REVERSIBLE_WRITE)
@@ -1033,6 +1042,54 @@ async def retry_reconciliation_test_mirror(run_id: str, language: str = "") -> s
     return f"{text['sync_retry_ok']} {text['sync_reference'].format(run_id=run_id)}"
 
 
+@server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
+@reconciliation_mirror.readiness_scope()
+async def approve_reconciliation_test(run_id: str, decision: Literal["approve", "reject"], reason: str,
+                                      language: str = "") -> str:
+    """Release or reject a staged test. Approval publishes the Excel report and then the dashboard."""
+    text = REPORT_TEXT[report_language(language)]
+    try:
+        run_id = str(uuid.UUID(run_id))
+    except ValueError as exc:
+        raise ToolError(text["sync_invalid"]) from exc
+    reason = reason.strip()
+    if decision not in ("approve", "reject") or not reason or len(reason) > foundry_reconciliation.MAX_DECISION_REASON_CHARS:
+        raise ToolError(text["test_decision_invalid"])
+    try:
+        staged = await asyncio.to_thread(flow_store.staged_reconciliation_test, run_id)
+    except (psycopg.Error, RuntimeError) as exc:
+        logger.warning("Cannot read staged reconciliation test %s (%s)", run_id, type(exc).__name__)
+        raise ToolError(text["test_not_waiting"]) from exc
+    if not staged:
+        raise ToolError(text["test_not_waiting"])
+    if decision == "reject":
+        try:
+            rejected = await asyncio.to_thread(flow_store.reject_staged_reconciliation_test, run_id, redact(reason)[0])
+        except (psycopg.Error, RuntimeError) as exc:
+            logger.warning("Cannot reject reconciliation test %s (%s)", run_id, type(exc).__name__)
+            raise ToolError(text["test_save_error"]) from exc
+        if not rejected:
+            raise ToolError(text["test_not_waiting"])
+        return text["test_rejected"]
+    report_path = str(staged.get("report_path") or "")
+    if not report_path:
+        raise ToolError(text["status_no_excel"])
+    try:
+        await asyncio.to_thread(
+            flow_store.finish_reconciliation_test, run_id, "completed", staged.get("outcomes") or [],
+            invoice_inputs=staged.get("invoice_inputs") or [], report_path=report_path,
+        )
+    except (psycopg.Error, RuntimeError) as exc:
+        logger.error("Cannot release reconciliation test %s (%s)", run_id, type(exc).__name__)
+        raise ToolError(text["test_save_error"]) from exc
+    reconciliation_mirror.start_warmup()
+    await reconciliation_mirror.wait_for_warmup()
+    mirrored = await asyncio.to_thread(mirror_reconciliation_test, run_id)
+    body = text["test_approved" if mirrored else "test_approved_mirror_pending"]
+    return (f"{body}\n{text['report'].format(path=report_path)}\n"
+            f"AUTOPILOT_AZURE_MIRROR={'confirmed' if mirrored else 'pending'}\nAUTOPILOT_RECONCILIATION_ID={run_id}")
+
+
 @server.tool(annotations=REVERSIBLE_WRITE)
 @reconciliation_mirror.readiness_scope()
 async def reconcile_payments(invoices: list[str] | None = None, payments: list[str] | None = None, output_path: str = "",
@@ -1045,8 +1102,9 @@ async def reconcile_payments(invoices: list[str] | None = None, payments: list[s
     use the whole local ledger. Unmatched invoices and payments are listed even when one side is empty.
     Files with identical content are included only once. Confirmed items from earlier manual runs are skipped.
     Set refresh_extractions to submit the supplied source documents to the current extractor instead of using cached rows.
-    For every requested test, supply a nonempty test_label and both input lists. A test always records its run and
-    outcomes in Neon and attempts the Azure SQL test mirror after saving its Excel report. It uses cached extractions and local payment tables.
+    For every requested test, supply a nonempty test_label and both input lists. A test records its proposal in Neon
+    and waits for documents__approve_reconciliation_test before releasing the Excel report and the Azure SQL update.
+    It uses cached extractions and local payment tables.
     For a single-invoice test, when payment rows explicitly reference the invoice, evaluate only those rows.
     Use the same test_run_id UUID to resume an identical test request.
     The report and summary are in English; pass language='es' only when the user asks for them in Spanish.
