@@ -223,8 +223,8 @@ def get_settings() -> Settings:
     home = Path.home()
     default_roots = [str(home / "Documents"), str(home / "Downloads"), str(home / "OneDrive")]
     settings = Settings(
-        model=os.getenv("AUTOPILOT_MODEL", "anthropic:claude-sonnet-5-5"),
-        models=[item.strip() for item in os.getenv("AUTOPILOT_MODELS", "anthropic:claude-sonnet-5-5").split(",") if item.strip()],
+        model=os.getenv("AUTOPILOT_MODEL", "gemini:gemini-3.8-flash"),
+        models=[item.strip() for item in os.getenv("AUTOPILOT_MODELS", "gemini:gemini-3.8-flash").split(",") if item.strip()],
         fallback_model=os.getenv("AUTOPILOT_FALLBACK_MODEL", "").strip(),
         azure_openai_api_version=os.getenv("AUTOPILOT_AZURE_OPENAI_API_VERSION", "2024-10-21"),
         openai_responses_models=[

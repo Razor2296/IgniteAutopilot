@@ -54,9 +54,9 @@ The model is chosen in the composer (Codex-style picker). Each provider translat
 
 | Provider | Models | Key (Key Vault) |
 |---|---|---|
-| Anthropic | Claude Sonnet 5.5 (default), Opus 5.5, Fable 5.1, Haiku 5.5 | `ANTHROPIC-API-KEY` |
+| Anthropic | Paused: Claude Sonnet 5.5, Opus 5.5, Fable 5.1, Haiku 5.5 | `ANTHROPIC-API-KEY` |
 | Azure OpenAI | GPT-4.1 Mini (GPT-6.1 Terra and Sol pending quota; Sol goes through the Responses API) | `AZURE-OPENAI-API-KEY`, `AZURE-OPENAI-ENDPOINT` |
-| Google Gemini | Gemini 4 Argon, Gemini 3.8 Flash | `GEMINI-API-KEY` |
+| Google Gemini | Gemini 4 Argon, Gemini 3.8 Flash (default) | `GEMINI-API-KEY` |
 | xAI Grok | Grok 4.7, Grok 4.6 | `GROK-API-KEY` |
 | DeepSeek | DeepSeek V4.1 Flash, DeepSeek V4 Pro | `DEEPSEEK-API-KEY` |
 

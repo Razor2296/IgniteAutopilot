@@ -227,14 +227,14 @@ async def test_failed_model_switches_once_to_the_fallback(tmp_path, monkeypatch)
     get_settings.cache_clear()
     script = [
         ([tool_use("t7", "system__system_health", {})], "tool_use"),
-        BrainError("Claude no respondió: Connection error."),
+        BrainError("Gemini no respondió: Connection error."),
         ([text("Todo bien.")], "end_turn"),
     ]
     runner, claude, _host = make_runner(tmp_path, script, {"system__system_health": Risk.READ})
     run = Run("thr_agent07")
     await runner.execute(run, RunRequest(text="¿Cómo está mi equipo?"))
     assert run.state is RunState.DONE
-    assert claude.providers == ["anthropic", "openai"]
+    assert claude.providers == ["gemini", "openai"]
     assert claude.requests[2]["model"] == "gpt-4.1-mini" and claude.requests[2]["messages"] == claude.requests[1]["messages"]
     assert any(e.type is EventType.STATUS and e.data.get("fallback") for e in run.events)
     assert runner.threads.load("thr_agent07")["model"] == "openai:gpt-4.1-mini"
@@ -245,10 +245,10 @@ async def test_fallback_failing_too_ends_the_run(tmp_path, monkeypatch):
     """The fallback is tried once; if it fails as well the run fails with the error."""
     monkeypatch.setenv("AUTOPILOT_FALLBACK_MODEL", "openai:gpt-4.1-mini")
     get_settings.cache_clear()
-    runner, claude, _host = make_runner(tmp_path, [BrainError("Claude caído"), BrainError("Azure caído")], {})
+    runner, claude, _host = make_runner(tmp_path, [BrainError("Gemini caído"), BrainError("Azure caído")], {})
     run = Run("thr_agent08")
     await runner.execute(run, RunRequest(text="hola"))
-    assert run.state is RunState.FAILED and claude.providers == ["anthropic", "openai"]
+    assert run.state is RunState.FAILED and claude.providers == ["gemini", "openai"]
     assert run.events[-2].type is EventType.ERROR and "Azure caído" in run.events[-2].data["text"]
 
 

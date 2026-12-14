@@ -43,7 +43,7 @@ def fake_az(monkeypatch):
 
 def test_ready_pc_answers_fast_without_az(monkeypatch):
     """With the default provider's key available, the quick check never shells out."""
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    monkeypatch.setenv("GEMINI_API_KEY", "g-test")
     monkeypatch.setattr(setup_check, "_az", lambda *a, **k: pytest.fail("az must not run on the fast path"))
     assert setup_check.check() == {"ready": True}
 
@@ -53,7 +53,7 @@ def test_missing_cli_is_reported(monkeypatch):
     monkeypatch.setattr(setup_check, "az_path", lambda: "")
     report = setup_check.check(full=True)
     assert report["ready"] is False and report["az_installed"] is False and report["account"] == ""
-    assert "Claude" in report["providers_missing"] and report["download_url"].startswith("https://")
+    assert "Gemini" in report["providers_missing"] and report["download_url"].startswith("https://")
 
 
 def test_signed_out_and_denied_vault(fake_az, monkeypatch):
@@ -76,7 +76,7 @@ def test_signed_in_with_vault_access_is_ready(fake_az, monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "g-test")
     report = setup_check.check(full=True)
     assert report["ready"] is True and report["vault_ok"] is True
-    assert "Claude" in report["providers_ready"] and "Gemini" in report["providers_ready"]
+    assert "Claude" not in report["providers_ready"] and "Gemini" in report["providers_ready"]
 
 
 def test_az_arguments_survive_the_batch_wrapper(fake_az):
