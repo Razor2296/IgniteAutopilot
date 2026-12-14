@@ -21,6 +21,7 @@ from backend.integrations.notifier import (
     extract_azure_mirror_status,
     extract_batch_id,
     extract_document_lines,
+    extract_pending_steps,
     extract_reconciliation_review_notice,
     extract_reconciliation_summary,
     extract_report_paths,
@@ -338,6 +339,7 @@ class AgentRunner:
         report_documents = extract_document_lines(text) if status == "ok" else []
         report_batch_id = extract_batch_id(text, report_paths) if status == "ok" else ""
         azure_mirror = extract_azure_mirror_status(text) if status == "ok" and name in RECONCILIATION_TOOLS else ""
+        pending_steps = extract_pending_steps(text) if status == "ok" and name in RECONCILIATION_TOOLS else []
         review_notice = extract_reconciliation_review_notice(text) if status == "ok" and name in RECONCILIATION_TOOLS else ""
         limit = get_settings().tool_result_max_chars
         if len(text) > limit:
@@ -357,6 +359,7 @@ class AgentRunner:
         if status == "ok" and name in RECONCILIATION_TOOLS:
             action["email_module"] = RECONCILIATION_EMAIL_MODULE
             action["azure_mirror"] = azure_mirror
+            action["pending_steps"] = pending_steps
             action["review_notice"] = review_notice
             language = arguments.get("language")
             if language in ("en", "es"):
@@ -437,6 +440,7 @@ class AgentRunner:
                     summary=next((action["report_summary"] for action in reversed(actions) if "report_summary" in action), ""),
                     metrics=next((action["report_metrics"] for action in reversed(actions) if "report_metrics" in action), {}),
                     azure_mirror=next((action["azure_mirror"] for action in reversed(actions) if "azure_mirror" in action), ""),
+                    pending_steps=next((action["pending_steps"] for action in reversed(actions) if "pending_steps" in action), []),
                     review_notice=next((action["review_notice"] for action in reversed(actions) if action.get("review_notice")), ""),
                     documents=next((action["report_documents"] for action in reversed(actions) if "report_documents" in action), []),
                     batch_id=next((action["report_batch_id"] for action in reversed(actions) if action.get("report_batch_id")), ""),

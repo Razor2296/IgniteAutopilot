@@ -26,6 +26,9 @@ IGNITE_URL_ENV = "IGNITE_API_URL"
 IGNITE_KEY_ENV = "IGNITE_API_KEY"
 """Env var with Ignite API's key (secret, set by the host from Key Vault)."""
 
+APIM_KEY_ENV = "AUTOPILOT_APIM_IGNITE_KEY"
+"""API-scoped subscription used only for the configured extraction gateway."""
+
 logger = logging.getLogger("autopilot.mcp.documents.ignite")
 
 POLL_INTERVAL_SECONDS = module_value("ignite_client", "poll_interval_seconds")
@@ -44,24 +47,29 @@ IGNITE_SERVICE = module_value("ignite_client", "service_name")
 """Service name stored in the processing statistics for Ignite API calls."""
 
 
-def _config() -> tuple[str, str]:
-    """Return (base URL, API key) or raise a user-safe ToolError."""
+def _config() -> tuple[str, dict[str, str]]:
+    """Require gateway and backend credentials before reading or uploading a document."""
     url = os.getenv(IGNITE_URL_ENV, "").strip().rstrip("/")
     key = os.getenv(IGNITE_KEY_ENV, "").strip()
     if not url or not key:
         raise ToolError("Ignite API no está configurado: falta IGNITE_API_URL o IGNITE-API-KEY en el Key Vault.")
-    return url, key
+    subscription = os.getenv(APIM_KEY_ENV, "").strip()
+    if not subscription:
+        raise ToolError("The Ignite API Management subscription is missing. Check the Key Vault reference.")
+    return url, {"X-API-Key": key, "Ocp-Apim-Subscription-Key": subscription}
 
 
-async def _poll(client: httpx.AsyncClient, url: str, key: str, job_id: str, deadline: float) -> dict[str, Any]:
+async def _poll(client: httpx.AsyncClient, url: str, job_id: str, deadline: float) -> dict[str, Any]:
     """Poll an async extraction job until it completes, fails or the budget runs out."""
     while time.monotonic() < deadline:
         await asyncio.sleep(POLL_INTERVAL_SECONDS)
         try:
-            response = await client.get(f"{url}/api/v1/jobs/{job_id}", headers={"X-API-Key": key})
+            response = await client.get(f"{url}/api/v1/jobs/{job_id}")
         except httpx.HTTPError as exc:
             logger.warning("Polling job %s failed: %s", job_id, exc)
             continue
+        if response.status_code in (401, 403):
+            raise ToolError("Check the API Management subscription and Ignite API credentials.")
         if response.status_code not in (200, 202):
             logger.warning("Job %s poll HTTP %s", job_id, response.status_code)
             continue
@@ -98,7 +106,7 @@ async def _extract(path: Path, template: str) -> dict[str, Any]:
     Raises:
         ToolError: unreadable/empty/too large file, rejected key, HTTP error, timeout or a failed job.
     """
-    url, key = _config()
+    url, headers = _config()
     try:
         data = path.read_bytes()
     except OSError as exc:
@@ -113,9 +121,9 @@ async def _extract(path: Path, template: str) -> dict[str, Any]:
     deadline = time.monotonic() + MAX_WAIT_SECONDS
     logger.info("Ignite API extract %s (%d bytes) template=%s", path.name, len(data), template)
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=timeout, headers=headers) as client:
             response = await client.post(
-                f"{url}/api/v1/extract", headers={"X-API-Key": key}, params={"mode": "auto"},
+                f"{url}/api/v1/extract", params={"mode": "auto"},
                 data={"template_name": template}, files={"file": (path.name, data, mime)},
             )
             if response.status_code == 200:
@@ -125,9 +133,9 @@ async def _extract(path: Path, template: str) -> dict[str, Any]:
                 job_id = info.get("job_id") or info.get("id") or str(info.get("statusQueryGetUri") or "").rstrip("/").split("/")[-1]
                 if not job_id:
                     raise ToolError("Ignite API aceptó el archivo pero no devolvió el id del trabajo.")
-                return await _poll(client, url, key, str(job_id), deadline)
+                return await _poll(client, url, str(job_id), deadline)
             if response.status_code in (401, 403):
-                raise ToolError("Ignite API rechazó la clave (IGNITE-API-KEY).")
+                raise ToolError("Check the API Management subscription and Ignite API credentials.")
             logger.error("Ignite API HTTP %s: %s", response.status_code, response.text[:300])
             raise ToolError(f"Ignite API respondió {response.status_code}.")
     except httpx.TimeoutException as exc:

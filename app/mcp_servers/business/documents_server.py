@@ -752,17 +752,18 @@ async def review_with_retry(cases: list[dict[str, Any]]) -> dict[str, Any]:
 
 def reconciliation_notice(language: str, foundry_status: str, run_id: str, mirrored: bool) -> str:
     """Flag missing downstream confirmations after Excel export, separately from match outcomes."""
-    missing = []
+    missing = {}
     if foundry_status not in ("completed", "not_applicable"):
-        missing.append(f"Foundry ({foundry_status})")
+        missing["foundry"] = f"Foundry ({foundry_status})"
     if not run_id:
-        missing.append("Neon")
+        missing["neon"] = "Neon"
     if not mirrored:
-        missing.append("Azure SQL")
+        missing["azure"] = "Azure SQL"
     if not missing:
         return ""
-    notice = REPORT_TEXT[report_language(language)]["partial_run"].format(steps=", ".join(missing))
-    return f"{notice}\nAUTOPILOT_RECONCILIATION_STATUS=partial\n"
+    notice = REPORT_TEXT[report_language(language)]["partial_run"].format(steps=", ".join(missing.values()))
+    steps = ",".join(missing)
+    return f"{notice}\nAUTOPILOT_RECONCILIATION_STATUS=partial\nAUTOPILOT_PENDING_STEPS={steps}\n"
 
 
 async def run_reconciliation(entries: list[dict[str, Any]], output: Path, tolerance: float | None, days_window: int | None,
@@ -942,6 +943,8 @@ async def reconcile_payment_test(label: str, invoices: list[str], payments: list
     if recorded and recorded["status"] == "done":
         if not recorded["report_ready"]:
             raise ToolError(f"Test {run_id} is saved in Neon. Its Excel report must be completed before mirroring.")
+        reconciliation_mirror.start_warmup()
+        await reconciliation_mirror.wait_for_warmup()
         mirrored = await asyncio.to_thread(mirror_reconciliation_test, run_id)
         counts = text["summary"].format(**recorded, bank="—")
         return (f"{counts}\n{text['test_recorded'].format(run_id=run_id)}\n"
@@ -951,6 +954,7 @@ async def reconcile_payment_test(label: str, invoices: list[str], payments: list
         ledger = load_ledger()
         if refresh_extractions:
             raise ToolError("Test runs use cached extractions and cannot refresh documents through the shared Ignite API.")
+        reconciliation_mirror.start_warmup()
         entries = []
         for path in invoice_paths:
             entries.append(await process_file(path, "factura", ledger, persist=False, cached_only=True))
@@ -992,6 +996,7 @@ async def reconcile_payment_test(label: str, invoices: list[str], payments: list
         logger.error("Cannot save reconciliation test results for %s (%s)", run_id, type(exc).__name__)
         raise ToolError(f"Test {run_id} is incomplete: its results could not be confirmed in Neon.") from exc
     summary = summarize(result, report, language=language, foundry_status=foundry["status"], foundry_agent=foundry["agent"])
+    await reconciliation_mirror.wait_for_warmup()
     mirrored = await asyncio.to_thread(mirror_reconciliation_test, run_id)
     summary = reconciliation_notice(language, foundry["status"], run_id, mirrored) + summary
     return (f"{summary}\n{text['test_recorded'].format(run_id=run_id)}\n"
@@ -1012,6 +1017,7 @@ async def retry_reconciliation_test_mirror(run_id: str) -> str:
 
 
 @server.tool(annotations=REVERSIBLE_WRITE)
+@reconciliation_mirror.readiness_scope()
 async def reconcile_payments(invoices: list[str] | None = None, payments: list[str] | None = None, output_path: str = "",
                              tolerance: float | None = None, days_window: int | None = None, language: str = "",
                              refresh_extractions: bool = False, test_label: str = "", test_run_id: str = "") -> str:
@@ -1035,6 +1041,7 @@ async def reconcile_payments(invoices: list[str] | None = None, payments: list[s
             return await reconcile_payment_test(test_label.strip(), invoices or [], payments or [], output_path,
                                                 tolerance, days_window, language, refresh_extractions, test_run_id)
         ledger = load_ledger()
+        reconciliation_mirror.start_warmup()
         if invoices or payments:
             invoice_paths = expand_paths(invoices or [])
             payment_paths = expand_paths(payments or [])
@@ -1068,6 +1075,7 @@ async def reconcile_payments(invoices: list[str] | None = None, payments: list[s
     run_id, mirrored = "", False
     if reconciliation_mirror.enabled() or os.getenv(DATABASE_URL_ENV, "").strip():
         reviews = foundry_reconciliation.review_requests(result, foundry_result)
+        await reconciliation_mirror.wait_for_warmup()
         run_id, mirrored = await asyncio.to_thread(publish_manual_reconciliation, result, report, summary, reviews)
         text = REPORT_TEXT[report_language(language)]
         if reconciliation_mirror.enabled():
@@ -1431,6 +1439,7 @@ async def intake_messages(conn: Any, ledger: dict[str, Any], fresh: list[Any], b
                 known = flow_line(attachment.name, stored["doc_kind"], stored).split(": ", 1)[1] if stored else ""
                 lines.append(f"↺ {attachment.name}: already processed" + (f" ({known})" if known else ""))
                 continue
+            reconciliation_mirror.start_warmup()
             if get_settings().blob_ingestion_enabled:
                 try:
                     await asyncio.to_thread(payment_inbox.upload_attachment, attachment.path, attachment, document_id)
@@ -1477,6 +1486,7 @@ async def retry_stalled(conn: Any, ledger: dict[str, Any]) -> tuple[list[str], b
             lines.append(f"✖ {row['file_name']}: the local copy is gone, could not retry")
             failures.append(row["file_name"])
             continue
+        reconciliation_mirror.start_warmup()
         if settings.blob_ingestion_enabled:
             attachment = payment_inbox.Attachment(row["file_name"], row["mime_type"], b"", path=path, sha256=row["sha256"])
             try:
@@ -1659,7 +1669,9 @@ async def reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, A
                             language: str = "", *, invoice_document_id: str | None = None) -> str:
     """Log unexpected failures with a reference and return a useful MCP error instead of the SDK's generic message."""
     try:
-        return await _reconcile_in_flow(conn, batch_id, ledger, allow_future, language, invoice_document_id=invoice_document_id)
+        async with reconciliation_mirror.readiness_scope():
+            reconciliation_mirror.start_warmup()
+            return await _reconcile_in_flow(conn, batch_id, ledger, allow_future, language, invoice_document_id=invoice_document_id)
     except ToolError:
         raise
     except Exception as exc:
@@ -1950,6 +1962,7 @@ async def _reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, 
         await asyncio.to_thread(flow_store.close_batch, conn, batch_id, "reconciled")
     mirrored = False
     if reconciliation_mirror.enabled():
+        await reconciliation_mirror.wait_for_warmup()
         mirrored_ids = await asyncio.to_thread(reconciliation_mirror.publish_pending, conn, priority_run_id=run_id)
         text = REPORT_TEXT[report_language(language)]
         mirrored = run_id in mirrored_ids
@@ -2034,7 +2047,8 @@ async def payment_flow_pass() -> str:
                 holder = await asyncio.to_thread(flow_store.lease_holder, conn, FLOW_LEASE)
                 logger.info("Payment-flow pass skipped: %s holds the lease", holder)
                 return f"Another node ({holder}) is running a payment-flow pass; its results show in flow_status."
-            return await _flow_pass_body(conn)
+            async with reconciliation_mirror.readiness_scope():
+                return await _flow_pass_body(conn)
     finally:
         conn.close()
 

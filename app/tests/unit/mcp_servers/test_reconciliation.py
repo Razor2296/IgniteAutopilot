@@ -10,6 +10,16 @@ from mcp_servers.business import reconciliation as rec
 logger = logging.getLogger(__name__)
 
 
+def test_discounted_line_amount_and_legacy_alias():
+    """The net item amount cannot replace the stated invoice total or the unit price."""
+    row = {"Importe_Individual": "432.00", "Importe_Total": "480.00", "Precio_Unitario": "480.00", "Total_Factura": "5,002.00",
+           "Fecha_Pago": "14/12/2026", "UUID": "550e8400-e29b-41d4-a716-446655440000"}
+    values = rec._invoice_row_evidence(row)
+    assert (values["line_amount"], values["unit_price"], values["stated_total"]) == (432, 480, 5002)
+    assert rec._invoice_row_evidence({"Importe_Total": "432.00"})["line_amount"] == 432
+    assert rec._invoice_row_evidence({"Total_Factura": "5,002.00"})["line_amount"] is None
+
+
 @pytest.mark.parametrize(("text", "expected"), [
     ("1.234,56", 1234.56), ("1,234.56", 1234.56), ("S/ 2,500.00", 2500.0), ("2,500", 2500.0), ("10,5", 10.5),
     ("S/.169.00", 169.0), ("(150.00)", -150.0), ("-80", -80.0), ("$2,500.00 mxn", 2500.0), (99.9, 99.9),

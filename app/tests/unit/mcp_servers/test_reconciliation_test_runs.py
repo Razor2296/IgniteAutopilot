@@ -1,5 +1,6 @@
 """Test-mode reconciliation auditing in Neon and idempotent Azure publication."""
 
+import asyncio
 import json
 import logging
 import shutil
@@ -15,6 +16,43 @@ from mcp_servers.business import documents_server, flow_store, ignite_client, re
 from mcp_servers.business.reconciliation import Invoice, Payment, reconcile, validate_invoices
 
 logger = logging.getLogger(__name__)
+
+
+@pytest.mark.asyncio
+async def test_warmup_once_per_active_run(monkeypatch):
+    """Idle polling, disabled mirrors and nested batch processing should never trigger extra logins."""
+    wake = Mock()
+    monkeypatch.setattr(reconciliation_mirror, "_wake_database", wake)
+    monkeypatch.setattr(reconciliation_mirror, "enabled", lambda: False)
+    async with reconciliation_mirror.readiness_scope():
+        reconciliation_mirror.start_warmup()
+    monkeypatch.setattr(reconciliation_mirror, "enabled", lambda: True)
+    async with reconciliation_mirror.readiness_scope():
+        await reconciliation_mirror.wait_for_warmup()
+    wake.assert_not_called()
+    for expected in (1, 2):
+        async with reconciliation_mirror.readiness_scope():
+            reconciliation_mirror.start_warmup()
+            await asyncio.sleep(0)
+            async with reconciliation_mirror.readiness_scope():
+                reconciliation_mirror.start_warmup()
+                await reconciliation_mirror.wait_for_warmup()
+            assert wake.call_count == expected
+
+
+def test_warmup_retries_cold_database_and_closes_connection(monkeypatch):
+    """A temporary driver error can occur while the serverless database resumes."""
+    driver, connection = Mock(), Mock()
+    driver.Error = OSError
+    driver.connect.side_effect = [OSError("HY000", "resuming"), connection]
+    monkeypatch.setattr(reconciliation_mirror, "pyodbc", driver)
+    monkeypatch.setenv(reconciliation_mirror.AZURE_SQL_ENV, "sample")
+    monkeypatch.setattr(reconciliation_mirror, "_azure_dbt_credentials", lambda: {"DBT_ENV_SECRET_AZURE_MIRROR_TOKEN": "test"})
+    monkeypatch.setattr(reconciliation_mirror.time, "sleep", Mock())
+    reconciliation_mirror._wake_database()
+    assert driver.connect.call_count == 2
+    connection.close.assert_called_once_with()
+    connection.execute.assert_not_called()
 
 
 def test_partial_completion_notice():
@@ -84,6 +122,8 @@ async def test_reconciliation_test_records_neon_before_reporting_azure_pending(t
     calls = Mock()
     calls.start.return_value = {"status": "waiting"}
     calls.mirror.return_value = False
+    monkeypatch.setattr(reconciliation_mirror, "enabled", lambda: True)
+    monkeypatch.setattr(reconciliation_mirror, "_wake_database", calls.warmup)
     history = Mock(side_effect=AssertionError("Synthetic test tried to read operational history"))
     monkeypatch.setattr(documents_server.foundry_reconciliation, "attach_neon_history", history)
     Path(test_inputs["payments"][0]).write_text(
@@ -98,7 +138,9 @@ async def test_reconciliation_test_records_neon_before_reporting_azure_pending(t
     summary = await documents_server.reconcile_payments(**test_inputs)
 
     history.assert_not_called()
-    assert [call[0] for call in calls.mock_calls] == ["start", "finish", "mirror"]
+    assert [call[0] for call in calls.mock_calls if call[0] != "warmup"] == ["start", "finish", "mirror"]
+    calls.warmup.assert_called_once_with()
+    assert calls.mock_calls[-1][0] == "mirror"
     run_id = calls.start.call_args.args[0]
     assert calls.finish.call_args.args[:2] == (run_id, "completed")
     assert [row["outcome"] for row in calls.finish.call_args.args[2]] == ["matched"]
@@ -266,12 +308,27 @@ def test_invoice_extractions_are_sent_to_one_dbt_operation(monkeypatch):
     publish.assert_called_once_with("invoices", payload)
 
 
+def test_azure_mirror_uses_dbt_virtual_environment(monkeypatch, tmp_path):
+    """The cloud dbt command links to a different environment than the application."""
+    command = tmp_path / "bin" / "dbt"
+    target = tmp_path / "venv" / "bin" / "dbt"
+    monkeypatch.setattr(reconciliation_mirror, "dbt_executable", lambda: str(command))
+    monkeypatch.setattr(reconciliation_mirror, "_azure_dbt_credentials", lambda: {})
+    resolve = Path.resolve
+    monkeypatch.setattr(Path, "resolve", lambda path: target if path == command else resolve(path))
+    launch = Mock(return_value=Mock(returncode=0))
+    monkeypatch.setattr(reconciliation_mirror.subprocess, "run", launch)
+    reconciliation_mirror._publish_dbt("runs", "[]")
+    interpreter = Path(launch.call_args.args[0][0])
+    assert interpreter.parent == target.parent and interpreter.stem == "python"
+
+
 def test_azure_dbt_retries_driver_failure_once(monkeypatch):
     """Retry a driver failure with the same snapshot and a new dbt process."""
     monkeypatch.setattr(reconciliation_mirror, "dbt_executable", lambda: "dbt")
     monkeypatch.setattr(reconciliation_mirror, "_azure_dbt_credentials", lambda: {})
     monkeypatch.setattr(reconciliation_mirror.time, "sleep", Mock())
-    launch = Mock(side_effect=[Mock(returncode=1, stdout=b"ODBC [HY000]"), Mock(returncode=0)])
+    launch = Mock(side_effect=[Mock(returncode=1, stdout=b"ODBC [HY000]", stderr=b""), Mock(returncode=0)])
     monkeypatch.setattr(reconciliation_mirror.subprocess, "run", launch)
 
     reconciliation_mirror._publish_dbt("invoices", '{"extractions": [], "items": []}')

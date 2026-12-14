@@ -10,8 +10,8 @@ param functionAppName string
 param keyVaultName string = 'kvigniteautopilot'
 @description('Existing Application Insights component in this resource group.')
 param appInsightsName string = 'appi-ignite-autopilot'
-@description('Ignite API base URL.')
-param igniteApiUrl string
+@description('API Management base URL for Ignite extraction and job polling.')
+param igniteApiUrl string = 'https://ignite-autopilot-apim.azure-api.net/ignite'
 @description('Principal ID of the existing Autopilot cloud identity that uploads validated email attachments.')
 param autopilotUploaderPrincipalId string
 @description('Container for validated Gmail attachments.')
@@ -120,6 +120,7 @@ resource functionApp 'Microsoft.Web/sites@2024-04-01' = {
         { name: 'APPLICATIONINSIGHTS_CONNECTION_STRING', value: appInsights.properties.ConnectionString }
         { name: 'AUTOPILOT_DATABASE_URL', value: '@Microsoft.KeyVault(SecretUri=${keyVaultUri}secrets/AUTOPILOT-DATABASE-URL)' }
         { name: 'IGNITE_API_KEY', value: '@Microsoft.KeyVault(SecretUri=${keyVaultUri}secrets/IGNITE-API-KEY)' }
+        { name: 'AUTOPILOT_APIM_IGNITE_KEY', value: '@Microsoft.KeyVault(SecretUri=${keyVaultUri}secrets/AUTOPILOT-APIM-IGNITE-KEY)' }
         { name: 'IGNITE_API_URL', value: igniteApiUrl }
         { name: 'AUTOPILOT_BLOB_ACCOUNT_URL', value: storage.properties.primaryEndpoints.blob }
         { name: 'AUTOPILOT_BLOB_RESOURCE_ID', value: storage.id }

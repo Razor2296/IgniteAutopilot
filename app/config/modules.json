@@ -1,5 +1,6 @@
 {
   "reconciliation_mirror": {
+    "access_token_attribute": 1256,
     "token_scope": "https://database.windows.net/.default",
     "batch_size": 10,
     "connect_timeout": 90,
@@ -45,6 +46,8 @@
       "GEMINI_API_KEY": "GEMINI-API-KEY",
       "AUTOPILOT_DATABASE_URL": "AUTOPILOT-DATABASE-URL",
       "IGNITE_API_KEY": "IGNITE-API-KEY",
+      "AUTOPILOT_APIM_IGNITE_KEY": "AUTOPILOT-APIM-IGNITE-KEY",
+      "AUTOPILOT_APIM_AUTOPILOT_KEY": "AUTOPILOT-APIM-AUTOPILOT-KEY",
       "AZURE_OPENAI_API_KEY": "AZURE-OPENAI-API-KEY",
       "AZURE_OPENAI_ENDPOINT": "AZURE-OPENAI-ENDPOINT",
       "AUTOPILOT_SMTP_PASSWORD": "AUTOPILOT-SMTP-PASSWORD",
@@ -144,6 +147,8 @@
     ],
     "document_line_pattern": "(?m)^(?:✔|🔎|⏳|❓|🏦|⚠|∅|☑)\\s+.+$",
     "azure_mirror_pattern": "(?m)^AUTOPILOT_AZURE_MIRROR=(confirmed|pending)$",
+    "pending_steps_pattern": "(?m)^AUTOPILOT_PENDING_STEPS=([a-z,]+)$",
+    "mirror_log_pattern": "(?i)AUTOPILOT_AZURE_MIRROR=pending|Azure SQL mirror was not confirmed|Error executing tool retry_reconciliation_test_mirror",
     "reconciliation_review_pattern": "(?m)^AUTOPILOT_REVIEW_REQUEST=(.+)$",
     "document_accents": {
       "✔": "matched",
@@ -201,10 +206,12 @@
     "status_pill_keys": {
       "done": "run_email_status_done",
       "with_errors": "run_email_status_with_errors",
+      "partial": "run_email_partial",
       "failed": "run_email_status_failed",
       "cancelled": "run_email_status_cancelled"
     },
     "status_pill_colors": {
+      "partial": ["warning", "card_bg"],
       "done": [
         "header_accent",
         "status_pill_shell"
@@ -594,7 +601,7 @@
       ]
     },
     "template_fields": {
-      "Invoice_Standard": "Numero_Factura, Fecha_Factura (DD/MM/YYYY), Emisor, Receptor, RFC_Emisor, Moneda, Subtotal antes de impuestos, IVA como importe monetario explícito, Total_Factura como importe final explícito de toda la factura, Descripcion, Cantidad, Precio_Unitario, Importe_Total por ítem (una fila por ítem; repetir los importes de factura en sus ítems; no sustituir Total_Factura por el subtotal ni IVA por una tasa)",
+      "Invoice_Standard": "Fecha_Factura, Numero_Factura, UUID (solo folio fiscal o UUID explícito de la factura, nunca Org ID), Fecha_Vencimiento, Fecha_Pago (solo pago efectuado, no confundir con vencimiento ni emisión), Moneda, Emisor, RFC_Emisor, Receptor, Direccion_Receptor y Correo_Receptor (solo datos de facturación del cliente), Codigo_Item, Descripcion, Cantidad, Precio_Unitario, Importe_Individual (importe final impreso del ítem después de descuentos), Subtotal, IVA como importe monetario explícito, Total_Factura como importe final explícito de toda la factura. Usar DD/MM/YYYY y NO_ENCONTRADO si falta un dato. Una fila por ítem, repetir la cabecera y los totales sin crear filas de resumen.",
       "Bank_Statement": "Fecha_Movimiento (DD/MM/YYYY), Descripcion_Transaccion, Deposito, Retiro, Referencia_Movimiento, Saldo_Parcial, Tipo_Movimiento, Moneda (una fila por movimiento)",
       "Payment_Receipt": "Referencia_Pago, fecha_pago (DD/MM/YYYY), Monto_Total, Estado_Transaccion, Pagador, Beneficiario, Metodo_Pago, Concepto, Moneda"
     },

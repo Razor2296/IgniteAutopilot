@@ -201,6 +201,21 @@ async def test_scheduled_step_reports_a_cloud_node_that_never_connected(tmp_path
 
 
 @pytest.mark.asyncio
+async def test_scheduled_partial_reconciliation_is_visible_without_review_cases(tmp_path):
+    """A reporting failure needs attention even if every payment matched."""
+    step = "documents__reconcile_flow"
+    output = "AUTOPILOT_PENDING_STEPS=azure\nAUTOPILOT_AZURE_MIRROR=pending"
+    host = _StepHost({step: [(output, False)]})
+    activity = _FakeActivity()
+    routine = watchers.ScheduledRoutine(activity, host, WatchState(tmp_path / "s.json"), "partial",
+                                        {"at": ["00:00"], "steps": [step]})
+    assert await routine.poll_once() == 1
+    record, = activity.records
+    assert record.kind == "run" and record.run_notification.pending_steps == ["azure"]
+    assert host.calls == [step]
+
+
+@pytest.mark.asyncio
 async def test_scheduled_reconciliation_sends_an_owner_review_notice(tmp_path):
     """Scheduled actionable advice uses the owner run notification without executing the advice."""
     step = "documents__reconcile_flow"

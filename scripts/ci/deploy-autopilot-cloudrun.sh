@@ -20,6 +20,7 @@ OPTIONAL=(
   "DEEPSEEK_API_KEY:autopilot-deepseek-api-key"
   "AUTOPILOT_DATABASE_URL:autopilot-database-url"
   "IGNITE_API_KEY:autopilot-ignite-api-key"
+  "AUTOPILOT_APIM_IGNITE_KEY:autopilot-apim-ignite-key"
   "AUTOPILOT_SMTP_PASSWORD:autopilot-smtp-password"
 )
 

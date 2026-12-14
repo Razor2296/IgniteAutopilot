@@ -10,6 +10,7 @@ from datetime import date
 from email.message import EmailMessage
 from pathlib import Path
 
+import httpx
 import openpyxl
 import pytest
 from PIL import Image
@@ -694,6 +695,36 @@ class _Client:
         return self.response
 
 
+@pytest.mark.asyncio
+async def test_gateway_authentication_survives_job_polling(tmp_path, monkeypatch):
+    """Both requests must use the Ignite subscription and preserve the backend API key."""
+    monkeypatch.setenv("IGNITE_API_URL", "https://gateway.example/ignite")
+    monkeypatch.setenv("IGNITE_API_KEY", "backend-test")
+    monkeypatch.setenv("AUTOPILOT_APIM_IGNITE_KEY", "subscription-test")
+    monkeypatch.setattr(ignite_client, "POLL_INTERVAL_SECONDS", 0)
+    paths = []
+
+    def handle(request):
+        """Simulate an asynchronous job through APIM."""
+        paths.append(request.url.path)
+        assert request.headers["X-API-Key"] == "backend-test"
+        assert request.headers["Ocp-Apim-Subscription-Key"] == "subscription-test"
+        if request.method == "POST":
+            return httpx.Response(202, json={"job_id": "test-job"})
+        return httpx.Response(200, json={"status": "completed", "result": {"ok": True}})
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(ignite_client.httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(handle), **kw))
+    path = tmp_path / "sample.pdf"
+    path.write_bytes(b"synthetic")
+    assert await ignite_client.extract(path, "Invoice_Standard") == {"ok": True}
+    assert paths == ["/ignite/api/v1/extract", "/ignite/api/v1/jobs/test-job"]
+    monkeypatch.delenv("AUTOPILOT_APIM_IGNITE_KEY")
+    with pytest.raises(ignite_client.ToolError, match="subscription"):
+        await ignite_client.extract(path, "Invoice_Standard")
+    assert len(paths) == 2
+
+
 def test_ignite_api_and_gemini_calls_are_recorded_with_tokens_and_durations(tmp_path, monkeypatch):
     """Inside a collector each call becomes a statistics row: Ignite API's metadata (provider, model, tokens, its own
     duration) and Gemini's usageMetadata (output = candidates + thoughts); an error is a row too; outside, nothing."""
@@ -701,6 +732,7 @@ def test_ignite_api_and_gemini_calls_are_recorded_with_tokens_and_durations(tmp_
     pdf.write_bytes(b"%PDF-1.4 test")
     monkeypatch.setenv("IGNITE_API_URL", "https://ignite.example")
     monkeypatch.setenv("IGNITE_API_KEY", "k")
+    monkeypatch.setenv("AUTOPILOT_APIM_IGNITE_KEY", "test-subscription")
     monkeypatch.setenv("GEMINI_API_KEY", "g")
     ignite_body = {"extracted_info": {"row_1": {"Importe_Total": {"value": "10"}}},
                    "metadata": {"llm_provider": "openai", "model_used": "gpt-4.1-mini", "duration_seconds": 2.5,

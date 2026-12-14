@@ -104,7 +104,9 @@ IF OBJECT_ID(N'mirror.invoice_extraction_items', N'U') IS NULL
 
 
 
-SELECT item.extraction_id, item.item_number, item.fields, template.*
+-- Preserve the existing reporting column while retaining the original template keys in fields.
+SELECT item.extraction_id, item.item_number, item.fields, template.*,
+       COALESCE(NULLIF(NULLIF(template.Importe_Individual, N''), N'NO_ENCONTRADO'), template.legacy_amount) AS Importe_Total
 INTO #invoice_extraction_item_source
 FROM OPENJSON(@payloads) WITH (
     extraction_id uniqueidentifier '$.extraction_id',
@@ -116,7 +118,8 @@ CROSS APPLY OPENJSON(item.fields) WITH (
     Descripcion nvarchar(max) '$.Descripcion',
     Cantidad nvarchar(max) '$.Cantidad',
     Precio_Unitario nvarchar(max) '$.Precio_Unitario',
-    Importe_Total nvarchar(max) '$.Importe_Total',
+    Importe_Individual nvarchar(max) '$.Importe_Individual',
+    legacy_amount nvarchar(max) '$.Importe_Total',
     Numero_Factura nvarchar(max) '$.Numero_Factura',
     Fecha_Factura nvarchar(max) '$.Fecha_Factura',
     Emisor nvarchar(max) '$.Emisor',

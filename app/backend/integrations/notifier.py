@@ -156,6 +156,12 @@ def extract_document_lines(text: str) -> list[str]:
     return [match.group(0).strip() for match in DOCUMENT_LINE_PATTERN.finditer(text or "")]
 
 
+def extract_pending_steps(text: str) -> list[str]:
+    """Read only known readiness markers from a reconciliation result."""
+    matches = re.findall(module_value("notifier", "pending_steps_pattern"), text)
+    return [step for step in matches[-1].split(",") if step in ("neon", "foundry", "azure")] if matches else []
+
+
 def extract_azure_mirror_status(text: str) -> str:
     """Read the final Azure SQL status from successful reconciliation tool output."""
     matches = AZURE_MIRROR_PATTERN.findall(text)
@@ -245,6 +251,8 @@ def summary_paragraph(language: str, metrics: dict[str, int], fallback: str = ""
     """Build a one-paragraph summary from reconciliation counts when available."""
     if not metrics or any(key not in metrics for key in SUMMARY_METRIC_KEYS):
         return fallback
+    if metrics["matched"] and not any(metrics[key] for key in SUMMARY_METRIC_KEYS if key != "matched"):
+        return tr_language(language, "run_email_all_matched", matched=metrics["matched"])
     return tr_language(
         language,
         "run_email_summary_paragraph",
@@ -524,6 +532,12 @@ def render_run(notification: RunNotification, when: str, attachment_links: list[
     files = attachable_files(notification.files) if is_reconciliation else []
     links = attachment_links or [path.as_uri() for path in files]
     state = notification.state.value
+    answer = notification.answer
+    diagnostic = not is_reconciliation and bool(re.search(module_value("notifier", "mirror_log_pattern"), answer or ""))
+    if diagnostic:
+        answer = tr_language(language, "run_email_sync_diagnostic")
+    if is_reconciliation and state == "done" and (notification.azure_mirror == "pending" or notification.pending_steps):
+        state = "partial"
     if not is_reconciliation and state == "done" and notification.failed_actions:
         state = "with_errors"
     status = tr_language(language, f"run_email_{state}")
@@ -544,10 +558,15 @@ def render_run(notification: RunNotification, when: str, attachment_links: list[
     if is_reconciliation:
         metrics = dict(notification.metrics)
         paragraph = summary_paragraph(language, metrics, notification.summary)
-        if notification.azure_mirror in ("confirmed", "pending"):
-            paragraph = f"{paragraph} {tr_language(language, f'run_email_azure_mirror_{notification.azure_mirror}')}".strip()
+        if "neon" in notification.pending_steps:
+            paragraph += " " + tr_language(language, "run_email_save_pending")
+        elif notification.azure_mirror in ("confirmed", "pending") or "azure" in notification.pending_steps:
+            mirror = notification.azure_mirror or "pending"
+            paragraph = f"{paragraph} {tr_language(language, f'run_email_azure_mirror_{mirror}')}".strip()
+        if "foundry" in notification.pending_steps:
+            paragraph += " " + tr_language(language, "run_email_advice_pending")
         if notification.review_notice:
-            paragraph = f"{paragraph} {notification.review_notice}".strip()
+            paragraph += " " + tr_language(language, "run_email_review_needed")
         documents_block = documents_block_html(
             language, notification.documents, theme, notification.batch_id, dated,
         )
@@ -562,9 +581,13 @@ def render_run(notification: RunNotification, when: str, attachment_links: list[
         )
         documents_block = ""
         attachment_block = ""
-        result_block = result_block_html(language, notification.answer, theme)
+        if diagnostic:
+            paragraph = tr_language(language, "run_email_sync_summary")
+        result_block = result_block_html(language, answer, theme)
         plain_documents = ""
     subject_bits = [title]
+    if state == "partial" or diagnostic:
+        subject_bits.insert(0, tr_language(language, "run_email_sync_subject") if diagnostic else status)
     if is_reconciliation and notification.batch_id:
         subject_bits.append(tr_language(language, "run_email_batch_chip", batch=notification.batch_id))
     subject_bits.append(dated.split(",")[0])
@@ -575,8 +598,8 @@ def render_run(notification: RunNotification, when: str, attachment_links: list[
         plain_parts.extend([summary_label, paragraph, ""])
     if plain_documents:
         plain_parts.extend([tr_language(language, "run_email_documents_label"), plain_documents, ""])
-    if not is_reconciliation and notification.answer:
-        plain_parts.extend([tr_language(language, "run_email_result_label"), notification.answer, ""])
+    if not is_reconciliation and answer:
+        plain_parts.extend([tr_language(language, "run_email_result_label"), answer, ""])
     plain_parts.extend([request_label, task, "", actions, history])
     plain = "\n".join(plain_parts)
     if files:

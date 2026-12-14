@@ -19,7 +19,8 @@ select
                      where not {{ campo_extraccion_presente("datos ->> 'Descripcion'") }}
                         or not {{ campo_extraccion_presente("datos ->> 'Cantidad'") }}
                         or not {{ campo_extraccion_presente("datos ->> 'Precio_Unitario'") }}
-                        or not {{ campo_extraccion_presente("datos ->> 'Importe_Total'") }}
+                        or not ({{ campo_extraccion_presente("datos ->> 'Importe_Individual'") }}
+                                or {{ campo_extraccion_presente("datos ->> 'Importe_Total'") }})
                  )))
             then 'missing_required_fields'
         when x.doc_kind = 'comprobante_pago' and (x.amount is null or x.doc_date is null)

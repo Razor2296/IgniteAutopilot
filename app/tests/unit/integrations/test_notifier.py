@@ -14,6 +14,7 @@ from backend.integrations.notifier import (
     EmailNotifier,
     extract_batch_id,
     extract_document_lines,
+    extract_pending_steps,
     extract_reconciliation_summary,
     extract_report_paths,
     parse_document_card,
@@ -166,8 +167,8 @@ def test_run_email_lists_and_keeps_reconciliation_attachment(tmp_path):
     report = tmp_path / "Conciliacion_E2E_7B5D2C91.xlsx"
     report.write_bytes(b"PK excel")
     paragraph = (
-        "La conciliación cerró con 2 factura(s) conciliada(s), 1 para revisar, "
-        "2 pendiente(s) de pago, 1 pago(s) sin identificar y 0 gasto(s) bancario(s)."
+        "Facturas conciliadas: 2. Por revisar: 1. Pendientes de pago: 2. "
+        "Pagos sin identificar: 1. Gastos bancarios: 0."
     )
     documents = [
         "✔ E2E-7B5D2C91-01 (41,682.75 USD) ↔ pago 41,682.75 USD del 10/12/2026 [alta, 100 pts: monto]",
@@ -194,7 +195,9 @@ def test_run_email_lists_and_keeps_reconciliation_attachment(tmp_path):
     assert files == [report]
     assert "Conciliador de Pagos" in body and "Lote E2E-7B5D2C91" in body and dated in body
     assert "Resumen ejecutivo" in body and paragraph in body
-    assert "Réplica de Azure SQL pendiente." in body and "Réplica de Azure SQL pendiente." in plain
+    for content in (body, plain):
+        assert "Completado parcialmente" in content and "El informe de Excel está listo" in content
+        assert "sin repetir la conciliación" in content
     assert "Conciliadas" in body and "Por revisar" in body and ">2<" in body
     assert "Detalle de movimientos" in body and "E2E-7B5D2C91-01" in body and "41,682.75 USD" in body
     assert "Pago exacto 41,682.75 USD del 10/12/2026" in body
@@ -208,6 +211,29 @@ def test_run_email_lists_and_keeps_reconciliation_attachment(tmp_path):
     assert body.index(note) < body.index("Solicitud")
     assert "<tr><td style='padding:0 0 12px'>" not in body
     assert "{theme[" not in body
+
+
+def test_mirror_history_is_condensed_for_email_only():
+    """A diagnostic email should explain business impact without pasting the tool log."""
+    answer = "AUTOPILOT_AZURE_MIRROR=pending\nError executing tool retry_reconciliation_test_mirror: secret-details"
+    note = RunNotification(state=RunState.DONE, language="es", request="Verifica mis informes", answer=answer,
+                           actions=1, failed_actions=0)
+    subject, plain, body, _ = render_activity(ActivityRecord(kind="run", title="Task", run_notification=note))
+    assert "Actualización de informes" in subject and note.answer == answer
+    for content in (plain, body):
+        assert "El panel puede mostrar cifras anteriores" in content and "Actividad" in content
+        assert "secret-details" not in content and "AUTOPILOT_" not in content
+
+
+def test_advisory_failure_is_partial_even_with_verified_mirror():
+    """The dashboard can be current while the advisory review still needs attention."""
+    note = RunNotification(state=RunState.DONE, language="en", module=RECONCILIATION_MODULE, azure_mirror="confirmed",
+                           answer="", actions=1, failed_actions=0,
+                           pending_steps=extract_pending_steps("AUTOPILOT_PENDING_STEPS=foundry"))
+    subject, plain, body, _ = render_activity(ActivityRecord(kind="run", title="Task", run_notification=note))
+    assert "Partially completed" in subject
+    for content in (plain, body):
+        assert "automated review is incomplete" in content and "up to date" in content
 
 
 def test_general_run_ignores_excel_attachment_cta(tmp_path):

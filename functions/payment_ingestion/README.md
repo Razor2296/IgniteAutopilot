@@ -12,7 +12,12 @@ Storage, the Function App, Flex plan, Application Insights, Key Vault references
 Grid system topic. The subscription is separate in `event_subscription.bicep` so it can be created only after the
 Function package is published and its trigger exists.
 
-Provisioning and publishing are intentionally not run by this change. Deployment order when approved:
+The Function uses the APIM `/ignite` base URL for both uploads and job polling. Its identity needs
+access to the Key Vault secrets `AUTOPILOT-APIM-IGNITE-KEY` and `IGNITE-API-KEY`. Verify both references
+before switching traffic. For an existing direct client, stage the new subscription reference first,
+deploy the client and gateway URL together, then verify a test upload before processing live mail.
+
+Deployment order for a new environment
 
 1. Apply `main.bicep` in the existing Autopilot resource group; supply the existing cloud uploader identity principal ID.
 2. Publish this Function project to the created Function App.

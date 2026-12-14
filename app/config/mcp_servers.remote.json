@@ -10,7 +10,8 @@
       "exclude_tools": ["process_payment_inbox"],
       "env": {
         "AUTOPILOT_RECONCILIATION_AZURE_SQL": "{env:AUTOPILOT_RECONCILIATION_AZURE_SQL}",
-        "IGNITE_API_URL": "https://ignite-api.orangefield-53e31d49.eastus2.azurecontainerapps.io",
+        "IGNITE_API_URL": "https://ignite-autopilot-apim.azure-api.net/ignite",
+        "AUTOPILOT_APIM_IGNITE_KEY": "{secret:AUTOPILOT_APIM_IGNITE_KEY}",
         "IGNITE_API_KEY": "{secret:IGNITE_API_KEY}",
         "GEMINI_API_KEY": "{secret:GEMINI_API_KEY}",
         "AUTOPILOT_DATABASE_URL": "{secret:AUTOPILOT_DATABASE_URL}",
@@ -35,7 +36,10 @@
       "title": "Flujo de pagos (nube)",
       "transport": "http",
       "url": "{cloud}/mcp/documents",
-      "headers": {"X-Autopilot-Token": "{secret:AUTOPILOT_CLOUD_TOKEN}"},
+      "headers": {
+        "X-Autopilot-Token": "{secret:AUTOPILOT_CLOUD_TOKEN}",
+        "Ocp-Apim-Subscription-Key": "{secret:AUTOPILOT_APIM_AUTOPILOT_KEY}"
+      },
       "tools": ["process_payment_inbox"],
       "tool_timeout_seconds": 239,
       "retry_tools": ["process_payment_inbox"]

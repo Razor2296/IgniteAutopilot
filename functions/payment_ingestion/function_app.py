@@ -40,6 +40,9 @@ IGNITE_URL_ENV = "IGNITE_API_URL"
 IGNITE_KEY_ENV = "IGNITE_API_KEY"
 """Ignite API key provided through Key Vault reference."""
 
+APIM_KEY_ENV = "AUTOPILOT_APIM_IGNITE_KEY"
+"""API-scoped subscription for authenticated uploads and job polling."""
+
 MAX_EVENT_BYTES_ENV = "AUTOPILOT_FUNCTION_MAX_DOCUMENT_BYTES"
 """Upper bound for one downloaded event document."""
 
@@ -108,12 +111,11 @@ def _extract(content: bytes, file_name: str, template: str) -> dict:
     if template == "Invoice_Standard" and Path(file_name).suffix.casefold() == ".xml":
         return extract_ubl_invoice(content, template)
     base_url = _required(IGNITE_URL_ENV).rstrip("/")
-    api_key = _required(IGNITE_KEY_ENV)
+    headers = {"X-API-Key": _required(IGNITE_KEY_ENV), "Ocp-Apim-Subscription-Key": _required(APIM_KEY_ENV)}
     timeout = httpx.Timeout(270, connect=15)
-    with httpx.Client(timeout=timeout) as client:
+    with httpx.Client(timeout=timeout, headers=headers) as client:
         response = client.post(
             f"{base_url}/api/v1/extract",
-            headers={"X-API-Key": api_key},
             params={"mode": "auto"},
             data={"template_name": template},
             files={"file": (file_name, content, mimetypes.guess_type(file_name)[0] or "application/octet-stream")},
@@ -128,7 +130,7 @@ def _extract(content: bytes, file_name: str, template: str) -> dict:
         deadline = time.monotonic() + timeout.read
         while time.monotonic() < deadline:
             time.sleep(3)
-            poll = client.get(f"{base_url}/api/v1/jobs/{job_id}", headers={"X-API-Key": api_key})
+            poll = client.get(f"{base_url}/api/v1/jobs/{job_id}")
             poll.raise_for_status()
             body = poll.json()
             status = str(body.get("status") or body.get("runtimeStatus") or "").lower()
