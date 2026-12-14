@@ -42,6 +42,7 @@
     ],
     "secret_vault_names": {
       "AUTOPILOT_CLOUD_TOKEN": "AUTOPILOT-ENGINE-TOKEN",
+      "AUTOPILOT_APPROVAL_OWNERS": "AUTOPILOT-APPROVAL-OWNERS",
       "ANTHROPIC_API_KEY": "ANTHROPIC-API-KEY",
       "GEMINI_API_KEY": "GEMINI-API-KEY",
       "AUTOPILOT_DATABASE_URL": "AUTOPILOT-DATABASE-URL",
@@ -329,7 +330,8 @@
     ]
   },
   "agent": {
-    "owner_decision_tools": ["documents__record_reconciliation_review"],
+    "owner_decision_tools": ["documents__record_reconciliation_review", "documents__approve_reconciliation_test", "agent__decide_task"],
+    "test_decision_tool": "documents__approve_reconciliation_test",
     "history_max_messages": 60,
     "recall_limit": 4,
     "preview_chars": 600,
@@ -442,6 +444,8 @@
     }
   },
   "mcp_gateway": {
+    "owner_header": "x-autopilot-owner-token",
+    "owner_secret": "AUTOPILOT_APPROVAL_OWNERS",
     "authorization_header": "authorization",
     "oauth_path_markers": [
       "/.well-known/",

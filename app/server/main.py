@@ -26,7 +26,17 @@ from backend.core.logging_setup import configure_logging, get_logger
 from backend.core.mcp_uploads import materialize_uploads, stage_upload
 from backend.core.paths import data_dir
 from backend.core.runs import RunStore, ThreadStore, is_safe_id, new_id
-from backend.core.schemas import ApprovalDecision, AttachRequest, LanguageRequest, MCPStartTaskRequest, RunRequest, RunState, TranscribeRequest, UploadRequest
+from backend.core.schemas import (
+    ApprovalDecision,
+    AttachRequest,
+    LanguageRequest,
+    MCPDecideTaskRequest,
+    MCPStartTaskRequest,
+    RunRequest,
+    RunState,
+    TranscribeRequest,
+    UploadRequest,
+)
 from backend.core.settings import get_settings, load_mcp_registry
 from backend.core.setup_check import SetupError, az_login, install_azure_cli
 from backend.core.setup_check import check as setup_check
@@ -34,7 +44,7 @@ from backend.integrations.notifier import EmailNotifier
 from backend.integrations.watchers import WatcherManager
 from backend.processors.agent import AgentRunner
 from backend.processors.brains import model_catalog
-from backend.tools.mcp_gateway import OAUTH_NOT_SUPPORTED, MCPGateway, is_oauth_probe
+from backend.tools.mcp_gateway import OAUTH_NOT_SUPPORTED, MCPGateway, approval_actor, is_oauth_probe, owner_identity
 from backend.tools.mcp_host import MCPHost
 from backend.tools.memory import MemoryStore
 from backend.voice.voice_processor import TranscriptionError, decode_audio, load_voice_note, save_voice_note, transcribe
@@ -129,6 +139,7 @@ async def lifespan(_app: FastAPI):
             "reconciliation_status": _mcp_reconciliation_status,
             "list_tasks": _mcp_list_tasks,
             "get_task": _mcp_get_task,
+            "decide_task": _mcp_decide_task,
             "cancel_task": _mcp_cancel_task,
         }
         server_ids = [name for name in exposed if name == "agent" or name in engine.host.connections]
@@ -284,17 +295,81 @@ async def _mcp_reconciliation_status(arguments: dict[str, Any]) -> dict:
     return {"runs": json.loads(text)}
 
 
-async def _mcp_list_tasks(_arguments: dict[str, Any]) -> list[dict]:
-    """List active or approval-blocked Autopilot runs."""
-    return [run.summary().model_dump(mode="json") for run in engine.runs.active()]
+def _task_view(run) -> dict:
+    """Return run metadata plus the call ids waiting for the same decision as the Approve button."""
+    view = run.summary().model_dump(mode="json")
+    view["pending_calls"] = [call_id for call_id, future in run.approvals.items() if not future.done()]
+    return view
+
+
+def _proposal_view(row: dict) -> dict:
+    """Describe a durable business decision without reconstructing an agent session."""
+    return {"run_id": f"proposal_{row['id']}", "reconciliation_id": str(row["id"]),
+            "state": RunState.WAITING_APPROVAL.value if row.get("approval_call") else row["status"],
+            "pending_calls": [row["approval_call"]] if row.get("approval_call") else [],
+            "message": row["message"], "started_at": row["started_at"]}
+
+
+async def _mcp_list_tasks(arguments: dict[str, Any]) -> list[dict]:
+    """List live runs, optionally including staged proposals that survive restarts."""
+    tasks = [_task_view(run) for run in engine.runs.active()]
+    if arguments.get("include_saved") is True:
+        history = await _mcp_reconciliation_status({"pending_only": True, "limit": 20})
+        tasks.extend(_proposal_view(row) for row in history["runs"] if row.get("pending_decision"))
+    return tasks
 
 
 async def _mcp_get_task(arguments: dict[str, Any]) -> dict:
     """Return one live run and its events from the requested sequence cursor."""
-    run = _run_or_404(str(arguments.get("run_id") or ""))
+    reference = str(arguments.get("run_id") or "")
+    if reference.startswith("proposal_"):
+        history = await _mcp_reconciliation_status({"reconciliation_id": reference.removeprefix("proposal_")})
+        if len(history["runs"]) != 1 or not history["runs"][0]["is_test"]:
+            raise ValueError("Unknown test proposal")
+        return {**_proposal_view(history["runs"][0]), "events": []}
+    run = _run_or_404(reference)
     after = max(0, int(arguments.get("after", 0)))
-    return {**run.summary().model_dump(mode="json"),
-            "events": [event.model_dump(mode="json") for event in run.events[after:]]}
+    return {**_task_view(run), "events": [event.model_dump(mode="json") for event in run.events[after:]]}
+
+
+async def _decide_saved_proposal(decision: MCPDecideTaskRequest, actor: str) -> dict:
+    """Resolve only the persisted proposal returned by status, never replay an old agent tool."""
+    reference = decision.run_id.removeprefix("proposal_")
+    history = await _mcp_reconciliation_status({"reconciliation_id": reference})
+    rows = history["runs"]
+    expected = {"run_id": decision.run_id, "call_id": decision.call_id}
+    if len(rows) != 1 or rows[0].get("pending_decision") != expected or not rows[0].get("is_test"):
+        raise ValueError("no pending proposal")
+    result, error = await engine.host.call("documents__approve_reconciliation_test", {
+        "run_id": reference, "actor": actor, "decision": "approve" if decision.approved else "reject",
+        "reason": decision.reason.strip() or tr("owner_approved" if decision.approved else "owner_rejected"),
+    })
+    if error:
+        raise RuntimeError("Saved proposal could not be decided")
+    return {**expected, "approved": decision.approved, "state": "done",
+            "message": result.splitlines()[0], "reconciliation_id": reference}
+
+
+async def _mcp_decide_task(arguments: dict[str, Any]) -> dict:
+    """Record the owner's decision for one tool call that is already waiting.
+
+    Raises:
+        HTTPException: The run id is unknown.
+        ValueError: That call is not waiting for a decision.
+    """
+    actor = approval_actor.get()
+    if not actor:
+        raise PermissionError("An authenticated owner is required")
+    decision = MCPDecideTaskRequest.model_validate(arguments)
+    if decision.run_id.startswith("proposal_"):
+        return await _decide_saved_proposal(decision, actor)
+    run = _run_or_404(decision.run_id)
+    if not run.resolve_approval(decision.call_id, decision.approved, actor=actor, reason=decision.reason.strip()):
+        raise ValueError("no pending approval for this call")
+    logger.info("Run %s call %s %s through the MCP agent surface", run.run_id, decision.call_id,
+                "approved" if decision.approved else "denied")
+    return {"run_id": run.run_id, "call_id": decision.call_id, "approved": decision.approved,
+            "state": RunState.RUNNING.value, "decision_recorded": True}
 
 
 async def _mcp_cancel_task(arguments: dict[str, Any]) -> dict:
@@ -316,10 +391,15 @@ async def run_events(run_id: str, after: int = Query(default=0, ge=0)) -> dict:
 
 # Endpoint to approve or deny a pending tool call
 @app.post("/api/runs/{run_id}/approvals/{call_id}", dependencies=[Depends(require_token)])
-async def decide(run_id: str, call_id: str, decision: ApprovalDecision) -> dict:
-    """Approve or deny a pending tool call."""
+async def decide(run_id: str, call_id: str, decision: ApprovalDecision, request: Request) -> dict:
+    """Approve or deny a pending tool call from the desktop or an authenticated hosted owner."""
+    actor = "desktop"
+    if engine.gateway is not None:
+        actor = await asyncio.to_thread(owner_identity, request.headers.raw, engine.token)
+        if not actor:
+            raise HTTPException(status_code=403, detail=tr("owner_required"))
     run = _run_or_404(run_id)
-    if not run.resolve_approval(call_id, decision.approved):
+    if not run.resolve_approval(call_id, decision.approved, actor=actor):
         raise HTTPException(status_code=409, detail="no pending approval for this call")
     logger.info("Run %s call %s %s by user", run_id, call_id, "approved" if decision.approved else "denied")
     return {"ok": True}

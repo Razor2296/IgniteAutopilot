@@ -111,20 +111,21 @@ def start_reconciliation_test(run_id: str, label: str, payment_sources: list[str
         row = conn.execute(
             """select status, matched, review, pending, unidentified, report_ready,
                       summary::jsonb->>'input_fingerprint' as fingerprint,
+                      summary::jsonb->>'owner_decision' as owner_decision,
                       coalesce(summary::jsonb->>'awaiting_owner', '') as awaiting_owner
                from ignite_flow.reconciliation_runs where id = %s and es_prueba for update""",
             (run_id,),
         ).fetchone()
         if not row or row["fingerprint"] != fingerprint:
             raise RuntimeError("The run ID already belongs to a different reconciliation request.")
-        if row["status"] == "failed":
+        if row["status"] == "failed" and row.get("owner_decision") != "reject":
             conn.execute("update ignite_flow.reconciliation_runs set status = 'waiting', finished_at = null where id = %s", (run_id,))
             row["status"] = "waiting"
         return row
 
 
 def stage_reconciliation_test(run_id: str, outcomes: list[dict[str, Any]], invoice_inputs: list[dict[str, Any]],
-                              report_path: str) -> None:
+                              report_path: str, *, artifact: dict[str, str] | None = None) -> None:
     """Hold a finished proposal until the owner approves. The workbook stays unreleased and unpublished.
 
     Raises:
@@ -140,9 +141,11 @@ def stage_reconciliation_test(run_id: str, outcomes: list[dict[str, Any]], invoi
                    report_ready = false, azure_mirror_pending = false,
                    summary = (summary::jsonb || jsonb_build_object(
                        'awaiting_owner', true, 'report_path', %(report_path)s::text,
+                       'approval_call', gen_random_uuid(), 'artifact', %(artifact)s::jsonb,
                        'invoice_inputs', %(invoice_inputs)s::jsonb, 'outcomes', %(outcomes)s::jsonb))::text
-               where id = %(run_id)s and es_prueba and status = 'waiting'""",
-            {**counts, "run_id": run_id, "report_path": report_path,
+               where id = %(run_id)s and product = 'autopilot' and es_prueba and status = 'waiting'
+                 and coalesce(summary::jsonb->>'awaiting_owner', '') <> 'true'""",
+            {**counts, "run_id": run_id, "report_path": report_path, "artifact": Jsonb(artifact or {}),
              "invoice_inputs": Jsonb(invoice_inputs, dumps=to_json), "outcomes": Jsonb(outcomes, dumps=to_json)},
         )
         if cursor.rowcount != 1:
@@ -159,7 +162,7 @@ def staged_reconciliation_test(run_id: str) -> dict[str, Any] | None:
     with connect() as conn:
         row = conn.execute(
             """select summary::jsonb as summary from ignite_flow.reconciliation_runs
-               where id = %s and es_prueba and status = 'waiting'
+               where id = %s and product = 'autopilot' and es_prueba and status = 'waiting'
                  and coalesce(summary::jsonb->>'awaiting_owner', '') = 'true'""",
             (run_id,),
         ).fetchone()
@@ -169,7 +172,7 @@ def staged_reconciliation_test(run_id: str) -> dict[str, Any] | None:
     return summary if isinstance(summary, dict) else json.loads(summary)
 
 
-def reject_staged_reconciliation_test(run_id: str, reason: str) -> bool:
+def reject_staged_reconciliation_test(run_id: str, reason: str, actor: str = "desktop") -> bool:
     """Close a proposal without releasing its workbook or queueing a dashboard update.
 
     Raises:
@@ -181,16 +184,18 @@ def reject_staged_reconciliation_test(run_id: str, reason: str) -> bool:
             """update ignite_flow.reconciliation_runs
                set status = 'failed', finished_at = now(), report_ready = false, azure_mirror_pending = false,
                    summary = (summary::jsonb || jsonb_build_object(
-                       'awaiting_owner', false, 'owner_decision', 'reject', 'owner_reason', %(reason)s::text))::text
-               where id = %(run_id)s and es_prueba and status = 'waiting'
+                       'awaiting_owner', false, 'owner_decision', 'reject', 'owner_reason', %(reason)s::text,
+                       'owner_actor', %(actor)s::text, 'decided_at', now()))::text
+               where id = %(run_id)s and product = 'autopilot' and es_prueba and status = 'waiting'
                  and coalesce(summary::jsonb->>'awaiting_owner', '') = 'true'""",
-            {"run_id": run_id, "reason": reason},
+            {"run_id": run_id, "reason": reason, "actor": actor},
         )
     return cursor.rowcount == 1
 
 
 def finish_reconciliation_test(run_id: str, status: str, outcomes: list[dict[str, Any]], error_type: str = "",
-                               *, invoice_inputs: list[dict[str, Any]] | None = None, report_path: str = "") -> None:
+                               *, invoice_inputs: list[dict[str, Any]] | None = None, report_path: str = "",
+                               actor: str = "", reason: str = "") -> None:
     """Store test outcomes and finish the shared run in a single transaction.
 
     Raises:
@@ -206,10 +211,15 @@ def finish_reconciliation_test(run_id: str, status: str, outcomes: list[dict[str
                    azure_mirror_pending = %(ready)s, report_ready = %(ready)s, report_path = %(report_path)s,
                    summary = (summary::jsonb || jsonb_build_object('test_status', %(test_status)s::text,
                        'awaiting_owner', false, 'error_type', nullif(%(error_type)s, ''),
-                       'invoice_inputs', %(invoice_inputs)s::jsonb))::text
-               where id = %(run_id)s and es_prueba and status = 'waiting'""",
+                       'invoice_inputs', %(invoice_inputs)s::jsonb) ||
+                       case when %(actor)s::text <> '' then jsonb_build_object(
+                           'owner_decision', 'approve', 'owner_actor', %(actor)s::text,
+                           'owner_reason', %(reason)s::text, 'decided_at', now()) else '{}'::jsonb end)::text
+               where id = %(run_id)s and product = 'autopilot' and es_prueba and status = 'waiting'
+                 and (coalesce(summary::jsonb->>'awaiting_owner', '') = 'true') = (%(actor)s::text <> '')""",
             {**counts, "status": "done" if status == "completed" else "failed", "test_status": status,
              "run_id": run_id, "error_type": error_type, "invoice_inputs": Jsonb(invoice_inputs, dumps=to_json),
+             "actor": actor, "reason": reason,
              "ready": status == "completed" and bool(report_path), "report_path": report_path},
         )
         if cursor.rowcount != 1:
@@ -868,7 +878,8 @@ def find_flow_invoice(conn: psycopg.Connection, invoice_number: str) -> list[dic
     ).fetchall()
 
 
-def reconciliation_history(conn: psycopg.Connection, reconciliation_id: str | None, limit: int) -> list[dict[str, Any]]:
+def reconciliation_history(conn: psycopg.Connection, reconciliation_id: str | None, limit: int,
+                           pending_only: bool = False) -> list[dict[str, Any]]:
     """Read persisted counts, report readiness, and Azure queue state for Autopilot runs.
 
     Raises:
@@ -878,12 +889,19 @@ def reconciliation_history(conn: psycopg.Connection, reconciliation_id: str | No
         """select id, batch_id, started_at, finished_at, status, matched, review,
                   pending, unidentified, report_ready, es_prueba as is_test, azure_mirror_pending,
                   replace(report_path, chr(92), '/') as report_path,
+                  case when es_prueba then nullif(summary, '')::jsonb->>'owner_decision' end as owner_decision,
+                  case when es_prueba and status = 'waiting' then
+                      case when summary::jsonb->>'awaiting_owner' = 'true'
+                           then coalesce(summary::jsonb->>'approval_call', id::text) end
+                  end as approval_call,
                   case when es_prueba and %s::uuid is not null
                        then nullif(summary, '')::jsonb->'invoice_inputs' end as invoice_inputs
            from ignite_flow.reconciliation_runs
            where product = 'autopilot' and (%s::uuid is null or id = %s::uuid)
+             and (not %s or case when es_prueba and status = 'waiting'
+                                 then summary::jsonb->>'awaiting_owner' = 'true' else false end)
            order by started_at desc, id desc limit %s""",
-        (reconciliation_id, reconciliation_id, reconciliation_id, limit),
+        (reconciliation_id, reconciliation_id, reconciliation_id, pending_only, limit),
     ).fetchall()
 
 
