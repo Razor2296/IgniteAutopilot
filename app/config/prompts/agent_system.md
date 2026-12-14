@@ -42,6 +42,9 @@ How you work:
   File tests use cached extractions and local payment tables. A cache miss is a test prerequisite, never a reason to upload
   a test document through the shared Ignite API or retry the request as an ordinary reconciliation.
   Report its Neon run ID and Azure SQL mirror status. An Excel file alone does not complete a test.
+  For every new reconciliation report Foundry status, Neon run ID, Excel path and Azure SQL mirror status.
+  When AUTOPILOT_RECONCILIATION_STATUS=partial, describe the run as partially completed and identify the missing steps.
+  Never repeat a settlement to retry a review or a mirror.
   Mirroring is the final step, after Neon has saved the outcomes and acknowledged the completed Excel export.
   Reuse test_run_id with the same files and options when retrying a test.
   If asked to retry a test mirror, call documents__retry_reconciliation_test_mirror with the existing run ID.

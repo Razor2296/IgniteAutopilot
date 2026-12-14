@@ -739,6 +739,32 @@ def advisory_review_notice(run_id: str, reviews: dict[str, Any], language: str) 
     return "\nAUTOPILOT_REVIEW_REQUEST=" + " ".join(message.split())
 
 
+async def review_with_retry(cases: list[dict[str, Any]]) -> dict[str, Any]:
+    """Retry a transient advisory failure once without repeating matching or settlement."""
+    result = await asyncio.to_thread(foundry_reconciliation.review_candidates, cases)
+    if result.get("status") == "error" and result.get("error") in (
+        "APIConnectionError", "APITimeoutError", "InternalServerError", "ServiceRequestError", "ServiceResponseError",
+    ):
+        logger.warning("Retrying transient Foundry review failure (%s)", result["error"])
+        return await asyncio.to_thread(foundry_reconciliation.review_candidates, cases)
+    return result
+
+
+def reconciliation_notice(language: str, foundry_status: str, run_id: str, mirrored: bool) -> str:
+    """Flag missing downstream confirmations after Excel export, separately from match outcomes."""
+    missing = []
+    if foundry_status not in ("completed", "not_applicable"):
+        missing.append(f"Foundry ({foundry_status})")
+    if not run_id:
+        missing.append("Neon")
+    if not mirrored:
+        missing.append("Azure SQL")
+    if not missing:
+        return ""
+    notice = REPORT_TEXT[report_language(language)]["partial_run"].format(steps=", ".join(missing))
+    return f"{notice}\nAUTOPILOT_RECONCILIATION_STATUS=partial\n"
+
+
 async def run_reconciliation(entries: list[dict[str, Any]], output: Path, tolerance: float | None, days_window: int | None,
                              language: str = "", settled: dict[str, list[str]] | None = None, check_shared: bool = False,
                              *, write_output: bool = True, scope_test_payments: bool = False,
@@ -791,7 +817,7 @@ async def run_reconciliation(entries: list[dict[str, Any]], output: Path, tolera
     if cases:
         if check_shared and os.getenv(DATABASE_URL_ENV, "").strip():
             await asyncio.to_thread(foundry_reconciliation.attach_neon_history, cases)
-        foundry_result = await asyncio.to_thread(foundry_reconciliation.review_candidates, cases)
+        foundry_result = await review_with_retry(cases)
     report = output
     if write_output:
         report = write_report(result, output, language=language, foundry_result=foundry_result,
@@ -967,6 +993,7 @@ async def reconcile_payment_test(label: str, invoices: list[str], payments: list
         raise ToolError(f"Test {run_id} is incomplete: its results could not be confirmed in Neon.") from exc
     summary = summarize(result, report, language=language, foundry_status=foundry["status"], foundry_agent=foundry["agent"])
     mirrored = await asyncio.to_thread(mirror_reconciliation_test, run_id)
+    summary = reconciliation_notice(language, foundry["status"], run_id, mirrored) + summary
     return (f"{summary}\n{text['test_recorded'].format(run_id=run_id)}\n"
             f"{text['test_mirrored' if mirrored else 'test_mirror_pending']}\n"
             f"AUTOPILOT_AZURE_MIRROR={'confirmed' if mirrored else 'pending'}\nAUTOPILOT_RECONCILIATION_ID={run_id}")
@@ -1038,6 +1065,7 @@ async def reconcile_payments(invoices: list[str] | None = None, payments: list[s
         save_ledger({key: ledger[key] for key in ("manual_settlements", "last_reconciliation")})
     summary = summarize(result, report, language=language, foundry_status=foundry_result.get("status", "error"),
                         foundry_agent=foundry_result.get("agent", ""))
+    run_id, mirrored = "", False
     if reconciliation_mirror.enabled() or os.getenv(DATABASE_URL_ENV, "").strip():
         reviews = foundry_reconciliation.review_requests(result, foundry_result)
         run_id, mirrored = await asyncio.to_thread(publish_manual_reconciliation, result, report, summary, reviews)
@@ -1048,7 +1076,7 @@ async def reconcile_payments(invoices: list[str] | None = None, payments: list[s
         if run_id:
             summary += f"\nAUTOPILOT_RECONCILIATION_ID={run_id}"
             summary += advisory_review_notice(run_id, reviews, language)
-    return summary
+    return reconciliation_notice(language, foundry_result.get("status", "error"), run_id, mirrored) + summary
 
 
 def publish_manual_reconciliation(result: dict[str, list[Any]], report: Path, summary: str,
@@ -1897,7 +1925,7 @@ async def _reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, 
         except (psycopg.Error, RuntimeError) as exc:
             logger.warning("Foundry service metadata could not be persisted (%s)", type(exc).__name__)
         await asyncio.to_thread(foundry_reconciliation.attach_neon_history, review_cases, conn)
-        foundry_result = await asyncio.to_thread(foundry_reconciliation.review_candidates, review_cases)
+        foundry_result = await review_with_retry(review_cases)
         by_document = foundry_reconciliation.results_by_document(review_cases, foundry_result)
         try:
             updated = await asyncio.to_thread(advisory_write, conn, flow_store.save_foundry_recommendations, by_document)
@@ -1920,12 +1948,14 @@ async def _reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, 
     }, sorted(used_source_ids), matches, [invoice_document_id] if invoice_document_id else [str(doc["id"]) for doc in documents])
     if batch_id and not target:
         await asyncio.to_thread(flow_store.close_batch, conn, batch_id, "reconciled")
+    mirrored = False
     if reconciliation_mirror.enabled():
         mirrored_ids = await asyncio.to_thread(reconciliation_mirror.publish_pending, conn, priority_run_id=run_id)
         text = REPORT_TEXT[report_language(language)]
         mirrored = run_id in mirrored_ids
         summary += "\n" + text["mirror_confirmed" if mirrored else "mirror_pending"]
         summary += f"\nAUTOPILOT_AZURE_MIRROR={'confirmed' if mirrored else 'pending'}"
+    summary = reconciliation_notice(language, foundry_result.get("status", "error"), run_id, mirrored) + summary
     return f"{summary}\nAUTOPILOT_RECONCILIATION_ID={run_id}" + advisory_review_notice(run_id, reviews, language)
 
 
