@@ -64,7 +64,11 @@ for pair in "${OPTIONAL[@]}"; do
   if az keyvault secret show --vault-name "${KEY_VAULT_NAME}" --name "${pair##*:}" -o none 2>/dev/null; then
     bind "${pair}"
   else
-    echo "NOTE: ${KEY_VAULT_NAME}/${pair##*:} not found — ${pair%%:*} stays unset."
+    if [[ "${pair%%:*}" == "AUTOPILOT_APPROVAL_OWNERS" ]]; then
+      echo "NOTE: ${KEY_VAULT_NAME}/${pair##*:} not found — hosted decide_task approvals fail closed until Julian stores AUTOPILOT-APPROVAL-OWNERS (see docs/owner-approvals-provisioning.md)."
+    else
+      echo "NOTE: ${KEY_VAULT_NAME}/${pair##*:} not found — ${pair%%:*} stays unset."
+    fi
   fi
 done
 

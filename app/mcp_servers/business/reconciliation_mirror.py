@@ -251,10 +251,13 @@ def publish_test_run(neon: psycopg.Connection, run_id: str) -> bool:
     return run_id in publish_test_runs(neon, run_id)
 
 
-def publish_test_runs(neon: psycopg.Connection, run_id: str | None = None, *, refresh_extractions: bool = False) -> set[str]:
-    """Publish a saved test or a bounded batch of tests still pending in Neon."""
+def publish_test_runs(neon: psycopg.Connection, run_id: str | None = None, *, refresh_extractions: bool = False,
+                      raise_on_error: bool = False) -> set[str]:
+    """Publish one saved test by id. Open-ended sweeps are refused so historical lots stay pending."""
     confirmed = set()
-    if not publishes_locally():
+    if not publishes_locally() or not run_id:
+        if not run_id:
+            logger.warning("Refusing Azure SQL test publication without an explicit run_id")
         return confirmed
     try:
         runs = neon.execute(
@@ -265,10 +268,9 @@ def publish_test_runs(neon: psycopg.Connection, run_id: str | None = None, *, re
                           'invoice_total', m.invoice_total, 'payment_amount', m.payment_amount
                       ) order by m.id) from ignite_flow.reconciliation_matches m where m.run_id = r.id), '[]'::jsonb) as outcomes
                from ignite_flow.reconciliation_runs r
-               where (r.id = %(id)s or (%(id)s::uuid is null and r.azure_mirror_pending))
-                 and r.es_prueba and r.status = 'done' and r.report_ready
-               order by r.finished_at, r.id limit %(limit)s""",
-            {"id": run_id, "limit": BATCH_SIZE},
+               where r.id = %(id)s::uuid and r.es_prueba and r.status = 'done' and r.report_ready
+               order by r.finished_at, r.id limit 1""",
+            {"id": run_id},
         ).fetchall()
         if not runs:
             return confirmed
@@ -285,21 +287,32 @@ def publish_test_runs(neon: psycopg.Connection, run_id: str | None = None, *, re
                 confirmed.add(run["id"])
     except (*MIRROR_ERRORS, OSError, RuntimeError, ValueError) as exc:
         logger.warning(*publication_failure_log("test_reconciliation_run", exc, run_id or ""))
+        if raise_on_error:
+            raise
     return confirmed
 
 
 def publish_pending(neon: psycopg.Connection, *, refresh_extractions: bool = True,
-                    priority_run_id: str | None = None) -> set[str]:
-    """Publish completed operational snapshots and acknowledge only the versions that committed."""
+                    run_id: str | None = None, priority_run_id: str | None = None,
+                    raise_on_error: bool = False) -> set[str]:
+    """Publish one completed operational snapshot by id and acknowledge only that version.
+
+    `priority_run_id` is accepted as an alias of `run_id` for callers that already pass that name.
+    Open-ended sweeps are refused so historical pending lots stay untouched until Julian names them.
+    """
     acknowledged = set()
-    if not publishes_locally():
+    target = (run_id or priority_run_id or "").strip()
+    if not publishes_locally() or not target:
+        if not target:
+            logger.warning("Refusing Azure SQL operational publication without an explicit run_id")
         return acknowledged
     phase = "load_pending_runs"
     try:
         runs = neon.execute(
             """select run_id as id, finished_at, matched, review, pending, unidentified, outcomes, mirror_version
                from rpt_conciliacion.rpt_flow_lotes_publicables
-               order by (run_id = %s) desc nulls last, finished_at, run_id limit %s""", (priority_run_id, BATCH_SIZE),
+               where run_id = %s
+               order by finished_at, run_id limit 1""", (target,),
         ).fetchall()
         if not runs:
             return acknowledged
@@ -318,7 +331,9 @@ def publish_pending(neon: psycopg.Connection, *, refresh_extractions: bool = Tru
             )
             if cursor.rowcount == 1:
                 acknowledged.add(run["id"])
-        logger.info("Published %d completed reconciliation run(s) to Azure SQL", len(runs))
+        logger.info("Published reconciliation run %s to Azure SQL", target)
     except (*MIRROR_ERRORS, OSError, RuntimeError, ValueError) as exc:
-        logger.warning(*publication_failure_log(phase, exc, priority_run_id or ""))
+        logger.warning(*publication_failure_log(phase, exc, target))
+        if raise_on_error:
+            raise
     return acknowledged

@@ -950,12 +950,14 @@ def mirror_reconciliation_test(run_id: str, *, diagnose: bool = False, language:
 
 
 def publish_pending_mirrors(run_id: str | None = None) -> set[str]:
-    """Publish pending operational runs from the cloud node only."""
+    """Publish one operational run from the cloud node; surface sync failures to the MCP tool."""
     if not reconciliation_mirror.publishes_locally():
         return set()
     with flow_store.connect() as conn:
         reconciliation_mirror.publish_invoice_extractions(conn)
-        return reconciliation_mirror.publish_pending(conn, priority_run_id=run_id, refresh_extractions=False)
+        return reconciliation_mirror.publish_pending(
+            conn, run_id=run_id, refresh_extractions=False, raise_on_error=True,
+        )
 
 
 async def reconcile_payment_test(label: str, invoices: list[str], payments: list[str], output_path: str, tolerance: float | None,
@@ -1050,30 +1052,28 @@ async def reconcile_payment_test(label: str, invoices: list[str], payments: list
 
 @server.tool(annotations=REVERSIBLE_WRITE)
 async def publish_reconciliation_mirrors(run_id: str = "", language: str = "") -> str:
-    """Publish pending Neon results to the Azure SQL dashboard from the cloud node. Use es or en.
+    """Publish one Neon result to the Azure SQL dashboard by explicit run id. Use es or en.
 
-    Call after a desktop reconciliation left the dashboard pending. Optional run_id prioritizes one run.
-    Does not repeat matching or change payments.
+    Call after a desktop reconciliation left the dashboard pending. Requires run_id; never sweeps other lots.
+    Empty queue and synchronization failure are distinct. Does not repeat matching or change payments.
     """
     text = REPORT_TEXT[report_language(language)]
     if not reconciliation_mirror.publishes_locally():
         raise ToolError(text["sync_use_cloud"])
-    target = None
-    if run_id.strip():
-        try:
-            target = str(uuid.UUID(run_id.strip()))
-        except ValueError as exc:
-            raise ToolError(text["sync_invalid"]) from exc
+    if not run_id.strip():
+        raise ToolError(text["sync_run_id_required"])
+    try:
+        target = str(uuid.UUID(run_id.strip()))
+    except ValueError as exc:
+        raise ToolError(text["sync_invalid"]) from exc
     try:
         confirmed = await asyncio.to_thread(publish_pending_mirrors, target)
     except (*reconciliation_mirror.MIRROR_ERRORS, OSError, RuntimeError, ValueError) as exc:
-        logger.warning(*reconciliation_mirror.publication_failure_log("publish_reconciliation_mirrors", exc, target or ""))
-        raise ToolError(text["sync_retry_failed"]) from exc
-    if target and target not in confirmed:
-        raise ToolError(text["sync_retry_failed"])
+        logger.warning(*reconciliation_mirror.publication_failure_log("publish_reconciliation_mirrors", exc, target))
+        raise ToolError(text["sync_failed"]) from exc
     if not confirmed:
         return text["sync_nothing_pending"]
-    return text["sync_publish_ok"].format(count=len(confirmed))
+    return text["sync_publish_ok"]
 
 
 @server.tool(annotations=REVERSIBLE_WRITE)
@@ -1229,8 +1229,12 @@ def publish_manual_reconciliation(result: dict[str, list[Any]], report: Path, su
             matches = flow_store.file_reconciliation_matches(reconciliation_test_outcomes(result))
             run_id = flow_store.save_run(conn, {**counts, "report_path": str(report), "summary": summary[:4000],
                                                "foundry_reviews": reviews}, [], matches)
-            if reconciliation_mirror.enabled():
-                return run_id, run_id in reconciliation_mirror.publish_pending(conn, priority_run_id=run_id)
+            if reconciliation_mirror.publishes_locally():
+                try:
+                    return run_id, run_id in reconciliation_mirror.publish_pending(conn, run_id=run_id)
+                except (*reconciliation_mirror.MIRROR_ERRORS, OSError, RuntimeError, ValueError) as exc:
+                    logger.warning(*reconciliation_mirror.publication_failure_log("publish_manual_run", exc, run_id))
+                    return run_id, False
             return run_id, False
     except (*reconciliation_mirror.MIRROR_ERRORS, OSError, RuntimeError, ToolError) as exc:
         logger.warning(*reconciliation_mirror.publication_failure_log("publish_manual_run", exc, run_id))
@@ -2093,11 +2097,16 @@ async def _reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, 
     if batch_id and not target:
         await asyncio.to_thread(flow_store.close_batch, conn, batch_id, "reconciled")
     mirrored = False
+    text = REPORT_TEXT[report_language(language)]
     if reconciliation_mirror.enabled():
-        await reconciliation_mirror.wait_for_warmup()
-        mirrored_ids = await asyncio.to_thread(reconciliation_mirror.publish_pending, conn, priority_run_id=run_id)
-        text = REPORT_TEXT[report_language(language)]
-        mirrored = run_id in mirrored_ids
+        if reconciliation_mirror.publishes_locally():
+            await reconciliation_mirror.wait_for_warmup()
+            try:
+                mirrored_ids = await asyncio.to_thread(reconciliation_mirror.publish_pending, conn, run_id=run_id)
+                mirrored = run_id in mirrored_ids
+            except (*reconciliation_mirror.MIRROR_ERRORS, OSError, RuntimeError, ValueError) as exc:
+                logger.warning(*reconciliation_mirror.publication_failure_log("reconcile_in_flow", exc, run_id))
+                mirrored = False
         summary += "\n" + text["mirror_confirmed" if mirrored else "mirror_pending"]
         summary += f"\nAUTOPILOT_AZURE_MIRROR={'confirmed' if mirrored else 'pending'}"
     summary = reconciliation_notice(language, foundry_result.get("status", "error"), run_id, mirrored) + summary
@@ -2210,8 +2219,6 @@ async def _flow_pass_body(conn: Any) -> str:
         sources = await asyncio.to_thread(flow_store.list_sources, conn) if not get_settings().flow_reads_local_sources else []
         if not unreachable_sources(sources):
             lines.append("\n" + await reconcile_in_flow(conn, active_batch_id, ledger))
-    elif reconciliation_mirror.enabled():
-        await asyncio.to_thread(reconciliation_mirror.publish_pending, conn)
     if linked:
         logger.info("Linked %d flow extraction(s) to Ignite API's RAG", linked)
     if active_batch_id:
@@ -2287,9 +2294,6 @@ async def reconcile_flow(batch_id: str = "", allow_future_payments: bool = False
                                                        invoice_document_id=invoice_document_id)
                     target_batch = await asyncio.to_thread(flow_store.pending_batch_id, conn, batch_id or None)
                     if not target_batch:
-                        if reconciliation_mirror.enabled():
-                            await asyncio.to_thread(reconciliation_mirror.publish_pending, conn)
-                            await asyncio.to_thread(reconciliation_mirror.publish_test_runs, conn, refresh_extractions=True)
                         return "There are no payment documents waiting for reconciliation."
                     return await reconcile_in_flow(conn, target_batch, load_ledger(), allow_future_payments, language)
             finally:
@@ -2311,14 +2315,10 @@ async def reconcile_pending() -> str:
         conn = await asyncio.to_thread(open_flow)
         try:
             needs_run = await asyncio.to_thread(flow_store.needs_reconciliation, conn)
-            if not needs_run and not reconciliation_mirror.enabled():
+            if not needs_run:
                 return ""
             async with flow_lease(conn) as taken:
                 if not taken:
-                    return ""
-                if not needs_run:
-                    await asyncio.to_thread(reconciliation_mirror.publish_pending, conn)
-                    await asyncio.to_thread(reconciliation_mirror.publish_test_runs, conn, refresh_extractions=True)
                     return ""
                 batch_id = await asyncio.to_thread(flow_store.pending_batch_id, conn, ready_only=True)
                 if not batch_id:

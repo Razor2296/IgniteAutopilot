@@ -455,9 +455,10 @@ def test_desktop_defers_azure_publish_to_the_cloud_node(monkeypatch):
     monkeypatch.setattr(reconciliation_mirror, "enabled", lambda: True)
     monkeypatch.setattr(reconciliation_mirror, "publishes_locally", lambda: False)
     assert documents_server.mirror_reconciliation_test("test") is False
-    with pytest.raises(ToolError, match="cloud node"):
+    with pytest.raises(ToolError, match="cloud"):
         documents_server.mirror_reconciliation_test("test", diagnose=True, language="en")
     assert reconciliation_mirror.publish_pending(Mock()) == set()
+    assert reconciliation_mirror.publish_pending(Mock(), run_id="49955d5d-12fc-4c28-9983-a52ffaa5ccaa") == set()
 
 
 def test_azure_dbt_retries_driver_failure_once(monkeypatch):
@@ -474,6 +475,15 @@ def test_azure_dbt_retries_driver_failure_once(monkeypatch):
     assert launch.call_args_list[0].kwargs["input"] == launch.call_args_list[1].kwargs["input"]
 
 
+def test_operational_mirror_refuses_open_ended_sweeps(monkeypatch):
+    """Historical pending lots stay untouched until Julian names an explicit run id."""
+    neon = Mock()
+    monkeypatch.setattr(reconciliation_mirror, "publishes_locally", lambda: True)
+    assert reconciliation_mirror.publish_pending(neon) == set()
+    assert reconciliation_mirror.publish_test_runs(neon) == set()
+    neon.execute.assert_not_called()
+
+
 def test_operational_mirror_keeps_run_pending_when_extraction_refresh_fails(monkeypatch):
     """A failed extraction refresh leaves the run eligible for publication retry."""
     refresh = Mock(side_effect=RuntimeError("extraction publication failed"))
@@ -484,11 +494,15 @@ def test_operational_mirror_keeps_run_pending_when_extraction_refresh_fails(monk
     neon = Mock()
     neon.execute.return_value.fetchall.return_value = [{"id": "pending-run"}]
 
-    reconciliation_mirror.publish_pending(neon)
+    assert reconciliation_mirror.publish_pending(neon, run_id="49955d5d-12fc-4c28-9983-a52ffaa5ccaa") == set()
+    with pytest.raises(RuntimeError, match="extraction publication failed"):
+        reconciliation_mirror.publish_pending(
+            neon, run_id="49955d5d-12fc-4c28-9983-a52ffaa5ccaa", raise_on_error=True,
+        )
 
-    refresh.assert_called_once_with(neon)
+    assert refresh.call_count == 2
     commit.assert_not_called()
-    assert neon.execute.call_count == 1
+    assert neon.execute.call_count == 2
 
 
 def test_operational_mirror_updates_a_superseded_run_in_place(monkeypatch):
@@ -505,12 +519,31 @@ def test_operational_mirror_updates_a_superseded_run_in_place(monkeypatch):
     neon.execute.return_value.rowcount = 1
     events.attach_mock(neon.execute, "neon")
 
-    assert reconciliation_mirror.publish_pending(neon, priority_run_id=run["id"]) == {run["id"]}
+    assert reconciliation_mirror.publish_pending(neon, run_id=run["id"]) == {run["id"]}
 
     assert [call[0] for call in events.mock_calls] == ["neon", "neon().fetchall", "refresh", "dbt", "neon"]
     assert neon.execute.call_args_list[0].args[1][0] == run["id"]
     stage, payload = events.dbt.call_args.args
     assert stage == "runs" and json.loads(payload)[0]["outcomes"] == run["outcomes"]
+
+
+@pytest.mark.asyncio
+async def test_publish_reconciliation_mirrors_distinguishes_empty_queue_from_sync_failure(monkeypatch):
+    """Missing work is a calm empty-queue reply; driver failures surface as synchronization errors."""
+    monkeypatch.setattr(reconciliation_mirror, "publishes_locally", lambda: True)
+    monkeypatch.setattr(documents_server, "publish_pending_mirrors", Mock(return_value=set()))
+    empty = await documents_server.publish_reconciliation_mirrors(
+        run_id="49955d5d-12fc-4c28-9983-a52ffaa5ccaa", language="en",
+    )
+    assert "queue" in empty.casefold() or "nothing" in empty.casefold()
+    with pytest.raises(ToolError, match="Name the reconciliation|Indica la referencia"):
+        await documents_server.publish_reconciliation_mirrors(run_id="", language="en")
+    monkeypatch.setattr(documents_server, "publish_pending_mirrors",
+                        Mock(side_effect=RuntimeError("ODBC connection failed")))
+    with pytest.raises(ToolError, match="synchronization failed|Falló la sincronización"):
+        await documents_server.publish_reconciliation_mirrors(
+            run_id="49955d5d-12fc-4c28-9983-a52ffaa5ccaa", language="en",
+        )
 
 
 @pytest.mark.asyncio

@@ -424,9 +424,17 @@ class ScheduledRoutine:
         logger.info("Scheduled routine %s runs for %s", self.key, f"{slot:%Y-%m-%d %H:%M}")
         outputs = []
         batch_id = ""
+        reconciliation_id = ""
         review_output = ""
         for step in self.steps:
-            arguments = {"batch_id": batch_id} if batch_id and step.endswith("__reconcile_flow") else {}
+            arguments: dict[str, Any] = {}
+            if batch_id and step.endswith("__reconcile_flow"):
+                arguments["batch_id"] = batch_id
+            elif "publish_reconciliation_mirrors" in step:
+                if not reconciliation_id:
+                    logger.info("Scheduled mirror skipped: no AUTOPILOT_RECONCILIATION_ID from earlier steps")
+                    continue
+                arguments["run_id"] = reconciliation_id
             output, succeeded = await self._run_step(step, arguments)
             if succeeded and step in RECONCILIATION_TOOLS and (
                 extract_reconciliation_review_notice(output) or extract_pending_steps(output) or extract_azure_mirror_status(output) == "pending"
@@ -439,6 +447,12 @@ class ScheduledRoutine:
                         batch_id = str(uuid.UUID(line.partition("=")[2].strip()))
                     except ValueError:
                         logger.warning("Scheduled intake returned an invalid batch identifier")
+                    continue
+                if line.startswith("AUTOPILOT_RECONCILIATION_ID="):
+                    try:
+                        reconciliation_id = str(uuid.UUID(line.partition("=")[2].strip()))
+                    except ValueError:
+                        logger.warning("Scheduled reconciliation returned an invalid run identifier")
                     continue
                 visible_lines.append(line)
             visible_output = "\n".join(visible_lines)
