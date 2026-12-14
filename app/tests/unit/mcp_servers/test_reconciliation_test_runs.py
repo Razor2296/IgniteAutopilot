@@ -368,9 +368,14 @@ def test_azure_mirror_uses_dbt_virtual_environment(monkeypatch, tmp_path):
     assert interpreter.parent == target.parent and interpreter.stem == "python"
 
 
-def test_incomplete_reporting_settings_preserve_saved_test(monkeypatch):
-    """Missing connection fields never expose a configuration value or interrupt a saved test."""
+@pytest.mark.parametrize("executable", ["dbt", None], ids=["incomplete-settings", "missing-dbt"])
+def test_incomplete_reporting_settings_preserve_saved_test(monkeypatch, executable):
+    """Isolate missing dbt from invalid settings without relying on a local installation."""
+    monkeypatch.setattr(reconciliation_mirror, "dbt_executable", lambda: executable)
     monkeypatch.setenv(reconciliation_mirror.AZURE_SQL_ENV, "Server=private-host")
+    expected = "Incomplete Azure SQL" if executable else "requires the dbt executable"
+    with pytest.raises(reconciliation_mirror.MirrorConfigurationError, match=expected):
+        reconciliation_mirror._publish_dbt("invoices", "{}")
     monkeypatch.setattr(flow_store, "connect", MagicMock())
     monkeypatch.setattr(flow_store, "reconciliation_history", Mock(return_value=[
         {"is_test": True, "status": "done", "report_ready": True}]))

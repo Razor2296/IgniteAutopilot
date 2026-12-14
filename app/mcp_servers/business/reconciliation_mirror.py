@@ -174,7 +174,7 @@ def _publish_dbt(stage: str, payload: str, *, retry: bool = True) -> None:
     """
     executable = dbt_executable()
     if not executable:
-        raise RuntimeError("The Azure SQL mirror requires the dbt executable.")
+        raise MirrorConfigurationError("The Azure SQL mirror requires the dbt executable.")
     try:
         env = {**os.environ, **_azure_dbt_credentials()}
         env["DBT_AZURE_MIRROR_CHUNK_SIZE"] = str(PAYLOAD_CHUNK_SIZE)
