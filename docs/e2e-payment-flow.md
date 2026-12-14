@@ -31,8 +31,10 @@ Use this sequence for a single-invoice operational run. The Gmail procedure belo
 4. Verify the new run ID, outcome, amount and any payment reference in Neon. Verify the Excel report is ready and
    check whether Azure SQL publication was confirmed or remains pending.
 
-For a file-scoped test, query `documents__reconciliation_status` with its exact run ID. New completed tests record
-the cache source and available invoice IDs in `invoice_inputs`. Older tests have no recorded input provenance.
+For a file-scoped test, the proposal stays waiting until `documents__approve_reconciliation_test`. Approval releases
+the Excel report and then updates Azure SQL. Query `documents__reconciliation_status` with its exact run ID. New
+completed tests record the cache source and available invoice IDs in `invoice_inputs`. Older tests have no recorded
+input provenance.
 
 ## What must be ready
 

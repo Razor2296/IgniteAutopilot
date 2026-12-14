@@ -54,7 +54,7 @@ notifications. The notice identifies the run and case and explains the dbt outco
 The owner can ask Autopilot to open the run or specify the run, case, approve or reject, and a reason. Recording the
 decision requires the normal owner approval card even if the task uses Approve for me. The reason is redacted and
 the decision is recorded once with its timestamp. Approval acknowledges the suggestion and does not execute it.
-Synthetic tests never create owner decision requests.
+A file test waits for one owner decision through `documents__approve_reconciliation_test` before its Excel report is released and before Azure SQL is updated. That decision does not execute a Foundry suggestion. Case-by-case Foundry decisions stay on operational runs.
 
 ## Evaluation
 

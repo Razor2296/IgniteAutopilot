@@ -96,7 +96,8 @@
     "reconciliation_module": "reconciliation",
     "reconciliation_tools": [
       "documents__reconcile_payments",
-      "documents__reconcile_flow"
+      "documents__reconcile_flow",
+      "documents__approve_reconciliation_test"
     ],
     "email_modules": {
       "general": {
