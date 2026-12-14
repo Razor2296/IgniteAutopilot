@@ -46,6 +46,17 @@ def test_api_accepts_the_token(client):
     assert client.get("/api/threads", headers={"X-Autopilot-Token": "t" * 43}).status_code == 200
 
 
+def test_hosted_decision_needs_an_independent_owner(client, monkeypatch):
+    """The generic REST route cannot bypass the hosted owner check."""
+    monkeypatch.setattr(server.engine, "gateway", object())
+    url = "/api/runs/run_123456/approvals/call_123456"
+    headers = {"X-Autopilot-Token": "t" * 43}
+    assert client.post(url, headers=headers, json={"approved": True}).status_code == 403
+    headers["X-Autopilot-Owner-Token"] = headers["X-Autopilot-Token"]
+    assert client.post(url, headers=headers, json={"approved": False}).status_code == 403
+    assert client.post(url, headers=headers, json={"approved": "yes"}).status_code == 422
+
+
 def test_empty_engine_token_rejects_everything(client, monkeypatch):
     """If the engine has no token yet, nothing is accepted (not even an empty header)."""
     monkeypatch.setattr(server.engine, "token", "")

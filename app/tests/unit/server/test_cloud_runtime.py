@@ -2,6 +2,7 @@
 
 import ast
 import asyncio
+import hashlib
 import json
 import logging
 from pathlib import Path
@@ -19,6 +20,7 @@ from backend.core import settings
 from backend.core.runs import RunStore
 from backend.core.schemas import EventType, RunState
 from backend.integrations import watchers
+from backend.tools import mcp_gateway
 from backend.tools.mcp_gateway import MCPGateway
 from server import main as server
 
@@ -261,8 +263,11 @@ def test_gateway_serves_the_cloud_tools_to_a_desktop_with_the_token():
     assert result.content[0].text == "Payment flow:\n✉ accepted" and host.calls == [("documents", "process_payment_inbox", {})]
 
 
-def test_gateway_exposes_autopilot_agent_tools_with_policy_annotations():
-    """The agent MCP server starts and supervises runs without exposing an approval bypass."""
+def test_gateway_exposes_autopilot_agent_tools_with_policy_annotations(monkeypatch):
+    """The agent MCP server starts runs, supervises them, and accepts one explicit decision for a waiting call."""
+    owner = "o" * 43
+    digest = hashlib.sha256(owner.encode()).hexdigest()
+    monkeypatch.setattr(mcp_gateway, "get_secret", lambda _: json.dumps({"reviewer": digest}))
     host = FakeHost()
     calls = []
 
@@ -281,6 +286,11 @@ def test_gateway_exposes_autopilot_agent_tools_with_policy_annotations():
         calls.append(("get_task", arguments))
         return {"run_id": arguments["run_id"], "events": []}
 
+    async def decide_task(arguments):
+        """Record one explicit decision for a call that is already waiting."""
+        calls.append(("decide_task", arguments))
+        return {"run_id": arguments["run_id"], "call_id": arguments["call_id"], "approved": arguments["approved"]}
+
     async def cancel_task(arguments):
         """Mark the requested run as cancelled."""
         calls.append(("cancel_task", arguments))
@@ -290,6 +300,7 @@ def test_gateway_exposes_autopilot_agent_tools_with_policy_annotations():
         "start_task": start_task,
         "list_tasks": list_tasks,
         "get_task": get_task,
+        "decide_task": decide_task,
         "cancel_task": cancel_task,
     })
     app = Starlette(routes=[Mount("/mcp", app=gateway)])
@@ -304,9 +315,13 @@ def test_gateway_exposes_autopilot_agent_tools_with_policy_annotations():
                     ClientSession(read, write) as session:
                 await session.initialize()
                 tools = (await session.list_tools()).tools
+                denied = await session.call_tool("decide_task", {"run_id": "run_123456", "call_id": "call_123456", "approved": True})
+                assert denied.is_error and not calls
+                client.headers["X-Autopilot-Owner-Token"] = owner
                 results = [await session.call_tool("start_task", {"task": "resume a report"}),
                            await session.call_tool("list_tasks", {}),
                            await session.call_tool("get_task", {"run_id": "run_123456", "after": 2}),
+                           await session.call_tool("decide_task", {"run_id": "run_123456", "call_id": "call_123456", "approved": True}),
                            await session.call_tool("cancel_task", {"run_id": "run_123456"})]
             return tools, results
         finally:
@@ -314,15 +329,18 @@ def test_gateway_exposes_autopilot_agent_tools_with_policy_annotations():
 
     tools, results = asyncio.run(scenario())
     by_name = {tool.name: tool for tool in tools}
-    assert set(by_name) == {"start_task", "list_tasks", "get_task", "cancel_task", "upload_file", "reconciliation_status"}
+    assert set(by_name) == {"start_task", "list_tasks", "get_task", "decide_task", "cancel_task", "upload_file", "reconciliation_status"}
     assert by_name["start_task"].annotations.open_world_hint is True
     assert by_name["upload_file"].annotations.open_world_hint is True
     assert by_name["reconciliation_status"].annotations.read_only_hint is True
     assert "upload_ids" in by_name["start_task"].input_schema["properties"]
+    assert by_name["decide_task"].annotations.destructive_hint is True
+    assert by_name["decide_task"].annotations.open_world_hint is False
+    assert "approve_for_me" not in by_name["decide_task"].input_schema["properties"]
     assert by_name["cancel_task"].annotations.destructive_hint is True
     assert "approve_for_me" not in by_name["start_task"].input_schema["properties"]
     assert all(not result.is_error for result in results)
-    assert [name for name, _ in calls] == ["start_task", "list_tasks", "get_task", "cancel_task"]
+    assert [name for name, _ in calls] == ["start_task", "list_tasks", "get_task", "decide_task", "cancel_task"]
     assert calls[0][1] == {"task": "resume a report"}
     assert calls[2][1] == {"run_id": "run_123456", "after": 2}
 
@@ -376,6 +394,44 @@ def test_mcp_reads_reconciliation_history_without_live_task_state(monkeypatch):
     }
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("approved", [True, False])
+async def test_saved_proposal_after_restart(monkeypatch, approved):
+    """No old agent session or arbitrary tool is replayed after a restart."""
+    reference = "eb04841b-edc2-427a-a795-9987735453e8"
+    pending = {"run_id": "proposal_" + reference, "call_id": "review_123456"}
+    calls = []
+
+    async def call(name, arguments):
+        """Return the saved decision reference until one owner has claimed it."""
+        if name == "documents__reconciliation_status":
+            assert arguments in ({"reconciliation_id": reference}, {"pending_only": True, "limit": 20})
+            return json.dumps([{"id": reference, "is_test": True, "pending_decision": None if calls else pending,
+                                "approval_call": pending["call_id"], "started_at": "2026-12-14", "message": "Proposal"}]), False
+        calls.append((name, arguments))
+        return "Recorded", False
+
+    monkeypatch.setattr(server.engine, "runs", RunStore(), raising=False)
+    monkeypatch.setattr(server.engine, "host", SimpleNamespace(call=call), raising=False)
+    context = mcp_gateway.approval_actor.set("reviewer")
+    try:
+        tasks = await server._mcp_list_tasks({"include_saved": True})
+        assert tasks[0]["pending_calls"] == [pending["call_id"]]
+        assert (await server._mcp_get_task({"run_id": tasks[0]["run_id"]}))["reconciliation_id"] == reference
+        request = {**pending, "approved": approved, "reason": "Checked"}
+        with pytest.raises(ValueError):
+            await server._mcp_decide_task({**request, "call_id": "another"})
+        assert not calls
+        result = await server._mcp_decide_task(request)
+        assert result["approved"] is approved
+        with pytest.raises(ValueError):
+            await server._mcp_decide_task(request)
+        assert calls == [("documents__approve_reconciliation_test", {
+            "run_id": reference, "decision": "approve" if approved else "reject", "actor": "reviewer", "reason": "Checked"})]
+    finally:
+        mcp_gateway.approval_actor.reset(context)
+
+
 def test_mcp_agent_lists_reads_and_cancels_live_runs(monkeypatch):
     """Expose live run events and cancel pending approvals through the MCP callbacks."""
     runs = RunStore()
@@ -399,6 +455,54 @@ def test_mcp_agent_lists_reads_and_cancels_live_runs(monkeypatch):
     cancelled, approval = asyncio.run(cancel_with_approval())
     assert cancelled["cancelled"] is True and run.cancelled is True
     assert approval.result() is False
+
+
+def test_owner_token_is_unique_and_separate_from_engine(monkeypatch):
+    """Invalid and ambiguous owner mappings must fail closed."""
+    token = b"r" * 43
+    digest = hashlib.sha256(token).hexdigest()
+    headers = [(mcp_gateway.OWNER_HEADER, token)]
+    for config in ("", "{", "[]", json.dumps({"first": digest, "second": digest})):
+        monkeypatch.setattr(mcp_gateway, "get_secret", lambda _, value=config: value)
+        assert not mcp_gateway.owner_identity(headers, "engine")
+    monkeypatch.setattr(mcp_gateway, "get_secret", lambda _: json.dumps({"reviewer": digest}))
+    assert not mcp_gateway.owner_identity(headers * 2, "engine")
+    assert not mcp_gateway.owner_identity(headers, token.decode())
+    assert mcp_gateway.owner_identity(headers, "engine") == "reviewer"
+
+
+def test_mcp_decide_task_records_only_a_waiting_call(monkeypatch):
+    """An explicit MCP decision resolves the same future as the Approve button and cannot invent one."""
+    runs = RunStore()
+    monkeypatch.setattr(server.engine, "runs", runs, raising=False)
+    run = runs.create("thr_123456")
+
+    async def decide():
+        """Approve the waiting call, then reject a second attempt for the same call."""
+        approval = asyncio.get_running_loop().create_future()
+        run.approvals["call_123456"] = approval
+        run.state = RunState.WAITING_APPROVAL
+        listed = await server._mcp_list_tasks({})
+        with pytest.raises(PermissionError):
+            await server._mcp_decide_task({"run_id": run.run_id, "call_id": "call_123456", "approved": True})
+        mcp_gateway.approval_actor.set("reviewer")
+        with pytest.raises(ValueError):
+            await server._mcp_decide_task({"run_id": run.run_id, "call_id": "call_123456", "approved": "yes"})
+        with pytest.raises(ValueError):
+            await server._mcp_decide_task({"run_id": run.run_id, "call_id": "call_123456", "approved": True, "approve_for_me": True})
+        result = await server._mcp_decide_task({"run_id": run.run_id, "call_id": "call_123456", "approved": True})
+        try:
+            await server._mcp_decide_task({"run_id": run.run_id, "call_id": "call_123456", "approved": True})
+        except ValueError as exc:
+            return listed, result, approval, str(exc)
+        return listed, result, approval, ""
+
+    listed, result, approval, rejected = asyncio.run(decide())
+    assert listed[0]["pending_calls"] == ["call_123456"]
+    assert result == {"run_id": run.run_id, "call_id": "call_123456", "approved": True,
+                      "state": RunState.RUNNING.value, "decision_recorded": True}
+    assert approval.result() is True
+    assert rejected == "no pending approval for this call"
 
 
 def _module_imports(module: str) -> set[str]:

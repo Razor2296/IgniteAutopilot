@@ -8,10 +8,13 @@ must finish and close their batches.
 """
 
 import asyncio
+import hashlib
 import hmac
 import json
+import re
 from collections.abc import Callable
 from contextlib import AsyncExitStack
+from contextvars import ContextVar
 from typing import Any
 
 from mcp import types
@@ -20,10 +23,11 @@ from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from starlette.responses import JSONResponse
 from starlette.types import Receive, Scope, Send
 
-from backend.core.i18n import current_language, tr_language
+from backend.core.i18n import current_language, tr, tr_language
 from backend.core.logging_setup import get_logger
 from backend.core.module_config import module_value
-from backend.core.schemas import MCPStartTaskRequest, UploadRequest
+from backend.core.schemas import MCPDecideTaskRequest, MCPStartTaskRequest, UploadRequest
+from backend.core.settings import get_secret
 from backend.tools.mcp_host import MCPHost
 
 logger = get_logger("mcp_gateway")
@@ -39,6 +43,33 @@ OAUTH_PATH_MARKERS = tuple(module_value("mcp_gateway", "oauth_path_markers"))
 
 OAUTH_NOT_SUPPORTED = module_value("mcp_gateway", "oauth_not_supported")
 """RFC 6749-shaped body so MCP clients that require a string `error` field stop the OAuth flow cleanly."""
+
+
+OWNER_HEADER = module_value("mcp_gateway", "owner_header").encode("ascii")
+"""Independent credential for a named approval owner."""
+
+OWNER_TOOLS = frozenset(module_value("agent", "owner_decision_tools"))
+"""Calls requiring an authenticated decision maker."""
+
+approval_actor: ContextVar[str] = ContextVar("approval_actor", default="")
+
+
+def owner_identity(headers: list, engine_token: str) -> str:
+    """Resolve one credential to a configured pseudonymous owner. Never trust caller-supplied names."""
+    tokens = [value for key, value in headers if key.lower() == OWNER_HEADER]
+    if len(tokens) != 1 or not tokens[0] or hmac.compare_digest(tokens[0], engine_token.encode()):
+        return ""
+    try:
+        owners = json.loads(get_secret(module_value("mcp_gateway", "owner_secret")) or "{}")
+    except ValueError:
+        logger.warning("Invalid approval owner configuration")
+        return ""
+    if not isinstance(owners, dict):
+        return ""
+    digest = hashlib.sha256(tokens[0]).hexdigest()
+    matches = [name for name, expected in owners.items() if re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", name)
+               and isinstance(expected, str) and expected.isascii() and hmac.compare_digest(expected, digest)]
+    return matches[0] if len(matches) == 1 else ""
 
 
 def error_result(text: str) -> types.CallToolResult:
@@ -78,7 +109,14 @@ class MCPGateway:
 
         async def call_tool(_ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
             """Forward the call; a client that disconnects does not cancel it."""
-            task = asyncio.ensure_future(self.host.call_server_tool(server_id, params.name, dict(params.arguments or {})))
+            arguments = dict(params.arguments or {})
+            qualified = f"{server_id}__{params.name}"
+            if qualified in OWNER_TOOLS:
+                if not approval_actor.get():
+                    return error_result(tr("owner_required"))
+                if qualified == module_value("agent", "test_decision_tool"):
+                    arguments["actor"] = approval_actor.get()
+            task = asyncio.ensure_future(self.host.call_server_tool(server_id, params.name, arguments))
             self._pending.add(task)
             task.add_done_callback(self._finished)
             try:
@@ -115,7 +153,8 @@ class MCPGateway:
                 ),
                 types.Tool(
                     name="reconciliation_status",
-                    description="Read a saved reconciliation or recent runs. Present each message to the user in their language.",
+                    description="Read saved results. After a restart, show the proposal and use pending_decision with decide_task "
+                                "only after the owner explicitly decides. Never repeat the reconciliation.",
                     inputSchema={"type": "object", "properties": {
                         "reconciliation_id": {"type": "string", "format": "uuid"},
                         "language": {"type": "string", "enum": ["es", "en"]},
@@ -125,8 +164,10 @@ class MCPGateway:
                 ),
                 types.Tool(
                     name="list_tasks",
-                    description="List Autopilot tasks that are currently running or waiting for approval.",
-                    inputSchema={"type": "object", "properties": {}, "additionalProperties": False},
+                    description="List live tasks. Set include_saved to find pending reconciliation proposals after a restart.",
+                    inputSchema={"type": "object", "properties": {
+                        "include_saved": {"type": "boolean", "default": False},
+                    }, "additionalProperties": False},
                     annotations=types.ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False),
                 ),
                 types.Tool(
@@ -137,6 +178,15 @@ class MCPGateway:
                         "after": {"type": "integer", "minimum": 0, "description": "Return events whose sequence is at or after this index."},
                     }, "required": ["run_id"], "additionalProperties": False},
                     annotations=types.ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False),
+                ),
+                types.Tool(
+                    name="decide_task",
+                    description="Record the owner's explicit approval or rejection for one tool call that is already waiting. "
+                                "This is the same decision as the Approve button. Call it only after the user decides that exact call. "
+                                "Denying a proposed release records a business rejection. For a saved pending_decision, true "
+                                "releases the test, false rejects it. No later call is approved. Poll status for the final result.",
+                    inputSchema={**MCPDecideTaskRequest.model_json_schema(), "additionalProperties": False},
+                    annotations=types.ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False),
                 ),
                 types.Tool(
                     name="cancel_task",
@@ -154,6 +204,8 @@ class MCPGateway:
             if handler is None:
                 return error_result(f"Autopilot agent has no tool {params.name}")
             arguments = dict(params.arguments or {})
+            if params.name == "decide_task" and not approval_actor.get():
+                return error_result(tr("owner_required"))
             try:
                 result = handler(arguments)
                 if hasattr(result, "__await__"):
@@ -163,6 +215,9 @@ class MCPGateway:
                     result = {"message": tr_language(language, "reconciliation_empty"), **result}
                 return types.CallToolResult(content=[types.TextContent(type="text", text=json.dumps(result, ensure_ascii=False, default=str))])
             except Exception as exc:
+                if params.name == "decide_task":
+                    logger.warning("Decision request failed (%s)", type(exc).__name__)
+                    return error_result(tr("reconciliation_unavailable" if isinstance(exc, RuntimeError) else "approval_expired"))
                 logger.error("Autopilot agent MCP tool %s failed: %s", params.name, exc, exc_info=True)
                 if params.name == "reconciliation_status":
                     return error_result(tr_language(arguments.get("language") or current_language(), "reconciliation_unavailable"))
@@ -218,4 +273,9 @@ class MCPGateway:
         if manager is None:
             await JSONResponse({"detail": "unknown MCP server"}, status_code=404)(scope, receive, send)
             return
-        await manager.handle_request(scope, receive, send)
+        actor = await asyncio.to_thread(owner_identity, scope.get("headers", []), self.token())
+        context = approval_actor.set(actor)
+        try:
+            await manager.handle_request(scope, receive, send)
+        finally:
+            approval_actor.reset(context)

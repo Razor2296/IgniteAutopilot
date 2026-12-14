@@ -4,6 +4,8 @@ import asyncio
 import json
 import logging
 import shutil
+import uuid
+from contextlib import nullcontext
 from datetime import date, datetime
 from pathlib import Path
 from unittest.mock import MagicMock, Mock
@@ -11,6 +13,7 @@ from unittest.mock import MagicMock, Mock
 import psycopg
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
+from psycopg.rows import dict_row
 
 from mcp_servers.business import documents_server, flow_store, ignite_client, reconciliation, reconciliation_mirror
 from mcp_servers.business.reconciliation import Invoice, Payment, reconcile, validate_invoices
@@ -159,10 +162,14 @@ async def test_reconciliation_test_waits_for_approval_before_excel_release(test_
 
 
 @pytest.mark.asyncio
-async def test_owner_approval_releases_the_report_then_the_dashboard(monkeypatch):
+async def test_owner_approval_releases_the_report_then_the_dashboard(monkeypatch, tmp_path):
     """Approval finishes the Neon row and then publishes. Rejection publishes nothing."""
     run_id = "49955d5d-12fc-4c28-9983-a52ffaa5ccaa"
-    staged = {"report_path": "reports/proposal.xlsx", "outcomes": [{"outcome": "matched"}], "invoice_inputs": []}
+    monkeypatch.setenv("AUTOPILOT_WORKSPACE_ROOTS", str(tmp_path))
+    path = tmp_path / "proposal.xlsx"
+    path.write_bytes(b"proposal")
+    staged = {"report_path": str(path), "outcomes": [{"outcome": "matched"}], "invoice_inputs": [],
+              "artifact": {"sha256": documents_server.file_hash(path)}}
     finish = Mock()
     reject = Mock(return_value=True)
     mirror = Mock(return_value=True)
@@ -175,9 +182,14 @@ async def test_owner_approval_releases_the_report_then_the_dashboard(monkeypatch
         run_id, "approve", "The four invoices match.", language="en",
     )
 
-    finish.assert_called_once_with(run_id, "completed", staged["outcomes"], invoice_inputs=[], report_path=staged["report_path"])
+    finish.assert_called_once_with(run_id, "completed", staged["outcomes"], invoice_inputs=[], report_path=staged["report_path"],
+                                   actor="desktop", reason="The four invoices match.")
     mirror.assert_called_once_with(run_id)
-    assert "Report: reports/proposal.xlsx" in approved and "AUTOPILOT_AZURE_MIRROR=confirmed" in approved
+    assert str(path) in approved and "AUTOPILOT_AZURE_MIRROR=confirmed" in approved
+    path.write_bytes(b"changed")
+    with pytest.raises(ToolError, match="not ready"):
+        await documents_server.approve_reconciliation_test(run_id, "approve", "Verified", language="en")
+    finish.assert_called_once()
 
     mirror.reset_mock()
     rejected = await documents_server.approve_reconciliation_test(
@@ -579,6 +591,48 @@ def test_dbt_cli_completes_validation_and_payment_match(reconciliation_dsn, monk
     with flow_store.connect() as database:
         remaining = database.execute("select count(*) as total from ignite_flow.reconciliation_requests").fetchone()
     assert remaining["total"] == 0
+
+
+@pytest.mark.parametrize("choice", ["approve", "reject"])
+def test_persisted_proposal_is_decided_once(reconciliation_dsn, monkeypatch, choice):
+    """Exercise atomic Neon decisions and retries on the disposable PostgreSQL schema.
+
+    Raises:
+        psycopg.Error: The local database could not run the proposal lifecycle.
+    """
+    run_id = str(uuid.uuid4())
+    with psycopg.connect(reconciliation_dsn, row_factory=dict_row) as database:
+        try:
+            flow_store.ensure_schema(database)
+            monkeypatch.setattr(flow_store, "connect", lambda: nullcontext(database))
+            flow_store.start_reconciliation_test(run_id, "Test", [], "hash")
+            flow_store.stage_reconciliation_test(run_id, [], [], "report.xlsx")
+            row = flow_store.reconciliation_history(database, run_id, 1)[0]
+            assert row["approval_call"] and not row["report_ready"]
+            assert flow_store.reconciliation_history(database, run_id, 1, pending_only=True)
+            assert "esperan tu aprobación" in documents_server.reconciliation_message(row, "es")
+            assert flow_store.staged_reconciliation_test(run_id)["approval_call"] == row["approval_call"]
+            if choice == "approve":
+                flow_store.finish_reconciliation_test(run_id, "completed", [], report_path="report.xlsx",
+                                                      actor="reviewer", reason="Checked")
+            else:
+                assert flow_store.reject_staged_reconciliation_test(run_id, "Checked", "reviewer")
+            assert not flow_store.reject_staged_reconciliation_test(run_id, "Duplicate")
+            with pytest.raises(RuntimeError):
+                flow_store.finish_reconciliation_test(run_id, "completed", [], actor="other", reason="Duplicate")
+            previous = flow_store.start_reconciliation_test(run_id, "Test", [], "hash")
+            assert previous["status"] != "waiting"
+            row = flow_store.reconciliation_history(database, run_id, 1)[0]
+            assert not row["approval_call"] and row["owner_decision"] == choice
+            assert not flow_store.reconciliation_history(database, run_id, 1, pending_only=True)
+            if choice == "reject":
+                assert "Rechazado" in documents_server.reconciliation_message(row, "es")
+            assert row["report_ready"] == row["azure_mirror_pending"] == (choice == "approve")
+            audit = database.execute("select summary::jsonb as details from ignite_flow.reconciliation_runs where id = %s",
+                                     (run_id,)).fetchone()["details"]
+            assert audit["owner_actor"] == "reviewer" and audit["owner_reason"] == "Checked" and audit["decided_at"]
+        finally:
+            database.rollback()
 
 
 def test_flow_schema_bootstraps_the_batch_summary_before_constraints(reconciliation_dsn):

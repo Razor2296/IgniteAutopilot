@@ -142,7 +142,24 @@ Merging to `main` builds the Linux image (`Dockerfile`) and deploys the **headle
 
 **Remote mode** (default, `AUTOPILOT_RUNTIME_MODE=remote` in `app/config/autopilot.env`): the installer stays light and the payment-flow intake runs on the Azure Container App (Gmail, ClamAV, Ignite API extraction into Neon). ACA scales 0–1 to keep POC cost low; the desktop's six scheduled reconciliation windows (`AUTOPILOT_RECONCILE_TIMES`: 03:00, 08:00, 12:00, 16:00, 19:00 and 00:00 PC time) wake it for intake. The desktop reaches it as the MCP server `payments` (`app/config/mcp_servers.remote.json` → `/mcp/documents`) and also supports on-demand reconciliation. Set `AUTOPILOT_RUNTIME_MODE=local` in the user `.env` to run everything on the PC. Details and the one-time setup (`scripts/Setup-CloudDeploy.ps1`) are in [.github/CI.md](.github/CI.md).
 
-The headless cloud node also serves its own agent as a Streamable HTTP MCP server at `/mcp/agent` with `start_task`, `list_tasks`, `get_task`, and `cancel_task`. Every task still uses Autopilot's approval gate; MCP clients cannot set `approve_for_me`. Requests use `X-Autopilot-Token`. Run state and event cursors are in memory and may be lost when a scale-to-zero instance restarts.
+The cloud node exposes `start_task`, `upload_file`, `reconciliation_status`, `list_tasks`, `get_task`, `decide_task` and `cancel_task` at `/mcp/agent`. External tasks cannot enable automatic approval.
+
+### Reconciliation approvals
+
+The desktop and MCP share one decision per proposal. In the desktop app, choose **Approve and publish** or **Reject proposal**. A timeout or cancellation leaves the proposal pending. A decision closes it. An approved test releases the verified Excel report before the dashboard update. If that update fails, retry only the update.
+
+For Ignite Chat, read `pending_calls` from `get_task` and show the exact action to the owner. Only after the owner confirms, send `decide_task` with the matching `run_id`, `call_id`, a JSON boolean `approved` and an optional `reason`. For a live call, poll for the result. Acknowledging the decision alone does not confirm publication. Denying a proposed release rejects the proposal. Denying an unrelated tool skips it.
+
+Agent sessions and event cursors are in memory. After a restart, call `list_tasks` with `include_saved` set to true, or fetch a specific test with `reconciliation_status`. Confirm the correct proposal by date and invoices, then use its saved `pending_decision` pair. Never replay an arbitrary tool or automatically select the latest proposal. Neon stores the decision, owner alias, redacted reason and timestamp. Hosted workbooks use the private MCP staging container under `proposals/`. Keep those blobs for at least the review period. Earlier proposals without a backup require the original workbook.
+
+### Configure remote approvers
+
+1. Generate a distinct, high-entropy random credential for each reviewer in a secure credential manager. Use at least 32 random bytes encoded as hex. Keep the actual credential out of chat, prompts, tool arguments and logs.
+2. Store a JSON object mapping each pseudonymous owner alias to the lowercase SHA-256 hex digest of the exact credential text. Use `scripts/Set-AutopilotSecret.ps1 -Name AUTOPILOT-APPROVAL-OWNERS` with the hidden prompt. Preserve existing entries when adding owners. Use letters, digits, underscores or hyphens for aliases, up to 48 characters.
+3. Deploy or refresh the Azure Container App so it loads the Key Vault reference. Other hosted runtimes must provide the same JSON in `AUTOPILOT_APPROVAL_OWNERS`. Restart after revoking or rotating an owner.
+4. Configure the trusted client to attach `X-Autopilot-Owner-Token` for the signed-in reviewer alongside the engine authentication header. Forward it through APIM over HTTPS and exclude both credentials from diagnostics. Never share one owner credential among users. The client must obtain explicit user confirmation of each decision. A credential identifies the caller, not a physical button press.
+
+Without a valid independent owner credential, hosted decisions fail closed. The local desktop continues to use its local engine authentication.
 
 ## Data on this PC
 

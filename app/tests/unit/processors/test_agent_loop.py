@@ -160,6 +160,33 @@ async def test_approve_for_me_skips_the_gate(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("choice", [True, False, None])
+async def test_proposal_requires_explicit_decision(tmp_path, choice):
+    """Approve-for-me cannot bypass the gate and cancellation never becomes a rejection."""
+    name = "documents__approve_reconciliation_test"
+    arguments = {"run_id": "test-id", "decision": "approve", "reason": "Matches", "actor": "forged"}
+    script = [([tool_use("decision", name, arguments)], "tool_use"), ([text("OK")], "end_turn")]
+    runner, _, host = make_runner(tmp_path, script, {name: Risk.DESTRUCTIVE})
+    run = Run("thr_proposal")
+    task = asyncio.create_task(runner.execute(run, RunRequest(text="Review", approve_for_me=True)))
+    for _ in range(100):
+        if run.approvals:
+            break
+        await asyncio.sleep(0.01)
+    assert run.approvals and not host.calls
+    if choice is None:
+        run.cancel()
+    else:
+        assert run.resolve_approval("decision", choice, actor="reviewer", reason="Checked")
+    await task
+    if choice is None:
+        assert not host.calls
+    else:
+        assert host.calls == [(name, {"run_id": "test-id", "actor": "reviewer", "reason": "Checked",
+                                      "decision": "approve" if choice else "reject"})]
+
+
+@pytest.mark.asyncio
 async def test_foundry_review_always_waits_for_owner_decision(tmp_path):
     """Approve for me cannot record a human reconciliation decision."""
     name = "documents__record_reconciliation_review"

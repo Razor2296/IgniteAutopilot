@@ -34,7 +34,9 @@ from mcp.types import ToolAnnotations
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from psycopg import sql
 
+from backend.core.attachments import AttachmentError
 from backend.core.ignite_rows import normalize_rows
+from backend.core.mcp_uploads import proposal_artifact, verify_proposal
 from backend.core.module_config import config_json, module_value
 from backend.core.settings import DATABASE_URL_ENV, get_settings
 from backend.tools import memory
@@ -50,7 +52,7 @@ from mcp_servers.business import (
     usage,
     vision,
 )
-from mcp_servers.shared.common import confine, server_data_dir, setup_server_logging
+from mcp_servers.shared.common import confine, server_data_dir, setup_server_logging, workspace_roots
 
 REPORTS_DIR_ENV = "AUTOPILOT_DOCUMENTS_REPORTS"
 """Env var with the folder for reconciliation reports (default ~/Documents/Autopilot/Reportes)."""
@@ -967,6 +969,8 @@ async def reconcile_payment_test(label: str, invoices: list[str], payments: list
     except (psycopg.Error, RuntimeError) as exc:
         logger.error("Cannot register reconciliation test %s in Neon (%s)", run_id, type(exc).__name__)
         raise ToolError(text["test_start_error"]) from exc
+    if recorded and recorded.get("owner_decision") == "reject":
+        return text["test_rejected"]
     if recorded and recorded.get("awaiting_owner") == "true":
         reconciliation_mirror.start_warmup()
         return test_proposal_reply(language, run_id, recorded)
@@ -1021,8 +1025,9 @@ async def reconcile_payment_test(label: str, invoices: list[str], payments: list
             raise ToolError(f"{exc} {reference}") from exc
         raise ToolError(f"{text['test_failed']} {reference}") from exc
     try:
-        await asyncio.to_thread(flow_store.stage_reconciliation_test, run_id, outcomes, invoice_inputs, str(report))
-    except (psycopg.Error, RuntimeError) as exc:
+        artifact = await asyncio.to_thread(proposal_artifact, report)
+        await asyncio.to_thread(flow_store.stage_reconciliation_test, run_id, outcomes, invoice_inputs, str(report), artifact=artifact)
+    except (psycopg.Error, RuntimeError, AttachmentError) as exc:
         logger.error("Cannot save reconciliation test results for %s (%s)", run_id, type(exc).__name__)
         raise ToolError(f"{text['test_save_error']} {reference}") from exc
     visible = "\n".join(line for line in proposal.splitlines() if not line.startswith(text["report"].split("{", 1)[0]))
@@ -1045,14 +1050,16 @@ async def retry_reconciliation_test_mirror(run_id: str, language: str = "") -> s
 @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
 @reconciliation_mirror.readiness_scope()
 async def approve_reconciliation_test(run_id: str, decision: Literal["approve", "reject"], reason: str,
-                                      language: str = "") -> str:
-    """Release or reject a staged test. Approval publishes the Excel report and then the dashboard."""
+                                      language: str = "", actor: str = "desktop") -> str:
+    """Release or reject a staged test. The approval gateway supplies the authenticated actor."""
     text = REPORT_TEXT[report_language(language)]
     try:
         run_id = str(uuid.UUID(run_id))
     except ValueError as exc:
         raise ToolError(text["sync_invalid"]) from exc
     reason = reason.strip()
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", actor):
+        raise ToolError(text["test_decision_invalid"])
     if decision not in ("approve", "reject") or not reason or len(reason) > foundry_reconciliation.MAX_DECISION_REASON_CHARS:
         raise ToolError(text["test_decision_invalid"])
     try:
@@ -1064,7 +1071,7 @@ async def approve_reconciliation_test(run_id: str, decision: Literal["approve", 
         raise ToolError(text["test_not_waiting"])
     if decision == "reject":
         try:
-            rejected = await asyncio.to_thread(flow_store.reject_staged_reconciliation_test, run_id, redact(reason)[0])
+            rejected = await asyncio.to_thread(flow_store.reject_staged_reconciliation_test, run_id, redact(reason)[0], actor)
         except (psycopg.Error, RuntimeError) as exc:
             logger.warning("Cannot reject reconciliation test %s (%s)", run_id, type(exc).__name__)
             raise ToolError(text["test_save_error"]) from exc
@@ -1075,9 +1082,17 @@ async def approve_reconciliation_test(run_id: str, decision: Literal["approve", 
     if not report_path:
         raise ToolError(text["status_no_excel"])
     try:
+        report = confine(report_path, [*workspace_roots(), autopilot_folder(REPORTS_DIR_ENV, "Reportes").resolve()])
+        if report.suffix.lower() != ".xlsx":
+            raise ToolError(text["status_no_excel"])
+        await asyncio.to_thread(verify_proposal, report, staged.get("artifact") or {})
+    except (AttachmentError, OSError, ToolError) as exc:
+        logger.warning("Cannot verify staged report %s (%s)", run_id, type(exc).__name__)
+        raise ToolError(text["status_no_excel"]) from exc
+    try:
         await asyncio.to_thread(
             flow_store.finish_reconciliation_test, run_id, "completed", staged.get("outcomes") or [],
-            invoice_inputs=staged.get("invoice_inputs") or [], report_path=report_path,
+            invoice_inputs=staged.get("invoice_inputs") or [], report_path=report_path, actor=actor, reason=redact(reason)[0],
         )
     except (psycopg.Error, RuntimeError) as exc:
         logger.error("Cannot release reconciliation test %s (%s)", run_id, type(exc).__name__)
@@ -2279,6 +2294,10 @@ def reconciliation_message(row: dict[str, Any], language: str = "") -> str:
     """Keep payment outcomes separate from report availability and publication."""
     text = REPORT_TEXT[report_language(language)]
     parts = [text["status_test" if row["is_test"] else "status_live"] + "."]
+    if row.get("owner_decision") == "reject":
+        return text["test_rejected"]
+    if row.get("approval_call"):
+        return " ".join([*parts, text["status_counts"].format(**row), text["test_awaiting_approval"]])
     if row.get("status") != "done":
         state = {"waiting": "status_waiting", "running": "status_waiting",
                  "failed": "status_failed", "cancelled": "status_failed"}
@@ -2300,7 +2319,8 @@ def reconciliation_message(row: dict[str, Any], language: str = "") -> str:
 
 
 @server.tool(annotations=READ)
-async def reconciliation_status(reconciliation_id: str = "", limit: int = 5, language: str = "") -> str:
+async def reconciliation_status(reconciliation_id: str = "", limit: int = 5, language: str = "",
+                                pending_only: bool = False) -> str:
     """Use message for the user-facing summary (es or en). A specific test also returns input provenance."""
     try:
         run_id = str(uuid.UUID(reconciliation_id)) if reconciliation_id else None
@@ -2309,14 +2329,16 @@ async def reconciliation_status(reconciliation_id: str = "", limit: int = 5, lan
     try:
         conn = await asyncio.to_thread(open_flow)
         try:
-            rows = await asyncio.to_thread(flow_store.reconciliation_history, conn, run_id, max(1, min(limit, 20)))
+            rows = await asyncio.to_thread(flow_store.reconciliation_history, conn, run_id, max(1, min(limit, 20)), pending_only)
         finally:
             conn.close()
     except (ToolError, psycopg.Error, RuntimeError) as exc:
         logger.warning("Reconciliation history unavailable (%s)", type(exc).__name__)
         raise ToolError(REPORT_TEXT[report_language(language)]["status_unknown"]) from exc
     for row in rows:
-        row["report_name"] = Path(row.pop("report_path")).name
+        row["report_name"] = Path(row.pop("report_path") or "").name
+        if row.get("approval_call"):
+            row["pending_decision"] = {"run_id": f"proposal_{row['id']}", "call_id": row["approval_call"]}
         if not run_id or not row["is_test"]:
             row.pop("invoice_inputs", None)
     return json.dumps([{"message": reconciliation_message(row, language), **row} for row in rows],

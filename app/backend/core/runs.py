@@ -46,6 +46,8 @@ class Run:
         self.started_at = utc_now()
         self.events: list[RunEvent] = []
         self.approvals: dict[str, asyncio.Future] = {}
+        self.owner_decisions: dict[str, tuple[str, str]] = {}
+        self._requested_calls: set[str] = set()
         self.cancelled = False
         self._changed = asyncio.Event()
 
@@ -73,6 +75,9 @@ class Run:
 
     async def request_approval(self, call_id: str, timeout: float) -> bool:
         """Block the run until the user approves or denies `call_id` (False on timeout)."""
+        if self.cancelled or call_id in self._requested_calls:
+            raise ValueError("Duplicate or cancelled approval request")
+        self._requested_calls.add(call_id)
         future: asyncio.Future = asyncio.get_running_loop().create_future()
         self.approvals[call_id] = future
         self.state = RunState.WAITING_APPROVAL
@@ -86,11 +91,14 @@ class Run:
             if self.state == RunState.WAITING_APPROVAL:
                 self.state = RunState.RUNNING
 
-    def resolve_approval(self, call_id: str, approved: bool) -> bool:
+    def resolve_approval(self, call_id: str, approved: bool, *, actor: str = "desktop", reason: str = "") -> bool:
         """Answer a pending approval; False when nothing is waiting for it."""
         future = self.approvals.get(call_id)
-        if future is None or future.done():
+        if self.cancelled or self.state != RunState.WAITING_APPROVAL or future is None or future.done():
             return False
+        if call_id in self.owner_decisions or not isinstance(approved, bool):
+            return False
+        self.owner_decisions[call_id] = (actor, reason)
         future.set_result(approved)
         return True
 

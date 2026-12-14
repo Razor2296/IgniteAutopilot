@@ -4,9 +4,10 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from backend.core.logging_setup import get_logger
+from backend.core.module_config import module_value
 
 logger = get_logger("schemas")
 
@@ -79,6 +80,17 @@ class MCPStartTaskRequest(BaseModel):
     upload_ids: list[str] = Field(default_factory=list, max_length=50, description="IDs returned by upload_file for files to attach.")
 
 
+class MCPDecideTaskRequest(BaseModel):
+    """The owner's explicit decision for one tool call that is already waiting."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    run_id: str = Field(min_length=1, max_length=64, description="Live run or saved proposal reference.")
+    call_id: str = Field(min_length=1, max_length=80, description="Call id from the pending approval.")
+    approved: bool = Field(description="True to run the waiting tool, False to deny it.")
+    reason: str = Field(default="", max_length=module_value("foundry_reconciliation", "max_decision_reason_chars"),
+                        description="Owner's reason for the decision, if supplied.")
+
+
 class LanguageRequest(BaseModel):
     """The language picked in Personalizar."""
 
@@ -109,7 +121,7 @@ class TranscribeRequest(BaseModel):
 class ApprovalDecision(BaseModel):
     """The user's answer to a pending approval."""
 
-    approved: bool = Field(description="True to run the tool call, False to deny it.")
+    approved: bool = Field(strict=True, description="True to run the tool call, False to deny it.")
 
 
 class EventType(str, Enum):

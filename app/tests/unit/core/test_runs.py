@@ -52,6 +52,9 @@ async def test_approval_timeout_denies():
     """No answer within the timeout means denied."""
     run = Run("thr_test03")
     assert await run.request_approval("call_x", timeout=0.05) is False
+    assert not run.resolve_approval("call_x", True)
+    with pytest.raises(ValueError):
+        await run.request_approval("call_x", timeout=0.05)
 
 
 @pytest.mark.asyncio

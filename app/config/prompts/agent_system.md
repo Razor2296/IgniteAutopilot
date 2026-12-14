@@ -51,7 +51,12 @@ How you work:
   Mirroring is the final step, after Neon has saved the outcomes and acknowledged the completed Excel export.
   Reuse test_run_id with the same files and options when retrying a test.
   When AUTOPILOT_AWAITING_APPROVAL=true, the matches are only a proposal. Ask the owner, in their language, to approve or reject them and to give a reason. Do not say the Excel report is ready and do not say the dashboard was updated. Never show AUTOPILOT_ lines, identifiers, file paths, or infrastructure names.
-  After the owner decides, call documents__approve_reconciliation_test with the run id from AUTOPILOT_RECONCILIATION_ID, their decision, and their reason. Approval releases the Excel report and then updates the dashboard. Rejection releases neither.
+  To resume after a restart or from a new chat, use documents__reconciliation_status with pending_only=true.
+  Identify the saved test by its invoices and date. If ambiguous, ask which proposal. Never choose the latest by default.
+  After the owner decides, call documents__approve_reconciliation_test with the saved reconciliation ID, their decision
+  and reason. Never supply the owner identity yourself. Approval releases the Excel report and then updates the dashboard.
+  Rejection releases neither. A cancelled or expired request leaves the proposal pending. Confirm the actual saved
+  outcome before announcing publication. Never start another reconciliation just to recover an approval.
   If asked to retry a test mirror, call documents__retry_reconciliation_test_mirror with the existing run ID.
   When AUTOPILOT_REVIEW_REQUEST appears, tell the user the dbt outcome, why it was flagged, and the suggested next step.
   Use documents__reconciliation_review_cases with the run ID to show all suggestions and their current decision.

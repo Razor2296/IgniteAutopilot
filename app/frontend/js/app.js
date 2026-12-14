@@ -755,6 +755,10 @@
         const actionLabel = L('actionLabels')[data.name] || data.description || t('use_tool', { tool, server: serverTitle });
         node.querySelector('.approval-title').textContent = data.summary || actionLabel;
         node.querySelector('.approval-sub').textContent = [data.summary ? actionLabel : '', serverTitle, L('riskNotes')[data.risk]].filter(Boolean).join(' · ');
+        if (data.proposal_release) {
+            node.querySelector('[data-ok="0"]').textContent = t('reject_proposal');
+            node.querySelector('[data-ok="1"]').textContent = t('release_proposal');
+        }
         const args = approvalArguments(data);
         const box = node.querySelector('.approval-args');
         if (args && typeof args === 'object') {

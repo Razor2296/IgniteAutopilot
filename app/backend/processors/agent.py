@@ -68,6 +68,9 @@ EMAIL_REQUEST_CHARS = module_value("agent", "email_request_chars")
 OWNER_DECISION_TOOLS = frozenset(module_value("agent", "owner_decision_tools"))
 """Tools that always require an explicit owner approval."""
 
+TEST_DECISION_TOOL = module_value("agent", "test_decision_tool")
+"""Only this operation maps an explicit denial of release to a business rejection."""
+
 RECONCILIATION_TOOLS = frozenset(module_value("notifier", "reconciliation_tools"))
 """Tool names that select the reconciliation run-email module."""
 
@@ -310,6 +313,8 @@ class AgentRunner:
         info = self.host.tool(name)
         risk = self.host.risk_of(name)
         arguments, summary = split_plain_summary(block.get("input") or {}, risk, info.input_schema if info else {})
+        if name == TEST_DECISION_TOOL:
+            arguments.pop("actor", None)
         gated = name in OWNER_DECISION_TOOLS or needs_approval(risk, request.approve_for_me)
         started = time.monotonic()
         run.emit(
@@ -317,18 +322,30 @@ class AgentRunner:
             tool=info.name if info else name, risk=risk.value, needs_approval=gated, input=preview(arguments), summary=summary,
         )
         status = "ok"
+        approved = False
         if gated:
             servers = (getattr(self.host, "registry", None) or {}).get("servers", {})
             server_id = info.server if info else name.split("__")[0]
             run.emit(
                 EventType.APPROVAL_REQUIRED, call_id=call_id, name=name, risk=risk.value, input=preview(arguments), summary=summary,
                 arguments=display_arguments(arguments), server=server_id, tool=info.name if info else name,
+                proposal_release=name == TEST_DECISION_TOOL and arguments.get("decision") == "approve",
                 server_title=servers.get(server_id, {}).get("title", server_id),
                 description=(info.description if info else "").split("\n")[0][:240],
             )
             approved = await run.request_approval(call_id, get_settings().approval_timeout_seconds)
             run.emit(EventType.APPROVAL_RESOLVED, call_id=call_id, approved=approved)
-            if not approved:
+            explicit = run.owner_decisions.get(call_id)
+            if name == TEST_DECISION_TOOL and explicit and not run.cancelled:
+                actor, reason = explicit
+                arguments["actor"] = actor
+                if approved and reason:
+                    arguments["reason"] = reason
+                if not approved and arguments.get("decision") == "approve":
+                    arguments["decision"] = "reject"
+                    arguments["reason"] = reason or tr("owner_rejected")
+                    status = "rejecting"
+            if (not approved and status != "rejecting") or run.cancelled:
                 status = "denied"
                 text, is_error = "The user denied this action. Do not retry it; continue without it or ask.", True
         if status != "denied":
@@ -355,7 +372,7 @@ class AgentRunner:
         action = {
             "server": info.server if info else "?", "tool": info.name if info else name, "risk": risk.value, "status": status,
             "summary": summary,
-            "approval": approval_label(gated, request.approve_for_me, risk, status),
+            "approval": approval_label(gated, request.approve_for_me, risk, "denied" if gated and not approved else status),
             "duration_ms": int((time.monotonic() - started) * 1000),
             "input": preview(arguments), "output": preview(display),
         }

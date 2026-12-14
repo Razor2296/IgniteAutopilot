@@ -2,7 +2,9 @@
 
 import base64
 import binascii
+import hashlib
 import os
+from pathlib import Path
 from uuid import UUID, uuid4
 
 from azure.core.exceptions import AzureError
@@ -31,6 +33,45 @@ def _storage() -> tuple[DefaultAzureCredential, ContainerClient]:
         raise AttachmentError("A separate MCP upload container is not configured.")
     credential = DefaultAzureCredential()
     return credential, ContainerClient(settings.blob_account_url, name, credential=credential)
+
+
+def proposal_artifact(path: Path) -> dict[str, str]:
+    """Keep a checksum and, on hosted nodes, a private recovery copy outside the attachment namespace."""
+    try:
+        data = path.read_bytes()
+        artifact = {"sha256": hashlib.sha256(data).hexdigest()}
+        if os.getenv(MCP_UPLOAD_CONTAINER_ENV):
+            key = str(uuid4())
+            credential, storage = _storage()
+            with credential, storage:
+                storage.get_blob_client(f"proposals/{key}").upload_blob(data, overwrite=False)
+            artifact["key"] = key
+        return artifact
+    except (OSError, AzureError) as exc:
+        raise AttachmentError("Cannot preserve the test workbook.") from exc
+
+
+def verify_proposal(path: Path, artifact: dict[str, str]) -> None:
+    """Restore a missing workbook from its private copy. Never replace an existing file."""
+    try:
+        if path.is_file():
+            data = path.read_bytes()
+        elif artifact.get("key"):
+            key = UUID(artifact["key"])
+            credential, storage = _storage()
+            with credential, storage:
+                data = storage.get_blob_client(f"proposals/{key}").download_blob().readall()
+            if hashlib.sha256(data).hexdigest() != artifact.get("sha256"):
+                raise AttachmentError("Unexpected workbook content.")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("xb") as target:
+                target.write(data)
+        else:
+            raise AttachmentError("The original workbook is unavailable.")
+        if artifact.get("sha256") and hashlib.sha256(data).hexdigest() != artifact["sha256"]:
+            raise AttachmentError("The workbook has changed.")
+    except (OSError, AzureError, ValueError) as exc:
+        raise AttachmentError("Cannot verify the test workbook.") from exc
 
 
 def stage_upload(name: str, data_base64: str) -> dict:
