@@ -735,8 +735,34 @@
         });
     }
 
-    function appendApproval(runId, data) {
-        removeTyping();
+    async function showProposals() {
+        const dialog = $('#proposal-list');
+        const cards = $('#proposal-cards');
+        cards.textContent = '…';
+        dialog.showModal();
+        const result = await api('pending_reconciliations');
+        cards.textContent = result.error || (result.proposals?.length ? '' : t('no_proposals'));
+        const outcomes = new Map([
+            ['matched', t('proposal_matched')], ['pending', t('proposal_pending')],
+            ['review', t('proposal_review')], ['unidentified', t('proposal_unidentified')],
+            ['unusable', t('proposal_unusable')],
+        ]);
+        for (const proposal of result.proposals || []) {
+            const details = proposal.items.map(row => [
+                outcomes.get(row.outcome) || '',
+                row.invoice_number, row.payment_reference, row.invoice_total ?? row.payment_amount, row.currency, row.payment_date
+            ].filter(value => value != null && value !== '').join(' · ')).filter(Boolean);
+            appendApproval(proposal.run_id, {
+                call_id: proposal.pending_decision.call_id, risk: 'write', proposal_release: true,
+                summary: t(proposal.is_test ? 'test_proposal' : 'live_proposal') + ' · ' +
+                    new Date(proposal.started_at).toLocaleString(),
+                description: proposal.message, server_title: 'Autopilot', arguments: {}, details,
+            }, cards);
+        }
+    }
+
+    function appendApproval(runId, data, container = null) {
+        if (!container) removeTyping();
         const node = el('div', `approval risk-${escapeHtml(data.risk || '')}`);
         node.innerHTML = `
             <div class="approval-head">
@@ -761,6 +787,11 @@
         }
         const args = approvalArguments(data);
         const box = node.querySelector('.approval-args');
+        for (const detail of data.details || []) {
+            const line = el('div', 'approval-row');
+            line.textContent = detail;
+            box.appendChild(line);
+        }
         if (args && typeof args === 'object') {
             for (const [key, value] of Object.entries(args)) {
                 if (HIDDEN_ARGS.has(key) || CODE_ARGS.has(key) || value === '' || value == null) continue;
@@ -784,6 +815,10 @@
             markApprovalResolved(node, approved);
             if (result.message) toast(result.message);
         }));
+        if (container) {
+            container.appendChild(node);
+            return;
+        }
         $('#messages').appendChild(node);
         state.approvalNodes[data.call_id] = node;
         state.lastRole = 'step';
@@ -1598,6 +1633,7 @@
             else if (state.speaking && window.speechSynthesis) { state.voiceLoop = false; window.speechSynthesis.cancel(); }
         });
         $('#new-task-btn').addEventListener('click', newTask);
+        $('#pending-reconciliations').addEventListener('click', showProposals);
         $('#thread-search').addEventListener('input', renderThreads);
         $('#cancel-run-btn').addEventListener('click', () => { if (state.run) api('cancel', state.run.id); });
         $('#delete-thread-btn').addEventListener('click', async () => {

@@ -744,6 +744,45 @@ def test_persisted_proposal_is_decided_once(reconciliation_dsn, monkeypatch, cho
             database.rollback()
 
 
+def test_cross_node_draft_uses_confined_blob_copy(tmp_path, monkeypatch):
+    """Another operating system's path cannot be used as a local destination for the verified copy."""
+    monkeypatch.setattr(documents_server, "autopilot_folder", lambda *args: tmp_path)
+    key = str(uuid.uuid4())
+    path = documents_server.proposal_report_path("other-host/report.xlsx", {"key": key, "sha256": "digest"})
+    assert path == tmp_path / f"Reconciliation_{key}.xlsx"
+
+
+@pytest.mark.parametrize("approved", [True, False])
+def test_live_proposal_decision_is_atomic(reconciliation_dsn, approved):
+    """A draft has no settlement, report or mirror entry until an owner accepts the exact proposal."""
+    with psycopg.connect(reconciliation_dsn, row_factory=dict_row) as db:
+        try:
+            flow_store.ensure_schema(db)
+            call_id = str(uuid.uuid4())
+            item = {"invoice_number": "INV-2", "outcome": "matched", "invoice_total": 45, "payment_amount": 45}
+            proposal = {"approval_call": call_id, "items": [item], "artifact": {"sha256": "digest"}}
+            run = {"matched": 1, "review": 0, "pending": 0, "unidentified": 0, "summary": "draft",
+                   "report_path": "draft.xlsx", "owner_proposal": proposal}
+            reference = flow_store.save_run(db, run, [], [item])
+            row, = flow_store.reconciliation_history(db, reference, 1, pending_only=True)
+            assert not row["is_test"] and not row["report_ready"] and not row["azure_mirror_pending"]
+            assert row["approval_call"] == call_id and row["decision_items"] == [item]
+            verify = Mock(return_value="draft.xlsx")
+            with pytest.raises(RuntimeError):
+                flow_store.decide_operational(db, reference, "wrong", True, "owner", "Wrong", verify)
+            assert not db.execute("select 1 from ignite_flow.reconciliation_matches where run_id=%s", (reference,)).fetchone()
+            flow_store.decide_operational(db, reference, call_id, approved, "owner", "Checked", verify)
+            row, = flow_store.reconciliation_history(db, reference, 1)
+            assert row["report_ready"] is approved and row["azure_mirror_pending"] is approved
+            assert row["owner_decision"] == ("approve" if approved else "reject")
+            assert verify.call_count == int(approved)
+            assert bool(db.execute("select 1 from ignite_flow.reconciliation_matches where run_id=%s", (reference,)).fetchone()) is approved
+            with pytest.raises(RuntimeError):
+                flow_store.decide_operational(db, reference, call_id, not approved, "other", "Duplicate", verify)
+        finally:
+            db.rollback()
+
+
 def test_operational_review_only_lists_undecided_cases(reconciliation_dsn):
     """Record advice once and leave operational totals unchanged."""
     run_id = str(uuid.uuid4())

@@ -322,7 +322,8 @@ def _proposal_view(row: dict) -> dict:
                 "pending_calls": [item["call_id"] for item in row["pending_decisions"]],
                 "review_cases": row["review_cases"], "started_at": row["started_at"]}
     return {"run_id": f"proposal_{row['id']}", "reconciliation_id": str(row["id"]),
-            "pending_decision": row.get("pending_decision"),
+            "pending_decision": row.get("pending_decision"), "items": row.get("decision_items") or [],
+            "is_test": row.get("is_test"),
             "state": RunState.WAITING_APPROVAL.value if row.get("approval_call") else row["status"],
             "pending_calls": [row["approval_call"]] if row.get("approval_call") else [],
             "message": row["message"], "started_at": row["started_at"]}
@@ -348,8 +349,9 @@ async def _mcp_get_task(arguments: dict[str, Any]) -> dict:
         return {**_proposal_view(history["runs"][0]), "events": []}
     if reference.startswith("proposal_"):
         history = await _mcp_reconciliation_status({"reconciliation_id": reference.removeprefix("proposal_")})
-        if len(history["runs"]) != 1 or not history["runs"][0]["is_test"]:
-            raise ValueError("Unknown test proposal")
+        if len(history["runs"]) != 1 or not (history["runs"][0].get("is_test") or history["runs"][0].get("approval_call")
+                                             or history["runs"][0].get("owner_decision")):
+            raise ValueError("Unknown proposal")
         return {**_proposal_view(history["runs"][0]), "events": []}
     run = _run_or_404(reference)
     after = max(0, int(arguments.get("after", 0)))
@@ -374,9 +376,12 @@ async def _decide_saved_proposal(decision: MCPDecideTaskRequest, actor: str) -> 
             raise RuntimeError("Recommendation could not be decided")
         return {**expected, "approved": decision.approved, "state": "done", "reconciliation_id": reference,
                 "recommendation_only": True}
-    if len(rows) != 1 or rows[0].get("pending_decision") != expected or not rows[0].get("is_test"):
+    if len(rows) != 1 or rows[0].get("pending_decision") != expected or str(rows[0]["id"]) != reference:
         raise ValueError("no pending proposal")
-    result, error = await engine.host.call("documents__approve_reconciliation_test", {
+    test = rows[0]["is_test"]
+    tool = "documents__approve_reconciliation_test" if test else "documents__decide_reconciliation"
+    result, error = await engine.host.call(tool, {
+        **({} if test else {"call_id": decision.call_id}),
         "run_id": reference, "actor": actor, "decision": "approve" if decision.approved else "reject",
         "reason": decision.reason.strip() or tr("owner_approved" if decision.approved else "owner_rejected"),
     })
@@ -424,6 +429,16 @@ async def run_events(run_id: str, after: int = Query(default=0, ge=0)) -> dict:
     run = _run_or_404(run_id)
     events = await run.wait_events(after)
     return {"state": run.state.value, "events": [event.model_dump(mode="json") for event in events]}
+
+@app.get("/api/reconciliations/pending", dependencies=[Depends(require_token)])
+async def pending_reconciliations() -> dict:
+    """List saved proposals for the desktop without starting a new task."""
+    try:
+        history = await _mcp_reconciliation_status({"pending_only": True, "limit": 20})
+    except (RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail=tr("reconciliation_unavailable")) from exc
+    return {"proposals": [_proposal_view(row) for row in history["runs"] if row.get("pending_decision")]}
+
 
 # Endpoint to approve or deny a pending tool call
 @app.post("/api/runs/{run_id}/approvals/{call_id}", dependencies=[Depends(require_token)])

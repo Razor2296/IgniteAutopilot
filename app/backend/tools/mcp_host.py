@@ -444,7 +444,18 @@ class MCPHost:
             block.text = body
             if result.structured_content and "result" in result.structured_content:
                 result.structured_content["result"] = body
-            await self.on_decision(tool, json.loads(payload))
+            event = json.loads(payload)
+            if event.get("publish_id") and event.get("state") == "approved" and tool in (
+                    "documents__decide_reconciliation", "documents__approve_reconciliation_test"):
+                mirror = ("mirror__publish_reconciliation_mirrors" if event.get("operational")
+                          else "mirror__retry_reconciliation_test_mirror")
+                if self.tool(mirror):
+                    try:
+                        reply, failed = await self.call(mirror, {"run_id": event["publish_id"], "language": event["language"]})
+                        event["mirrored"] = not failed and "AUTOPILOT_AZURE_MIRROR=confirmed" in reply.splitlines()
+                    except Exception as exc:
+                        logger.warning("Dashboard refresh deferred (%s)", type(exc).__name__)
+            await self.on_decision(tool, event)
         except Exception as exc:
             logger.warning("Decision notification unavailable (%s)", type(exc).__name__)
 

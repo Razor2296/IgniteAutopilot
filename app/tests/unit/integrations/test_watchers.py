@@ -281,10 +281,12 @@ async def test_scheduled_mirror_publishes_only_the_named_reconciliation(tmp_path
 
 
 @pytest.mark.asyncio
-async def test_scheduled_mirror_skips_without_reconciliation_id(tmp_path):
+@pytest.mark.parametrize("output", ["There are no payment documents waiting for reconciliation.",
+                                    "AUTOPILOT_AWAITING_APPROVAL=true\nAUTOPILOT_RECONCILIATION_ID=eb04841b-edc2-427a-a795-9987735453e8"])
+async def test_scheduled_mirror_skips_without_reconciliation_id(tmp_path, output):
     """Without a named run id the schedule skips mirror publication instead of sweeping pending lots."""
     host = _StepHost({
-        "documents__reconcile_flow": [("There are no payment documents waiting for reconciliation.", False)],
+        "documents__reconcile_flow": [(output, False)],
         "mirror__publish_reconciliation_mirrors": [("should not run", False)],
     })
     routine = watchers.ScheduledRoutine(

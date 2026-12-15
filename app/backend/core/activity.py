@@ -6,6 +6,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from backend.core.i18n import current_language
 from backend.core.logging_setup import get_logger
 from backend.core.module_config import module_value
 from backend.core.paths import data_dir
@@ -43,15 +44,21 @@ class ActivityLog:
         pending = event["state"] == "pending"
         review = event["review"]
         if pending:
-            if tool not in ("documents__reconcile_payments", "documents__reconcile_flow", "documents__reconcile_pending"):
+            if tool not in ("documents__reconcile_payments", "documents__reconcile_flow", "documents__reconcile_pending",
+                            "documents__payment_flow_pass"):
+                return
+        elif event.get("operational"):
+            if tool != "documents__decide_reconciliation":
                 return
         elif tool != ("documents__record_reconciliation_review" if review else "documents__approve_reconciliation_test"):
             return
         report = event.get("report")
         notice = RunNotification(
             state=RunState.WAITING_APPROVAL if pending else RunState.DONE, module=RECONCILIATION_MODULE,
-            decision_status=event["state"], language=event["language"], advisory=review,
+            decision_status=event["state"], language=current_language(), advisory=review,
             answer="", actions=0, failed_actions=0, documents=event["invoices"],
+            operational=event.get("operational", False), items=event.get("items", []),
+            azure_mirror="" if event.get("mirrored") is None else ("confirmed" if event["mirrored"] else "pending"),
             files=[report] if report and not review and event["state"] == "approved" else [],
         )
         await self.record(ActivityRecord(kind="run", title=f"{tool} · {notice.decision_status}",

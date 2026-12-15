@@ -464,6 +464,8 @@ class ScheduledRoutine:
                     continue
                 if not line.startswith("AUTOPILOT_"):
                     visible_lines.append(line)
+            if "AUTOPILOT_AWAITING_APPROVAL=true" in output.splitlines():
+                reconciliation_id = ""
             visible_output = "\n".join(visible_lines)
             if visible_output:
                 outputs.append(visible_output)

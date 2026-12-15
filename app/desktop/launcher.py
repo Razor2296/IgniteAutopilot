@@ -184,6 +184,10 @@ class DesktopBridge:
         """Long-poll run events."""
         return self._call("GET", f"/api/runs/{run_id}/events", params={"after": int(after)})
 
+    def pending_reconciliations(self) -> Any:
+        """Read saved decisions even after the original conversation ends."""
+        return self._call("GET", "/api/reconciliations/pending")
+
     def decide(self, run_id: str, call_id: str, approved: bool) -> Any:
         """Approve or deny a pending tool call."""
         # A saved proposal verifies the workbook and waits for publication before replying.

@@ -49,6 +49,12 @@
             <svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 1 1 3 3L7 19l-4 1 1-4z"/></svg>
             <span data-i18n="new_task">Nueva tarea</span>
         </button>
+        <button class="btn ghost" id="pending-reconciliations" data-i18n="pending_reconciliations">Conciliaciones pendientes</button>
+        <dialog id="proposal-list" aria-labelledby="proposal-heading">
+            <form method="dialog"><button class="btn ghost" style="float:right" aria-label="Close">×</button></form>
+            <h3 id="proposal-heading" data-i18n="pending_reconciliations">Conciliaciones pendientes</h3>
+            <div id="proposal-cards"></div>
+        </dialog>
         <div class="section-head">
             <span data-i18n="projects">Proyectos</span>
             <button class="icon-btn small" id="add-project-btn" title="Agregar carpeta" data-i18n-title="add_folder">

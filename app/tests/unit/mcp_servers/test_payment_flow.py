@@ -480,7 +480,8 @@ def test_end_to_end_reconciliation_completes_batch_and_tracks_unusable_documents
     assert source_ids == ["source-1"] and completed_ids == ["doc-invoice", "doc-receipt"]
     assert {item["outcome"] for item in matches} >= {"matched", "unusable"}
     assert any(item["outcome"] == "unusable" and "Monto_Total" in item["reasons"] for item in matches)
-    assert batches == [("batch-1", "reconciled")]
+    assert batches == []
+    assert "AUTOPILOT_AWAITING_APPROVAL=true" in summary and run["owner_proposal"]["approval_call"]
     workbook.close()
 
     # The supplier sends the same invoice as a new file in a subsequent batch.
@@ -519,7 +520,7 @@ def test_batch_reconciliation_never_cross_matches_unregistered_invoice_to_live_r
 
     monkeypatch.setattr(reconciliation, "reconcile", reconcile)
     monkeypatch.setattr(documents_server, "default_report", lambda language="": tmp_path / "report.xlsx")
-    monkeypatch.setattr(documents_server, "write_report", lambda *args, **kwargs: tmp_path / "report.xlsx")
+    monkeypatch.setattr(documents_server, "write_report", lambda *args, **kwargs: args[1].write_bytes(b"draft"))
     monkeypatch.setattr(documents_server, "summarize", lambda *args, **kwargs: "No valid registered match.")
     monkeypatch.setattr(flow_store, "matched_identities", lambda *args: (set(), set()))
     runs = []
@@ -578,7 +579,7 @@ def test_unusable_documents_are_terminal_and_complete_the_batch(monkeypatch, tmp
     monkeypatch.setattr(flow_store, "incomplete_batch_documents", lambda conn, batch: [])
     monkeypatch.setattr(flow_store, "reconcilable_documents", lambda conn, batch: [receipt])
     monkeypatch.setattr(documents_server, "default_report", lambda language="": tmp_path / "report.xlsx")
-    monkeypatch.setattr(documents_server, "write_report", lambda *args, **kwargs: tmp_path / "report.xlsx")
+    monkeypatch.setattr(documents_server, "write_report", lambda *args, **kwargs: args[1].write_bytes(b"draft"))
     runs = []
     monkeypatch.setattr(flow_store, "save_run", lambda conn, run, source_ids, matches, completed_document_ids=None:
                         runs.append((run, matches, completed_document_ids)))
@@ -604,7 +605,7 @@ def test_invoice_pdf_and_ubl_are_one_pending_invoice_without_payment(monkeypatch
     monkeypatch.setattr(flow_store, "incomplete_batch_documents", lambda conn, batch: [])
     monkeypatch.setattr(flow_store, "reconcilable_documents", lambda conn, batch: documents)
     monkeypatch.setattr(documents_server, "default_report", lambda language="": tmp_path / "report.xlsx")
-    monkeypatch.setattr(documents_server, "write_report", lambda *args, **kwargs: tmp_path / "report.xlsx")
+    monkeypatch.setattr(documents_server, "write_report", lambda *args, **kwargs: args[1].write_bytes(b"draft"))
     monkeypatch.setattr(flow_store, "close_batch", lambda *args: None)
     runs = []
     monkeypatch.setattr(flow_store, "save_run", lambda conn, run, source_ids, matches, completed_document_ids=None:

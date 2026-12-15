@@ -318,6 +318,7 @@ class AgentRunner:
         arguments, summary = split_plain_summary(block.get("input") or {}, risk, info.input_schema if info else {})
         if name in OWNER_DECISION_TOOLS:
             arguments.pop("actor", None)
+        release = name in (TEST_DECISION_TOOL, "documents__decide_reconciliation") and arguments.get("decision") == "approve"
         redirect = request._from_mcp and name in OWNER_DECISION_TOOLS and name in RECONCILIATION_TOOLS
         gated = not redirect and (name in OWNER_DECISION_TOOLS or needs_approval(risk, request.approve_for_me))
         started = time.monotonic()
@@ -346,7 +347,7 @@ class AgentRunner:
             run.emit(
                 EventType.APPROVAL_REQUIRED, call_id=call_id, name=name, risk=risk.value, input=preview(arguments), summary=summary,
                 arguments=display_arguments(arguments), server=server_id, tool=info.name if info else name,
-                proposal_release=name == TEST_DECISION_TOOL and arguments.get("decision") == "approve",
+                proposal_release=release,
                 server_title=servers.get(server_id, {}).get("title", server_id),
                 description=(info.description if info else "").split("\n")[0][:240],
             )
@@ -358,7 +359,7 @@ class AgentRunner:
                 arguments["actor"] = actor
                 if approved and reason:
                     arguments["reason"] = reason
-                if name == TEST_DECISION_TOOL and not approved and arguments.get("decision") == "approve":
+                if release and not approved:
                     arguments["decision"] = "reject"
                     arguments["reason"] = reason or tr("owner_rejected")
                     status = "rejecting"
@@ -375,7 +376,7 @@ class AgentRunner:
         azure_mirror = extract_azure_mirror_status(text) if status == "ok" and name in RECONCILIATION_TOOLS else ""
         pending_steps = extract_pending_steps(text) if status == "ok" and name in RECONCILIATION_TOOLS else []
         review_notice = extract_reconciliation_review_notice(text) if status == "ok" and name in RECONCILIATION_TOOLS else ""
-        if status == "ok" and name == "documents__reconcile_payments" and "AUTOPILOT_AWAITING_APPROVAL=true" in text:
+        if status == "ok" and name in RECONCILIATION_TOOLS and "AUTOPILOT_AWAITING_APPROVAL=true" in text:
             markers = dict(line.split("=", 1) for line in text.splitlines() if line.startswith("AUTOPILOT_") and "=" in line)
             try:
                 reference = str(uuid.UUID(markers["AUTOPILOT_RECONCILIATION_ID"]))

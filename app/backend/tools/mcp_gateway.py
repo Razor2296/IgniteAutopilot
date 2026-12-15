@@ -195,7 +195,8 @@ class MCPGateway:
                     description="Record the owner's explicit approval or rejection for one tool call that is already waiting. "
                                 "This is the same decision as the Approve button. Call it only after the user decides that exact call. "
                                 "Denying a proposed release records a business rejection. For a saved pending_decision, true "
-                                "releases the test, false rejects it. For review cases this records advice only. "
+                                "accepts the selected proposal, false rejects it. Check is_test first. Approval of a live "
+                                "proposal records operational matches. For review cases this records advice only. "
                                 "Use the exact returned pair. Never start another task or ask for a second confirmation. "
                                 "Poll status for the final result before reporting success.",
                     inputSchema={**MCPDecideTaskRequest.model_json_schema(), "additionalProperties": False},

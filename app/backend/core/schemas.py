@@ -175,6 +175,8 @@ class RunNotification(BaseModel):
     decision_status: Literal["pending", "approved", "rejected"] | None = Field(
         default=None, description="Persisted owner decision state for reconciliation notifications.")
     advisory: bool = Field(default=False, description="The decision concerns a recommendation only.")
+    operational: bool = Field(default=False, description="True for a live proposal.")
+    items: list[dict[str, Any]] = Field(default_factory=list, description="Business outcomes for the decision email.")
     language: Literal["en", "es"] | None = Field(default=None, description="Language of the generated report, if explicit.")
     module: str = Field(
         default="",

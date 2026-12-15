@@ -489,11 +489,12 @@ async def test_mcp_saved_recommendation(monkeypatch, approved):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("approved", [True, False])
-async def test_desktop_decides_saved_proposal_once(monkeypatch, approved):
+@pytest.mark.parametrize("is_test", [True, False])
+async def test_desktop_decides_saved_proposal_once(monkeypatch, approved, is_test):
     """A desktop card consumes the same saved reference as chat and cannot replay it."""
     reference = "eb04841b-edc2-427a-a795-9987735453e8"
     pending = {"run_id": "proposal_" + reference, "call_id": "review_123456"}
-    status = AsyncMock(side_effect=[{"runs": [{"is_test": True, "pending_decision": pending}]}, {"runs": []}])
+    status = AsyncMock(side_effect=[{"runs": [{"id": reference, "is_test": is_test, "pending_decision": pending}]}, {"runs": []}])
     host = SimpleNamespace(call=AsyncMock(return_value=("Recorded", False)))
     monkeypatch.setattr(server, "_mcp_reconciliation_status", status)
     monkeypatch.setattr(server.engine, "host", host, raising=False)
@@ -501,6 +502,9 @@ async def test_desktop_decides_saved_proposal_once(monkeypatch, approved):
     result = await server.decide(**pending, decision=ApprovalDecision(approved=approved), request=None)
     assert result["approved"] is approved
     assert host.call.await_args.args[1]["actor"] == "desktop"
+    if not is_test:
+        assert host.call.await_args.args[0] == "documents__decide_reconciliation"
+        assert host.call.await_args.args[1]["call_id"] == pending["call_id"]
     token = mcp_gateway.approval_actor.set("owner")
     try:
         with pytest.raises(ValueError):
