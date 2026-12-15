@@ -11,7 +11,7 @@
       "rules": "Criteria",
       "validation": "Validation",
       "summary": "Executive summary",
-      "foundry": "Foundry review"
+      "foundry": "Automated review"
     },
     "matched": [
       "Invoice",
@@ -168,8 +168,13 @@
     "status_failed": "The reconciliation did not finish. Check the input files before trying again.",
     "status_unknown": "The latest status is unavailable. Check again before starting another reconciliation.",
     "sync_unavailable": "The reporting service needs attention. Ask your administrator to restore it, then retry just the dashboard update.",
+    "sync_use_cloud": "Dashboard updates run in the cloud. Ask Autopilot to publish this reconciliation's panel from the cloud, naming the reference from your summary. No payments were processed again.",
     "sync_retry_failed": "We could not confirm the dashboard update. Check the test status before retrying. No payments were processed again.",
+    "sync_failed": "Dashboard synchronization failed. The reporting service did not accept this update. Ask Autopilot to retry only this reference; no payments were processed again.",
+    "sync_run_id_required": "Name the reconciliation reference from your summary. Autopilot publishes only that lot and never sweeps other pending lots.",
     "sync_retry_ok": "Dashboard updated. The saved test results were verified without repeating the reconciliation.",
+    "sync_publish_ok": "Dashboard updated for this reconciliation. No payments were processed again.",
+    "sync_nothing_pending": "Nothing to publish for that reference. The queue for this lot is empty (already published or not pending).",
     "sync_invalid": "Enter the test reference shown in your reconciliation summary.",
     "sync_reference": "Test reference {run_id}.",
     "sync_not_test": "We could not find a test with that reference. Check the original test summary.",
@@ -198,23 +203,23 @@
       "Concerns",
       "Explanation",
       "Suggested next step",
-      "Neon evidence cited"
+      "History cited"
     ],
-    "foundry_status_label": "Foundry status",
-    "foundry_review_notice": "{count} Foundry suggestion(s) need a decision for run {run_id}. Case {case_id}, invoice {invoice}. dbt outcome: {outcome}. Why: {reasons}. Foundry rationale: {explanation} Suggested next step: {suggestion} In Autopilot, ask to review this run or submit the run ID, case ID, approve or reject, and your reason.",
+    "foundry_status_label": "Automated review status",
+    "foundry_review_notice": "{count} suggestion(s) need a decision for run {run_id}. Case {case_id}, invoice {invoice}. Matching outcome: {outcome}. Why: {reasons}. Review rationale: {explanation} Suggested next step: {suggestion} In Autopilot, ask to review this run or submit the run ID, case ID, approve or reject, and your reason.",
     "foundry_history_entry": "{ref} · {date} · {outcome}{superseded}",
     "foundry_history_superseded": " (superseded)",
     "foundry_history_labels": {
       "available": "Prior outcomes available; none cited.",
       "no_prior_outcomes": "No prior outcomes for this evidence.",
-      "unavailable": "Neon history unavailable."
+      "unavailable": "Shared history unavailable."
     },
     "foundry_status": {
-      "completed": "Foundry review completed with {agent}; this is advisory and does not change deterministic outcomes.",
-      "disabled": "Foundry review skipped: the feature is disabled.",
-      "not_configured": "Foundry review skipped: project or agent configuration is missing.",
-      "error": "Foundry review failed; deterministic results were preserved.",
-      "not_applicable": "There were no reconciliation outcomes for Foundry to review."
+      "completed": "Automated review completed with {agent}; this is advisory and does not change matching outcomes.",
+      "disabled": "Automated review skipped: the feature is disabled.",
+      "not_configured": "Automated review skipped: project or agent configuration is missing.",
+      "error": "Automated review failed; matching results were preserved.",
+      "not_applicable": "There were no reconciliation outcomes for automated review."
     }
   },
   "es": {
@@ -229,7 +234,7 @@
       "rules": "Criterios",
       "validation": "Validación",
       "summary": "Resumen ejecutivo",
-      "foundry": "Revisión Foundry"
+      "foundry": "Revisión automática"
     },
     "matched": [
       "Factura",
@@ -386,8 +391,13 @@
     "status_failed": "La conciliación no terminó. Revisa los archivos de origen antes de volver a intentarlo.",
     "status_unknown": "No se pudo confirmar el estado actual. Vuelve a consultarlo antes de iniciar otra conciliación.",
     "sync_unavailable": "El servicio de informes necesita atención. Pide al administrador que lo restablezca y luego reintenta solo la actualización del panel.",
+    "sync_use_cloud": "La actualización del panel se hace en la nube. Pide a Autopilot que publique el panel de esta conciliación desde la nube, indicando la referencia de tu resumen. No se volvieron a procesar pagos.",
     "sync_retry_failed": "No se pudo confirmar la actualización del panel. Consulta el estado de la prueba antes de reintentar. No se volvieron a procesar pagos.",
+    "sync_failed": "Falló la sincronización del panel. El servicio de informes no aceptó esta actualización. Pide a Autopilot que reintente solo esta referencia; no se volvieron a procesar pagos.",
+    "sync_run_id_required": "Indica la referencia de conciliación de tu resumen. Autopilot publica solo ese lote y nunca barre otros lotes pendientes.",
     "sync_retry_ok": "Panel actualizado. Se verificaron los resultados guardados sin repetir la conciliación.",
+    "sync_publish_ok": "Panel actualizado para esta conciliación. No se volvieron a procesar pagos.",
+    "sync_nothing_pending": "No hay nada que publicar para esa referencia. La cola de este lote está vacía (ya publicado o no pendiente).",
     "sync_invalid": "Indica la referencia de la prueba que aparece en el resumen de conciliación.",
     "sync_reference": "Referencia de la prueba {run_id}.",
     "sync_not_test": "No encontramos una prueba con esa referencia. Revisa el resumen de la prueba original.",
@@ -435,23 +445,23 @@
       "Riesgos",
       "Explicación",
       "Siguiente paso sugerido",
-      "Evidencia citada de Neon"
+      "Historial citado"
     ],
-    "foundry_status_label": "Estado de Foundry",
-    "foundry_review_notice": "{count} sugerencia(s) de Foundry requieren una decisión para la corrida {run_id}. Caso {case_id}, factura {invoice}. Resultado de dbt: {outcome}. Motivo: {reasons}. Explicación de Foundry: {explanation} Siguiente paso sugerido: {suggestion} En Autopilot, pide revisar esta corrida o indica el ID de corrida, el ID de caso, aprobar o rechazar y tu motivo.",
+    "foundry_status_label": "Estado de la revisión automática",
+    "foundry_review_notice": "{count} sugerencia(s) requieren una decisión para la corrida {run_id}. Caso {case_id}, factura {invoice}. Resultado del cruce: {outcome}. Motivo: {reasons}. Explicación de la revisión: {explanation} Siguiente paso sugerido: {suggestion} En Autopilot, pide revisar esta corrida o indica el ID de corrida, el ID de caso, aprobar o rechazar y tu motivo.",
     "foundry_history_entry": "{ref} · {date} · {outcome}{superseded}",
     "foundry_history_superseded": " (reemplazado)",
     "foundry_history_labels": {
       "available": "Hay resultados anteriores; no se citó ninguno.",
       "no_prior_outcomes": "No hay resultados anteriores para esta evidencia.",
-      "unavailable": "Historial de Neon no disponible."
+      "unavailable": "Historial compartido no disponible."
     },
     "foundry_status": {
-      "completed": "Revisión Foundry ejecutada con {agent}; es orientativa y no modifica el resultado determinista.",
-      "disabled": "Revisión Foundry omitida: la función está desactivada.",
-      "not_configured": "Revisión Foundry omitida: falta configurar el proyecto o el agente.",
-      "error": "Falló Foundry; se conservó el resultado determinista.",
-      "not_applicable": "No hubo resultados de conciliación para revisar en Foundry."
+      "completed": "Revisión automática ejecutada con {agent}; es orientativa y no modifica el resultado del cruce.",
+      "disabled": "Revisión automática omitida: la función está desactivada.",
+      "not_configured": "Revisión automática omitida: falta configurar el proyecto o el agente.",
+      "error": "Falló la revisión automática; se conservó el resultado del cruce.",
+      "not_applicable": "No hubo resultados de conciliación para la revisión automática."
     }
   }
 }

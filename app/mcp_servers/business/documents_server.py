@@ -925,6 +925,11 @@ def mirror_reconciliation_test(run_id: str, *, diagnose: bool = False, language:
             logger.warning("Azure SQL reporting disabled for test %s", run_id)
             raise ToolError(text["sync_unavailable"])
         return False
+    if not reconciliation_mirror.publishes_locally():
+        if diagnose:
+            logger.warning("Azure SQL publication for test %s must run on the cloud node", run_id)
+            raise ToolError(text["sync_use_cloud"])
+        return False
     try:
         with flow_store.connect() as conn:
             if diagnose:
@@ -933,7 +938,7 @@ def mirror_reconciliation_test(run_id: str, *, diagnose: bool = False, language:
                     raise ToolError(text["sync_not_test"])
                 if rows[0]["status"] != "done" or not rows[0]["report_ready"]:
                     raise ToolError(reconciliation_message(rows[0], language))
-            reconciliation_mirror.publish_invoice_extractions(conn)
+            reconciliation_mirror.publish_invoice_extractions(conn, run_id)
             return reconciliation_mirror.publish_test_run(conn, run_id)
     except ToolError:
         raise
@@ -942,6 +947,21 @@ def mirror_reconciliation_test(run_id: str, *, diagnose: bool = False, language:
         if diagnose and isinstance(exc, reconciliation_mirror.MirrorConfigurationError):
             raise ToolError(text["sync_unavailable"]) from exc
         return False
+
+
+def publish_pending_mirrors(run_id: str | None = None) -> set[str]:
+    """Publish one operational run from the cloud node; surface sync failures to the MCP tool."""
+    if not reconciliation_mirror.publishes_locally():
+        return set()
+    with flow_store.connect() as conn:
+        confirmed = reconciliation_mirror.publish_pending(conn, run_id=run_id, raise_on_error=True)
+        if not confirmed and run_id:
+            rows = flow_store.reconciliation_history(conn, run_id, 1)
+            if rows and not rows[0]["is_test"] and rows[0]["status"] == "done" and rows[0]["report_ready"]:
+                if rows[0]["azure_mirror_pending"] is False:
+                    return {run_id}
+                raise RuntimeError("Dashboard update is still pending")
+        return confirmed
 
 
 async def reconcile_payment_test(label: str, invoices: list[str], payments: list[str], output_path: str, tolerance: float | None,
@@ -1035,6 +1055,32 @@ async def reconcile_payment_test(label: str, invoices: list[str], payments: list
 
 
 @server.tool(annotations=REVERSIBLE_WRITE)
+async def publish_reconciliation_mirrors(run_id: str = "", language: str = "") -> str:
+    """Publish one Neon result to the Azure SQL dashboard by explicit run id. Use es or en.
+
+    Call after a desktop reconciliation left the dashboard pending. Requires run_id; never sweeps other lots.
+    Empty queue and synchronization failure are distinct. Does not repeat matching or change payments.
+    """
+    text = REPORT_TEXT[report_language(language)]
+    if not reconciliation_mirror.publishes_locally():
+        raise ToolError(text["sync_use_cloud"])
+    if not run_id.strip():
+        raise ToolError(text["sync_run_id_required"])
+    try:
+        target = str(uuid.UUID(run_id.strip()))
+    except ValueError as exc:
+        raise ToolError(text["sync_invalid"]) from exc
+    try:
+        confirmed = await asyncio.to_thread(publish_pending_mirrors, target)
+    except (*reconciliation_mirror.MIRROR_ERRORS, OSError, RuntimeError, ValueError) as exc:
+        logger.warning(*reconciliation_mirror.publication_failure_log("publish_reconciliation_mirrors", exc, target))
+        raise ToolError(text["sync_failed"]) from exc
+    if not confirmed:
+        return text["sync_nothing_pending"]
+    return f"{text['sync_publish_ok']}\nAUTOPILOT_AZURE_MIRROR=confirmed"
+
+
+@server.tool(annotations=REVERSIBLE_WRITE)
 async def retry_reconciliation_test_mirror(run_id: str, language: str = "") -> str:
     """Update reporting for a saved test without repeating the reconciliation. Use es or en."""
     text = REPORT_TEXT[report_language(language)]
@@ -1044,7 +1090,7 @@ async def retry_reconciliation_test_mirror(run_id: str, language: str = "") -> s
         raise ToolError(text["sync_invalid"]) from exc
     if not await asyncio.to_thread(mirror_reconciliation_test, run_id, diagnose=True, language=language):
         raise ToolError(text["sync_retry_failed"])
-    return f"{text['sync_retry_ok']} {text['sync_reference'].format(run_id=run_id)}"
+    return f"{text['sync_retry_ok']} {text['sync_reference'].format(run_id=run_id)}\nAUTOPILOT_AZURE_MIRROR=confirmed"
 
 
 @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
@@ -1166,7 +1212,9 @@ async def reconcile_payments(invoices: list[str] | None = None, payments: list[s
     if reconciliation_mirror.enabled() or os.getenv(DATABASE_URL_ENV, "").strip():
         reviews = foundry_reconciliation.review_requests(result, foundry_result)
         await reconciliation_mirror.wait_for_warmup()
-        run_id, mirrored = await asyncio.to_thread(publish_manual_reconciliation, result, report, summary, reviews)
+        extraction_ids = {entry["sha"]: str(entry["ignite_extraction_id"]) for entry in entries
+                          if entry.get("type") == "factura" and entry.get("sha") and entry.get("ignite_extraction_id")}
+        run_id, mirrored = await asyncio.to_thread(publish_manual_reconciliation, result, report, summary, reviews, extraction_ids)
         text = REPORT_TEXT[report_language(language)]
         if reconciliation_mirror.enabled():
             summary += "\n" + text["mirror_confirmed" if mirrored else "mirror_pending"]
@@ -1178,17 +1226,26 @@ async def reconcile_payments(invoices: list[str] | None = None, payments: list[s
 
 
 def publish_manual_reconciliation(result: dict[str, list[Any]], report: Path, summary: str,
-                                  reviews: dict[str, Any]) -> tuple[str, bool]:
+                                  reviews: dict[str, Any], extraction_ids: dict[str, str]) -> tuple[str, bool]:
     """Queue the completed file run, then publish the extraction and run tables through dbt."""
     run_id = ""
     try:
         with open_flow() as conn:
             counts = {key: len(result[key]) for key in ("matched", "review", "pending", "unidentified")}
-            matches = flow_store.file_reconciliation_matches(reconciliation_test_outcomes(result))
+            outcomes = reconciliation_test_outcomes(result)
+            for item in outcomes:
+                extraction_id = extraction_ids.get(item.get("invoice_sha256", ""))
+                if extraction_id:
+                    item["ignite_extraction_id"] = extraction_id
+            matches = flow_store.file_reconciliation_matches(outcomes)
             run_id = flow_store.save_run(conn, {**counts, "report_path": str(report), "summary": summary[:4000],
                                                "foundry_reviews": reviews}, [], matches)
-            if reconciliation_mirror.enabled():
-                return run_id, run_id in reconciliation_mirror.publish_pending(conn, priority_run_id=run_id)
+            if reconciliation_mirror.publishes_locally():
+                try:
+                    return run_id, run_id in reconciliation_mirror.publish_pending(conn, run_id=run_id)
+                except (*reconciliation_mirror.MIRROR_ERRORS, OSError, RuntimeError, ValueError) as exc:
+                    logger.warning(*reconciliation_mirror.publication_failure_log("publish_manual_run", exc, run_id))
+                    return run_id, False
             return run_id, False
     except (*reconciliation_mirror.MIRROR_ERRORS, OSError, RuntimeError, ToolError) as exc:
         logger.warning(*reconciliation_mirror.publication_failure_log("publish_manual_run", exc, run_id))
@@ -2051,11 +2108,16 @@ async def _reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, 
     if batch_id and not target:
         await asyncio.to_thread(flow_store.close_batch, conn, batch_id, "reconciled")
     mirrored = False
+    text = REPORT_TEXT[report_language(language)]
     if reconciliation_mirror.enabled():
-        await reconciliation_mirror.wait_for_warmup()
-        mirrored_ids = await asyncio.to_thread(reconciliation_mirror.publish_pending, conn, priority_run_id=run_id)
-        text = REPORT_TEXT[report_language(language)]
-        mirrored = run_id in mirrored_ids
+        if reconciliation_mirror.publishes_locally():
+            await reconciliation_mirror.wait_for_warmup()
+            try:
+                mirrored_ids = await asyncio.to_thread(reconciliation_mirror.publish_pending, conn, run_id=run_id)
+                mirrored = run_id in mirrored_ids
+            except (*reconciliation_mirror.MIRROR_ERRORS, OSError, RuntimeError, ValueError) as exc:
+                logger.warning(*reconciliation_mirror.publication_failure_log("reconcile_in_flow", exc, run_id))
+                mirrored = False
         summary += "\n" + text["mirror_confirmed" if mirrored else "mirror_pending"]
         summary += f"\nAUTOPILOT_AZURE_MIRROR={'confirmed' if mirrored else 'pending'}"
     summary = reconciliation_notice(language, foundry_result.get("status", "error"), run_id, mirrored) + summary
@@ -2168,8 +2230,6 @@ async def _flow_pass_body(conn: Any) -> str:
         sources = await asyncio.to_thread(flow_store.list_sources, conn) if not get_settings().flow_reads_local_sources else []
         if not unreachable_sources(sources):
             lines.append("\n" + await reconcile_in_flow(conn, active_batch_id, ledger))
-    elif reconciliation_mirror.enabled():
-        await asyncio.to_thread(reconciliation_mirror.publish_pending, conn)
     if linked:
         logger.info("Linked %d flow extraction(s) to Ignite API's RAG", linked)
     if active_batch_id:
@@ -2245,9 +2305,6 @@ async def reconcile_flow(batch_id: str = "", allow_future_payments: bool = False
                                                        invoice_document_id=invoice_document_id)
                     target_batch = await asyncio.to_thread(flow_store.pending_batch_id, conn, batch_id or None)
                     if not target_batch:
-                        if reconciliation_mirror.enabled():
-                            await asyncio.to_thread(reconciliation_mirror.publish_pending, conn)
-                            await asyncio.to_thread(reconciliation_mirror.publish_test_runs, conn, refresh_extractions=True)
                         return "There are no payment documents waiting for reconciliation."
                     return await reconcile_in_flow(conn, target_batch, load_ledger(), allow_future_payments, language)
             finally:
@@ -2269,14 +2326,10 @@ async def reconcile_pending() -> str:
         conn = await asyncio.to_thread(open_flow)
         try:
             needs_run = await asyncio.to_thread(flow_store.needs_reconciliation, conn)
-            if not needs_run and not reconciliation_mirror.enabled():
+            if not needs_run:
                 return ""
             async with flow_lease(conn) as taken:
                 if not taken:
-                    return ""
-                if not needs_run:
-                    await asyncio.to_thread(reconciliation_mirror.publish_pending, conn)
-                    await asyncio.to_thread(reconciliation_mirror.publish_test_runs, conn, refresh_extractions=True)
                     return ""
                 batch_id = await asyncio.to_thread(flow_store.pending_batch_id, conn, ready_only=True)
                 if not batch_id:

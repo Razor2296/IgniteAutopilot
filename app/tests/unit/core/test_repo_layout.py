@@ -170,3 +170,21 @@ def test_unit_tests_mirror_the_layers():
     assert layers == TEST_LAYERS
     for layer in layers:
         assert list((unit / layer).glob("test_*.py")), f"{layer} has no tests"
+
+
+def test_repo_does_not_override_azure_sql_free_tier_or_auto_pause():
+    """POC reporting Azure SQL stays on the free serverless offer with auto-pause; IaC must not force SKU or pause."""
+    forbidden = ("autoPauseDelay", "auto_pause_delay", "GP_S_Gen5", "sqlcopt", "Serverless")
+    roots = [REPO / "scripts", REPO / "functions", REPO / ".github"]
+    offenders = []
+    for root in roots:
+        if not root.exists():
+            continue
+        for path in root.rglob("*"):
+            if path.suffix.lower() not in {".bicep", ".json", ".yml", ".yaml", ".sh", ".ps1", ".md"}:
+                continue
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            hits = [token for token in forbidden if token in text]
+            if hits:
+                offenders.append(f"{path.relative_to(REPO)}:{','.join(hits)}")
+    assert offenders == [], "Azure SQL free-tier/auto-pause must stay portal-managed; remove: " + "; ".join(offenders)

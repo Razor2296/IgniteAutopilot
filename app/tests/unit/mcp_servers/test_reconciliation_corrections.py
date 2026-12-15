@@ -150,7 +150,8 @@ def test_optional_header_no_encontrado_still_leaves_an_unpaid_invoice_pending(re
 
 
 @pytest.mark.asyncio
-async def test_single_invoice_rerun_does_not_record_unrelated_payments(tmp_path, monkeypatch, reconciliation_sql):
+@pytest.mark.parametrize("cloud", [False, True], ids=["desktop", "managed-identity"])
+async def test_single_invoice_rerun_does_not_record_unrelated_payments(tmp_path, monkeypatch, reconciliation_sql, cloud):
     """The scoped run replaces the target invoice result and leaves the batch and unrelated payments alone."""
     invoice_id = "49955d5d-12fc-4c28-9983-a52ffaa5ccaa"
     documents = [
@@ -178,11 +179,14 @@ async def test_single_invoice_rerun_does_not_record_unrelated_payments(tmp_path,
     monkeypatch.setattr(flow_store, "save_run", save)
     monkeypatch.setattr(flow_store, "close_batch", close)
     monkeypatch.setattr(documents_server, "default_report", lambda *_: tmp_path / "report.xlsx")
-    monkeypatch.setattr(documents_server.reconciliation_mirror, "enabled", lambda: True)
+    mirror = documents_server.reconciliation_mirror
+    monkeypatch.setattr(mirror, "enabled", lambda: True)
+    monkeypatch.setenv(mirror.MANAGED_IDENTITY_ENDPOINT_ENV, "https://identity.invalid" if cloud else "")
+    monkeypatch.setattr(mirror, "_wake_database", Mock())
     monkeypatch.setattr(documents_server.reconciliation_mirror, "publish_pending", events.mirror)
     conn = reconciliation_sql
 
-    await documents_server.reconcile_in_flow(conn, None, {"documents": {}}, invoice_document_id=invoice_id)
+    summary = await documents_server.reconcile_in_flow(conn, None, {"documents": {}}, invoice_document_id=invoice_id)
 
     get_documents.assert_called_once_with(conn, "batch-1", invoice_document_id=invoice_id, invoice_document_ids=[invoice_id])
     assert settled.call_args.kwargs == {"invoice_document_ids": [invoice_id]}
@@ -193,7 +197,13 @@ async def test_single_invoice_rerun_does_not_record_unrelated_payments(tmp_path,
     assert [(m["outcome"], m["invoice_document_id"]) for m in matches] == [("pending", invoice_id)]
     assert completed == [invoice_id]
     close.assert_not_called()
-    assert [call[0] for call in events.mock_calls] == ["save", "mirror"]
+    if cloud:
+        assert [call[0] for call in events.mock_calls] == ["save", "mirror"]
+        events.mirror.assert_called_once_with(conn, run_id="correction-run")
+        assert "AUTOPILOT_AZURE_MIRROR=confirmed" in summary
+    else:
+        events.mirror.assert_not_called()
+        assert "AUTOPILOT_AZURE_MIRROR=pending" in summary
 
 
 def test_save_run_supersedes_old_outcomes_before_inserting_new_ones(monkeypatch):

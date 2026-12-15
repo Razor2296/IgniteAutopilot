@@ -153,18 +153,22 @@ class MCPGateway:
                 ),
                 types.Tool(
                     name="reconciliation_status",
-                    description="Read saved results. After a restart, show the proposal and use pending_decision with decide_task "
-                                "only after the owner explicitly decides. Never repeat the reconciliation.",
+                    description="Read saved results from Neon (no live agent session required). After a restart or from a new chat, "
+                                "pass pending_only or a reconciliation_id, show the proposal, and use pending_decision with "
+                                "decide_task only after the owner explicitly decides. Never repeat the reconciliation.",
                     inputSchema={"type": "object", "properties": {
                         "reconciliation_id": {"type": "string", "format": "uuid"},
                         "language": {"type": "string", "enum": ["es", "en"]},
                         "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 5},
+                        "pending_only": {"type": "boolean", "default": False,
+                                         "description": "When true, only staged proposals still waiting for an owner decision."},
                     }, "additionalProperties": False},
                     annotations=types.ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False),
                 ),
                 types.Tool(
                     name="list_tasks",
-                    description="List live tasks. Set include_saved to find pending reconciliation proposals after a restart.",
+                    description="List live tasks. Set include_saved to find pending reconciliation proposals after a restart "
+                                "or when the original agent session is gone (Neon-backed proposal_* run ids).",
                     inputSchema={"type": "object", "properties": {
                         "include_saved": {"type": "boolean", "default": False},
                     }, "additionalProperties": False},
@@ -172,9 +176,9 @@ class MCPGateway:
                 ),
                 types.Tool(
                     name="get_task",
-                    description="Get an Autopilot task state and events after an optional event sequence cursor.",
+                    description="Get a live run or a saved proposal (run_id proposal_<uuid>) without reconstructing the old session.",
                     inputSchema={"type": "object", "properties": {
-                        "run_id": {"type": "string", "description": "Run id returned by start_task."},
+                        "run_id": {"type": "string", "description": "Live run id or proposal_<uuid> from list_tasks/include_saved."},
                         "after": {"type": "integer", "minimum": 0, "description": "Return events whose sequence is at or after this index."},
                     }, "required": ["run_id"], "additionalProperties": False},
                     annotations=types.ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False),
