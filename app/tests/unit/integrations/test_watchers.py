@@ -247,6 +247,50 @@ async def test_scheduled_step_stops_dependents_after_retries_are_exhausted(tmp_p
     assert "Connection closed" in routine.activity.records[0].detail
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["confirmed", "failed", "unconfirmed"])
+async def test_scheduled_mirror_publishes_only_the_named_reconciliation(tmp_path, monkeypatch, outcome):
+    """The cloud mirror step receives the run id from reconcile and never sweeps historical lots."""
+    run_id = "49955d5d-12fc-4c28-9983-a52ffaa5ccaa"
+    monkeypatch.setattr(watchers, "SCHEDULE_RETRY_SECONDS", 0)
+    monkeypatch.setattr(watchers, "SCHEDULE_STEP_ATTEMPTS", 2)
+    final = {"confirmed": ("Dashboard updated.\nAUTOPILOT_AZURE_MIRROR=confirmed", False),
+             "failed": ("Update failed", True), "unconfirmed": ("No queued work", False)}
+    host = _StepHost({
+        "documents__reconcile_flow": [(
+            f"Matched.\nAUTOPILOT_PENDING_STEPS=foundry,azure\nAUTOPILOT_AZURE_MIRROR=pending\nAUTOPILOT_RECONCILIATION_ID={run_id}", False,
+        )],
+        "mirror__publish_reconciliation_mirrors": [("Temporary failure", True), final[outcome]],
+    })
+    activity = _FakeActivity()
+    routine = watchers.ScheduledRoutine(
+        activity, host, WatchState(tmp_path / "s.json"), "mirror",
+        {"at": ["00:00"], "steps": ["documents__reconcile_flow", "mirror__publish_reconciliation_mirrors"]},
+    )
+    assert await routine.poll_once() == 1
+    assert host.calls == ["documents__reconcile_flow"] + ["mirror__publish_reconciliation_mirrors"] * 2
+    assert host.arguments[1:] == [{"run_id": run_id}] * 2
+    notice = activity.records[0].run_notification
+    assert notice.azure_mirror == ("confirmed" if outcome == "confirmed" else "pending")
+    assert notice.pending_steps == (["foundry"] if outcome == "confirmed" else ["foundry", "azure"])
+    assert notice.failed_actions == int(outcome == "failed")
+
+
+@pytest.mark.asyncio
+async def test_scheduled_mirror_skips_without_reconciliation_id(tmp_path):
+    """Without a named run id the schedule skips mirror publication instead of sweeping pending lots."""
+    host = _StepHost({
+        "documents__reconcile_flow": [("There are no payment documents waiting for reconciliation.", False)],
+        "mirror__publish_reconciliation_mirrors": [("should not run", False)],
+    })
+    routine = watchers.ScheduledRoutine(
+        _FakeActivity(), host, WatchState(tmp_path / "s.json"), "mirror-skip",
+        {"at": ["00:00"], "steps": ["documents__reconcile_flow", "mirror__publish_reconciliation_mirrors"]},
+    )
+    assert await routine.poll_once() == 1
+    assert host.calls == ["documents__reconcile_flow"]
+
+
 def test_schedule_times_come_from_settings():
     """`at: "reconcile_times"` reads AUTOPILOT_RECONCILE_TIMES from autopilot.env (03, 08, 12, 16, 19 and 00 h)."""
     routine = watchers.ScheduledRoutine(_FakeActivity(), _StepHost({}), WatchState(), "payment_reconciliation",

@@ -1,0 +1,29 @@
+<!--
+  APIM inbound policy for Autopilot MCP API (api-id: autopilot, path /autopilot).
+  Applied live to ignite-autopilot-apim (API autopilot). Keep this file in sync with the portal.
+
+  Purpose: require the engine credential and forward Cursor / Ignite Chat / Autopilot owner
+  credentials to ACA. Never log X-Autopilot-Token or X-Autopilot-Owner-Token in diagnostics.
+  Key Vault secret AUTOPILOT-APPROVAL-OWNERS is resolved on the Container App, not in APIM.
+-->
+<policies>
+	<inbound>
+		<base />
+		<check-header name="X-Autopilot-Token" failed-check-httpcode="401" failed-check-error-message="Backend credential required" ignore-case="false" />
+		<set-header name="X-Autopilot-Token" exists-action="override">
+			<value>@(context.Request.Headers.GetValueOrDefault("X-Autopilot-Token",""))</value>
+		</set-header>
+		<set-header name="X-Autopilot-Owner-Token" exists-action="override">
+			<value>@(context.Request.Headers.GetValueOrDefault("X-Autopilot-Owner-Token",""))</value>
+		</set-header>
+	</inbound>
+	<backend>
+		<forward-request timeout="225" buffer-response="false" />
+	</backend>
+	<outbound>
+		<base />
+	</outbound>
+	<on-error>
+		<base />
+	</on-error>
+</policies>

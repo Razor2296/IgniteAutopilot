@@ -5,7 +5,10 @@
       "transport": "stdio",
       "command": "{python}",
       "args": ["-m", "mcp_servers.core.email_server"],
-      "cwd": "{app}"
+      "cwd": "{app}",
+      "env": {
+        "AUTOPILOT_SMTP_PASSWORD": "{secret:AUTOPILOT_SMTP_PASSWORD}"
+      }
     },
     "memory": {
       "title": "Memoria (Neon)",

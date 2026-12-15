@@ -2,9 +2,11 @@
   "mcpServers": {
     "ignite-autopilot": {
       "type": "http",
-      "url": "https://ignite-autopilot.orangefield-53e31d49.eastus2.azurecontainerapps.io/mcp/agent",
+      "url": "https://ignite-autopilot-apim.azure-api.net/autopilot/mcp/agent",
       "headers": {
-        "X-Autopilot-Token": "${env:AUTOPILOT_MCP_AUTH}"
+        "Ocp-Apim-Subscription-Key": "${env:AUTOPILOT_APIM_AUTOPILOT_KEY}",
+        "X-Autopilot-Token": "${env:AUTOPILOT_MCP_AUTH}",
+        "X-Autopilot-Owner-Token": "${env:AUTOPILOT_OWNER_TOKEN}"
       }
     }
   }

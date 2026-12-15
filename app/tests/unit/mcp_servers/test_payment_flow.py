@@ -901,8 +901,10 @@ def test_flow_runs_as_a_watcher_and_the_agent_knows_it():
     assert "process_payment_inbox" not in [w["tool"] for w in registry["watch"]] and "AUTOPILOT_DATABASE_URL" in registry["env"]
     assert desktop["schedules"]["payment_reconciliation"]["steps"] == ["documents__process_payment_inbox", "documents__reconcile_flow"]
     assert registry["tool_timeout_seconds"] >= 600, "several PDFs through Ignite API take longer than the default 5 minutes"
-    cloud = json.loads((APP_DIR / "config" / "mcp_servers.cloud.json").read_text(encoding="utf-8"))["servers"]["documents"]
+    cloud_servers = json.loads((APP_DIR / "config" / "mcp_servers.cloud.json").read_text(encoding="utf-8"))["servers"]
+    cloud = cloud_servers["documents"]
     assert "watch" not in cloud and "AUTOPILOT_DATABASE_URL" in cloud["env"]
     assert cloud["env"]["AUTOPILOT_FLOW_READS_LOCAL_SOURCES"] == "false" and cloud["env"]["AUTOPILOT_SMTP_PASSWORD"] == "{secret:AUTOPILOT_SMTP_PASSWORD}"
+    assert cloud_servers["email"]["env"]["AUTOPILOT_SMTP_PASSWORD"] == "{secret:AUTOPILOT_SMTP_PASSWORD}"
     prompt = (APP_DIR / "config" / "prompts" / "agent_system.md").read_text(encoding="utf-8")
     assert all(name in prompt for name in ("process_payment_inbox", "flow_status", "search_ignite_rag", "register_reconciliation_source"))

@@ -77,8 +77,18 @@ class MissingMirrorDriver(MirrorConfigurationError):
 
 
 def enabled() -> bool:
-    """Whether this desktop is configured to publish reconciliation runs."""
+    """Whether Azure SQL reporting is configured for this product environment."""
     return bool(os.getenv(AZURE_SQL_ENV, "").strip())
+
+
+def publishes_locally() -> bool:
+    """True only on the cloud node, which authenticates to Azure SQL with managed identity.
+
+    Desktop and remote-mode PCs keep the connection string for configuration detection but must
+    not open Azure SQL themselves: home IPs change and the POC firewall allows Azure services only.
+    Those runtimes leave `azure_mirror_pending` and call `publish_reconciliation_mirrors` on the cloud.
+    """
+    return enabled() and bool(os.getenv(MANAGED_IDENTITY_ENDPOINT_ENV, "").strip())
 
 
 def _wake_database() -> None:
@@ -117,7 +127,7 @@ async def readiness_scope():
 
 def start_warmup() -> None:
     """Overlap connection startup with extraction without waking SQL on empty polls."""
-    if enabled() and _warmup.get() is None:
+    if publishes_locally() and _warmup.get() is None:
         _warmup.set(asyncio.create_task(asyncio.to_thread(_wake_database)))
 
 
@@ -210,7 +220,7 @@ def _publish_dbt(stage: str, payload: str, *, retry: bool = True) -> None:
         raise RuntimeError(f"The Azure SQL dbt {stage} operation failed.")
 
 
-def publish_invoice_extractions(neon: psycopg.Connection) -> None:
+def publish_invoice_extractions(neon: psycopg.Connection, run_id: str) -> None:
     """Publish both Neon dbt extraction projections via one Azure dbt transaction.
 
     Raises:
@@ -219,15 +229,39 @@ def publish_invoice_extractions(neon: psycopg.Connection) -> None:
         AzureError: An Entra access token could not be obtained.
     """
     snapshot = neon.execute(
-        """select jsonb_build_object(
-            'extractions', (select coalesce(jsonb_agg(payload::jsonb order by extraction_id), '[]'::jsonb)
-                            from rpt_conciliacion.rpt_azure_invoice_extractions),
-            'items', (select coalesce(jsonb_agg(to_jsonb(i) order by extraction_id, item_number), '[]'::jsonb)
-                      from rpt_conciliacion.rpt_azure_invoice_extraction_items i)
-        )::text as payload"""
+        """with target as (
+               select id, case when es_prueba then summary::jsonb->'invoice_inputs' end as inputs
+               from ignite_flow.reconciliation_runs
+               where id = %s::uuid and product = 'autopilot' and status = 'done' and report_ready
+           ), linked as (
+               select x.ignite_extraction_id::text as ref
+               from target t join ignite_flow.reconciliation_matches m on m.run_id = t.id
+               join ignite_flow.extractions x on x.document_id = m.invoice_document_id
+               union
+               select m.details->>'ignite_extraction_id'
+               from target t join ignite_flow.reconciliation_matches m on m.run_id = t.id
+               union
+               select entry->>'ignite_extraction_id' from target t
+               cross join lateral jsonb_array_elements(
+                   case when jsonb_typeof(t.inputs) = 'array' then t.inputs else '[]'::jsonb end
+               ) entry
+           ), invoices as (
+               select e.extraction_id, e.payload from rpt_conciliacion.rpt_azure_invoice_extractions e
+               join linked on linked.ref = e.extraction_id::text
+           )
+           select jsonb_build_object(
+               'extractions', (select jsonb_agg(payload::jsonb order by extraction_id) from invoices),
+               'items', (select coalesce(jsonb_agg(to_jsonb(i) order by i.extraction_id, i.item_number), '[]'::jsonb)
+                         from rpt_conciliacion.rpt_azure_invoice_extraction_items i
+                         join invoices e on e.extraction_id = i.extraction_id)
+           )::text as payload where exists (select 1 from invoices)""",
+        (run_id,),
     ).fetchone()
+    if not snapshot:
+        logger.info("No linked invoice extractions for run %s", run_id)
+        return
     _publish_dbt("invoices", snapshot["payload"])
-    logger.info("Published and verified the invoice extraction and item snapshots through Azure dbt")
+    logger.info("Published and verified invoice extractions and items for run %s", run_id)
 
 
 def _commit_snapshots(runs: list[dict], *, is_test: bool) -> None:
@@ -241,10 +275,13 @@ def publish_test_run(neon: psycopg.Connection, run_id: str) -> bool:
     return run_id in publish_test_runs(neon, run_id)
 
 
-def publish_test_runs(neon: psycopg.Connection, run_id: str | None = None, *, refresh_extractions: bool = False) -> set[str]:
-    """Publish a saved test or a bounded batch of tests still pending in Neon."""
+def publish_test_runs(neon: psycopg.Connection, run_id: str | None = None, *, refresh_extractions: bool = False,
+                      raise_on_error: bool = False) -> set[str]:
+    """Publish one saved test by id. Open-ended sweeps are refused so historical lots stay pending."""
     confirmed = set()
-    if not enabled():
+    if not publishes_locally() or not run_id:
+        if not run_id:
+            logger.warning("Refusing Azure SQL test publication without an explicit run_id")
         return confirmed
     try:
         runs = neon.execute(
@@ -255,15 +292,14 @@ def publish_test_runs(neon: psycopg.Connection, run_id: str | None = None, *, re
                           'invoice_total', m.invoice_total, 'payment_amount', m.payment_amount
                       ) order by m.id) from ignite_flow.reconciliation_matches m where m.run_id = r.id), '[]'::jsonb) as outcomes
                from ignite_flow.reconciliation_runs r
-               where (r.id = %(id)s or (%(id)s::uuid is null and r.azure_mirror_pending))
-                 and r.es_prueba and r.status = 'done' and r.report_ready
-               order by r.finished_at, r.id limit %(limit)s""",
-            {"id": run_id, "limit": BATCH_SIZE},
+               where r.id = %(id)s::uuid and r.es_prueba and r.status = 'done' and r.report_ready
+               order by r.finished_at, r.id limit 1""",
+            {"id": run_id},
         ).fetchall()
         if not runs:
             return confirmed
         if refresh_extractions:
-            publish_invoice_extractions(neon)
+            publish_invoice_extractions(neon, run_id)
         _commit_snapshots(runs, is_test=True)
         for run in runs:
             acknowledged = neon.execute(
@@ -275,25 +311,38 @@ def publish_test_runs(neon: psycopg.Connection, run_id: str | None = None, *, re
                 confirmed.add(run["id"])
     except (*MIRROR_ERRORS, OSError, RuntimeError, ValueError) as exc:
         logger.warning(*publication_failure_log("test_reconciliation_run", exc, run_id or ""))
+        if raise_on_error:
+            raise
     return confirmed
 
 
 def publish_pending(neon: psycopg.Connection, *, refresh_extractions: bool = True,
-                    priority_run_id: str | None = None) -> set[str]:
-    """Publish completed operational snapshots and acknowledge only the versions that committed."""
+                    run_id: str | None = None, priority_run_id: str | None = None,
+                    raise_on_error: bool = False) -> set[str]:
+    """Publish one completed operational snapshot by id and acknowledge only that version.
+
+    `priority_run_id` is accepted as an alias of `run_id` for callers that already pass that name.
+    Open-ended sweeps are refused so historical pending lots stay untouched until Julian names them.
+    """
     acknowledged = set()
+    target = (run_id or priority_run_id or "").strip()
+    if not publishes_locally() or not target:
+        if not target:
+            logger.warning("Refusing Azure SQL operational publication without an explicit run_id")
+        return acknowledged
     phase = "load_pending_runs"
     try:
         runs = neon.execute(
             """select run_id as id, finished_at, matched, review, pending, unidentified, outcomes, mirror_version
                from rpt_conciliacion.rpt_flow_lotes_publicables
-               order by (run_id = %s) desc nulls last, finished_at, run_id limit %s""", (priority_run_id, BATCH_SIZE),
+               where run_id = %s
+               order by finished_at, run_id limit 1""", (target,),
         ).fetchall()
         if not runs:
             return acknowledged
         phase = "refresh_extractions"
         if refresh_extractions:
-            publish_invoice_extractions(neon)
+            publish_invoice_extractions(neon, target)
         phase = "operational_reconciliation_runs"
         _commit_snapshots(runs, is_test=False)
         phase = "acknowledge_operational_runs"
@@ -306,7 +355,11 @@ def publish_pending(neon: psycopg.Connection, *, refresh_extractions: bool = Tru
             )
             if cursor.rowcount == 1:
                 acknowledged.add(run["id"])
-        logger.info("Published %d completed reconciliation run(s) to Azure SQL", len(runs))
+        if target not in acknowledged:
+            raise RuntimeError("The saved version changed before publication was acknowledged.")
+        logger.info("Published reconciliation run %s to Azure SQL", target)
     except (*MIRROR_ERRORS, OSError, RuntimeError, ValueError) as exc:
-        logger.warning(*publication_failure_log(phase, exc, priority_run_id or ""))
+        logger.warning(*publication_failure_log(phase, exc, target))
+        if raise_on_error:
+            raise
     return acknowledged

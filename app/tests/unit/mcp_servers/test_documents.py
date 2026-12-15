@@ -356,13 +356,13 @@ async def test_reconcile_payments_sends_review_candidates_to_foundry_and_reports
     summary = await docs.reconcile_payments([str(invoice)], [str(receipt)], language="es")
 
     assert len(calls) == 1 and calls[0]["case_id"] == "review-1"
-    assert "1 para revisar" in summary and "Revisión Foundry ejecutada con test-reconciliation-agent" in summary
+    assert "1 para revisar" in summary and "Revisión automática ejecutada con test-reconciliation-agent" in summary
     book = openpyxl.load_workbook(next((ws / "Reportes").glob("Conciliacion_*.xlsx")), data_only=True)
     assert book.sheetnames[0] == "Resumen ejecutivo"
-    assert "Revisión Foundry" in book.sheetnames
-    assert book["Revisión Foundry"]["A2"].value == "para revisar"
-    assert book["Revisión Foundry"]["B2"].value == "F001-123"
-    assert book["Resumen ejecutivo"]["B10"].value.startswith("Revisión Foundry ejecutada")
+    assert "Revisión automática" in book.sheetnames
+    assert book["Revisión automática"]["A2"].value == "para revisar"
+    assert book["Revisión automática"]["B2"].value == "F001-123"
+    assert book["Resumen ejecutivo"]["B10"].value.startswith("Revisión automática ejecutada")
 
 
 def test_advisory_write_failure_rolls_back_only_its_savepoint():
