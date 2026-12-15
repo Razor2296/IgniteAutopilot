@@ -112,6 +112,7 @@ def start_reconciliation_test(run_id: str, label: str, payment_sources: list[str
             """select status, matched, review, pending, unidentified, report_ready,
                       summary::jsonb->>'input_fingerprint' as fingerprint,
                       summary::jsonb->>'owner_decision' as owner_decision,
+                      coalesce(summary::jsonb->>'approval_call', id::text) as approval_call,
                       coalesce(summary::jsonb->>'awaiting_owner', '') as awaiting_owner
                from ignite_flow.reconciliation_runs where id = %s and es_prueba for update""",
             (run_id,),
@@ -125,7 +126,7 @@ def start_reconciliation_test(run_id: str, label: str, payment_sources: list[str
 
 
 def stage_reconciliation_test(run_id: str, outcomes: list[dict[str, Any]], invoice_inputs: list[dict[str, Any]],
-                              report_path: str, *, artifact: dict[str, str] | None = None) -> None:
+                              report_path: str, *, artifact: dict[str, str] | None = None) -> str:
     """Hold a finished proposal until the owner approves. The workbook stays unreleased and unpublished.
 
     Raises:
@@ -144,12 +145,14 @@ def stage_reconciliation_test(run_id: str, outcomes: list[dict[str, Any]], invoi
                        'approval_call', gen_random_uuid(), 'artifact', %(artifact)s::jsonb,
                        'invoice_inputs', %(invoice_inputs)s::jsonb, 'outcomes', %(outcomes)s::jsonb))::text
                where id = %(run_id)s and product = 'autopilot' and es_prueba and status = 'waiting'
-                 and coalesce(summary::jsonb->>'awaiting_owner', '') <> 'true'""",
+                 and coalesce(summary::jsonb->>'awaiting_owner', '') <> 'true'
+               returning summary::jsonb->>'approval_call' as approval_call""",
             {**counts, "run_id": run_id, "report_path": report_path, "artifact": Jsonb(artifact or {}),
              "invoice_inputs": Jsonb(invoice_inputs, dumps=to_json), "outcomes": Jsonb(outcomes, dumps=to_json)},
         )
         if cursor.rowcount != 1:
             raise RuntimeError("Reconciliation test is missing or already finished.")
+        return cursor.fetchone()["approval_call"]
 
 
 def staged_reconciliation_test(run_id: str) -> dict[str, Any] | None:
@@ -893,12 +896,17 @@ def reconciliation_history(conn: psycopg.Connection, reconciliation_id: str | No
                   case when es_prueba and status = 'waiting' then
                       case when summary::jsonb->>'awaiting_owner' = 'true'
                            then coalesce(summary::jsonb->>'approval_call', id::text) end
-                  end as approval_call,
+                  end as approval_call, outstanding.cases as review_cases,
                   case when es_prueba and %s::uuid is not null
                        then nullif(summary, '')::jsonb->'invoice_inputs' end as invoice_inputs
            from ignite_flow.reconciliation_runs
+           left join lateral (
+               select jsonb_object_agg(key, value) as cases
+               from jsonb_each(foundry_reviews)
+               where not es_prueba and status = 'done' and report_ready and value->'decision' is null
+           ) outstanding on true
            where product = 'autopilot' and (%s::uuid is null or id = %s::uuid)
-             and (not %s or case when es_prueba and status = 'waiting'
+             and (not %s or outstanding.cases is not null or case when es_prueba and status = 'waiting'
                                  then summary::jsonb->>'awaiting_owner' = 'true' else false end)
            order by started_at desc, id desc limit %s""",
         (reconciliation_id, reconciliation_id, reconciliation_id, pending_only, limit),
@@ -919,7 +927,8 @@ def reconciliation_reviews(conn: psycopg.Connection, run_id: str) -> dict[str, A
     return row["foundry_reviews"] if row else None
 
 
-def record_review_decision(conn: psycopg.Connection, run_id: str, case_id: str, decision: str, reason: str) -> bool:
+def record_review_decision(conn: psycopg.Connection, run_id: str, case_id: str, decision: str, reason: str,
+                           actor: str = "desktop") -> bool:
     """Write exactly one human decision per case without changing reconciliation or mirror state.
 
     Raises:
@@ -928,11 +937,11 @@ def record_review_decision(conn: psycopg.Connection, run_id: str, case_id: str, 
     row = conn.execute(
         """update ignite_flow.reconciliation_runs
            set foundry_reviews = jsonb_set(foundry_reviews, array[%s::text, 'decision'],
-               jsonb_build_object('value', %s::text, 'reason', %s::text, 'decided_at', now()), true)
+               jsonb_build_object('value', %s::text, 'reason', %s::text, 'actor', %s::text, 'decided_at', now()), true)
            where id = %s and product = 'autopilot' and status = 'done' and report_ready and not es_prueba
              and foundry_reviews ? %s and foundry_reviews->%s::text->'decision' is null
            returning id""",
-        (case_id, decision, reason, run_id, case_id, case_id),
+        (case_id, decision, reason, actor, run_id, case_id, case_id),
     ).fetchone()
     return row is not None
 

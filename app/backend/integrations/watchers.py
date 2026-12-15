@@ -321,7 +321,9 @@ class MCPToolWatch:
             raise RuntimeError(text[:300])
         if not text.strip() or text == NO_OUTPUT:
             return 0
-        await self.activity.record(ActivityRecord(kind="watcher", title=self.title, detail=text, meta={"watcher": "mcp", "tool": self.tool_name}))
+        await self.activity.record(ActivityRecord(
+            kind="watcher", title=self.title, detail=text, meta={"watcher": "mcp", "tool": self.tool_name},
+        ), email=self.tool_name not in RECONCILIATION_TOOLS)
         return 1
 
 
@@ -490,7 +492,7 @@ class ScheduledRoutine:
         await self.activity.record(ActivityRecord(
             kind="run" if notification else "watcher", title=self.title, detail=detail, run_notification=notification,
             meta={"watcher": "schedule", "schedule": self.key, "slot": slot.isoformat()},
-        ))
+        ), email=RECONCILIATION_TOOLS.isdisjoint(self.steps))
         return 1
 
 

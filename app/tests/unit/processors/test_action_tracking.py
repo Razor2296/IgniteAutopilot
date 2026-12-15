@@ -41,6 +41,33 @@ def test_should_email_action(mode, risk, status, expected):
     assert agent.should_email_action(mode, risk, status) is expected
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed", [True, False])
+async def test_reconciliation_activity_stays_silent(tmp_path, failed):
+    """Neither processing failures nor completed drafts trigger the task summary email."""
+    name = "documents__reconcile_payments"
+    reference = "eb04841b-edc2-427a-a795-9987735453e8"
+    approval = "45a66af4-1341-4f71-929a-5d4846809d14"
+
+    async def call(tool, arguments):
+        """Return a cache failure or a newly staged proposal."""
+        if failed:
+            return "Missing extraction", True
+        return (f"AUTOPILOT_AWAITING_APPROVAL=true\nAUTOPILOT_RECONCILIATION_ID={reference}\n"
+                f"AUTOPILOT_APPROVAL_CALL={approval}", False)
+
+    host = FakeHost({name: Risk.READ})
+    host.call = call
+    brain = FakeClaude([([tool_use("c1", name, {})], "tool_use"), ([text("ok")], "end_turn")])
+    activity = RecordingActivity()
+    runner = AgentRunner(host, ThreadStore(tmp_path / "threads"), activity=activity, memory=None, brain_factory=lambda provider: brain)
+    run = Run("thr_reconciliation")
+    await runner.execute(run, RunRequest(text="Review"))
+    assert [email for _, email, _ in activity.entries] == [False, False]
+    result = next(event.data for event in run.events if event.type == EventType.TOOL_RESULT)
+    assert result.get("pending_decision") == (None if failed else {"run_id": "proposal_" + reference, "call_id": approval})
+
+
 def test_approval_labels():
     """The approval column says who authorized the action."""
     assert agent.approval_label(False, False, Risk.READ, "ok") == "automática"

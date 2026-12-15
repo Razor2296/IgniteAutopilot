@@ -529,7 +529,8 @@ def render_run(notification: RunNotification, when: str, attachment_links: list[
     module_config = email_module_config(module)
     kpi_keys = tuple(module_config.get("kpi_keys") or KPI_METRIC_KEYS)
     is_reconciliation = module == RECONCILIATION_MODULE
-    files = attachable_files(notification.files) if is_reconciliation else []
+    decision = notification.decision_status if is_reconciliation else None
+    files = attachable_files(notification.files) if is_reconciliation and decision in (None, "approved") else []
     links = attachment_links or [path.as_uri() for path in files]
     state = notification.state.value
     answer = notification.answer
@@ -555,7 +556,17 @@ def render_run(notification: RunNotification, when: str, attachment_links: list[
     actions = tr_language(language, "run_email_actions", count=notification.actions)
     if notification.failed_actions:
         actions += " · " + tr_language(language, "run_email_failed_actions", count=notification.failed_actions)
-    if is_reconciliation:
+    if decision:
+        status = tr_language(language, f"decision_{decision}")
+        title = tr_language(language, "decision_review" if notification.advisory else "decision_test")
+        message = "review" if notification.advisory and decision != "pending" else decision
+        paragraph = tr_language(language, f"decision_{message}_text")
+        if notification.documents:
+            paragraph += " " + tr_language(language, "decision_invoices") + " · " + ", ".join(notification.documents)
+        documents_block = plain_documents = result_block = ""
+        attachment_block = attachment_block_html(language, files, theme, links)
+        metrics = {}
+    elif is_reconciliation:
         metrics = dict(notification.metrics)
         paragraph = summary_paragraph(language, metrics, notification.summary)
         if "neon" in notification.pending_steps:
@@ -586,6 +597,8 @@ def render_run(notification: RunNotification, when: str, attachment_links: list[
         result_block = result_block_html(language, answer, theme)
         plain_documents = ""
     subject_bits = [title]
+    if decision:
+        subject_bits.append(status)
     if state == "partial" or diagnostic:
         subject_bits.insert(0, tr_language(language, "run_email_sync_subject") if diagnostic else status)
     if is_reconciliation and notification.batch_id:
@@ -600,7 +613,8 @@ def render_run(notification: RunNotification, when: str, attachment_links: list[
         plain_parts.extend([tr_language(language, "run_email_documents_label"), plain_documents, ""])
     if not is_reconciliation and answer:
         plain_parts.extend([tr_language(language, "run_email_result_label"), answer, ""])
-    plain_parts.extend([request_label, task, "", actions, history])
+    if not decision:
+        plain_parts.extend([request_label, task, "", actions, history])
     plain = "\n".join(plain_parts)
     if files:
         plain += "\n" + tr_language(language, "run_email_attachments_plain", names=", ".join(path.name for path in files))
@@ -614,7 +628,11 @@ def render_run(notification: RunNotification, when: str, attachment_links: list[
         actions=html.escape(actions), history=html.escape(history),
         summary_block=summary_block_html(language, metrics, paragraph, theme, kpi_keys),
         documents_block=documents_block, result_block=result_block, attachment_block=attachment_block,
-        status_pill=html.escape(tr_language(language, STATUS_PILL_KEYS.get(state, "run_email_status_done"))),
+        status_pill=html.escape(status if decision else tr_language(language, STATUS_PILL_KEYS.get(state, "run_email_status_done"))),
+        activity_footer="" if decision else (
+            f"<strong style='color:{theme['text']}'>{html.escape(request_label)}:</strong> {html.escape(task)}<br>"
+            f"{html.escape(actions)}<br>{html.escape(history)}"
+        ),
         status_pill_fg=theme[fg_key], status_pill_bg=theme[bg_key],
         footer_note=html.escape(tr_language(language, "run_email_footer_note", brand=BRAND_NAME)),
         **theme,
@@ -708,6 +726,9 @@ class EmailNotifier:
 
     async def notify(self, record: ActivityRecord) -> bool:
         """Email an activity record to the user with downloadable report attachments."""
+        notice = record.run_notification
+        if notice and resolve_email_module(notice) == RECONCILIATION_MODULE and not notice.decision_status:
+            return False
         files = attachable_files(record.run_notification.files if record.run_notification else [])
         links = [f"cid:{attachment_cid(index)}" for index, _path in enumerate(files)]
         subject, plain, html_body, files = render_activity(record, attachment_links=links or None)

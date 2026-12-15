@@ -160,6 +160,25 @@ async def test_approve_for_me_skips_the_gate(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("choice", ["approve", "reject"])
+async def test_mcp_task_redirects_to_authenticated_decision(tmp_path, choice):
+    """A relayed instruction neither decides by itself nor creates a second approval card."""
+    name = "documents__approve_reconciliation_test"
+    arguments = {"run_id": "test-id", "decision": choice, "reason": "Checked"}
+    script = [([tool_use("decision", name, arguments)], "tool_use"), ([text("OK")], "end_turn")]
+    runner, _, host = make_runner(tmp_path, script, {name: Risk.DESTRUCTIVE})
+    run = Run("thr_redirect")
+    request = RunRequest(text=choice)
+    request._from_mcp = True
+    await asyncio.wait_for(runner.execute(run, request), timeout=5)
+    assert not host.calls and EventType.APPROVAL_REQUIRED not in types_of(run)
+    result = next(e for e in run.events if e.type == EventType.TOOL_RESULT)
+    assert result.data["decision_redirect"] == {
+        "reconciliation_id": "test-id", "next_tool": "reconciliation_status", "decision_tool": "decide_task",
+    }
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("choice", [True, False, None])
 async def test_proposal_requires_explicit_decision(tmp_path, choice):
     """Approve-for-me cannot bypass the gate and cancellation never becomes a rejection."""
@@ -200,9 +219,9 @@ async def test_foundry_review_always_waits_for_owner_decision(tmp_path):
             break
         await asyncio.sleep(0.01)
     assert host.calls == []
-    assert run.resolve_approval("decision", True)
+    assert run.resolve_approval("decision", True, actor="reviewer")
     await task
-    assert host.calls == [(name, arguments)]
+    assert host.calls == [(name, {**arguments, "actor": "reviewer"})]
 
 
 @pytest.mark.asyncio

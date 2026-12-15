@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 from backend.core.logging_setup import get_logger
 from backend.core.module_config import module_value
@@ -100,6 +100,9 @@ class LanguageRequest(BaseModel):
 class RunRequest(BaseModel):
     """A user instruction that starts an agent run."""
 
+    _from_mcp = PrivateAttr(default=False)
+    """Internal transport origin set by the MCP handler, excluded from the public request schema."""
+
     thread_id: str = Field(default="", description="Conversation id; empty starts a new thread.")
     text: str = Field(min_length=1, max_length=20000, description="What the user asks Autopilot to do.")
     project: str = Field(default="", description="Optional workspace folder the run focuses on.")
@@ -169,6 +172,9 @@ class RunNotification(BaseModel):
     """Task summary formatted for the owner notification."""
 
     state: RunState = Field(description="Final execution state.")
+    decision_status: Literal["pending", "approved", "rejected"] | None = Field(
+        default=None, description="Persisted owner decision state for reconciliation notifications.")
+    advisory: bool = Field(default=False, description="The decision concerns a recommendation only.")
     language: Literal["en", "es"] | None = Field(default=None, description="Language of the generated report, if explicit.")
     module: str = Field(
         default="",

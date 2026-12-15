@@ -114,7 +114,7 @@ class MCPGateway:
             if qualified in OWNER_TOOLS:
                 if not approval_actor.get():
                     return error_result(tr("owner_required"))
-                if qualified == module_value("agent", "test_decision_tool"):
+                if server_id == "documents":
                     arguments["actor"] = approval_actor.get()
             task = asyncio.ensure_future(self.host.call_server_tool(server_id, params.name, arguments))
             self._pending.add(task)
@@ -141,7 +141,10 @@ class MCPGateway:
             return types.ListToolsResult(tools=[
                 types.Tool(
                     name="start_task",
-                    description="Start one user-requested Ignite Autopilot task. The agent's own approval policy remains enabled.",
+                    description="Start a new task only. Never relay approval or rejection as a new task. "
+                                "For a reconciliation decision use reconciliation_status then decide_task directly, "
+                                "even in a new chat. If this connection lacks decide_task, use the authenticated "
+                                "Ignite Autopilot cloud connection for the same saved proposal.",
                     inputSchema={**MCPStartTaskRequest.model_json_schema(), "additionalProperties": False},
                     annotations=types.ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True),
                 ),
@@ -155,13 +158,15 @@ class MCPGateway:
                     name="reconciliation_status",
                     description="Read saved results from Neon (no live agent session required). After a restart or from a new chat, "
                                 "pass pending_only or a reconciliation_id, show the proposal, and use pending_decision with "
-                                "decide_task only after the owner explicitly decides. Never repeat the reconciliation.",
+                                "decide_task only after the owner explicitly decides. For operational recommendations "
+                                "select the exact case from pending_decisions and supply the owner's reason. "
+                                "Never repeat the reconciliation.",
                     inputSchema={"type": "object", "properties": {
                         "reconciliation_id": {"type": "string", "format": "uuid"},
                         "language": {"type": "string", "enum": ["es", "en"]},
                         "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 5},
                         "pending_only": {"type": "boolean", "default": False,
-                                         "description": "When true, only staged proposals still waiting for an owner decision."},
+                                         "description": "Only proposals or recommendations still awaiting an owner decision."},
                     }, "additionalProperties": False},
                     annotations=types.ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False),
                 ),
@@ -176,7 +181,9 @@ class MCPGateway:
                 ),
                 types.Tool(
                     name="get_task",
-                    description="Get a live run or a saved proposal (run_id proposal_<uuid>) without reconstructing the old session.",
+                    description="Get a live run or saved proposal. If decision_redirect is present, check reconciliation_status "
+                                "and submit the owner's explicit choice via decide_task on the verified pair. "
+                                "Do not repeat the question or treat task completion as business approval.",
                     inputSchema={"type": "object", "properties": {
                         "run_id": {"type": "string", "description": "Live run id or proposal_<uuid> from list_tasks/include_saved."},
                         "after": {"type": "integer", "minimum": 0, "description": "Return events whose sequence is at or after this index."},
@@ -188,7 +195,9 @@ class MCPGateway:
                     description="Record the owner's explicit approval or rejection for one tool call that is already waiting. "
                                 "This is the same decision as the Approve button. Call it only after the user decides that exact call. "
                                 "Denying a proposed release records a business rejection. For a saved pending_decision, true "
-                                "releases the test, false rejects it. No later call is approved. Poll status for the final result.",
+                                "releases the test, false rejects it. For review cases this records advice only. "
+                                "Use the exact returned pair. Never start another task or ask for a second confirmation. "
+                                "Poll status for the final result before reporting success.",
                     inputSchema={**MCPDecideTaskRequest.model_json_schema(), "additionalProperties": False},
                     annotations=types.ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False),
                 ),

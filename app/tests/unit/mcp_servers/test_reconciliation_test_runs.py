@@ -714,7 +714,8 @@ def test_persisted_proposal_is_decided_once(reconciliation_dsn, monkeypatch, cho
             flow_store.ensure_schema(database)
             monkeypatch.setattr(flow_store, "connect", lambda: nullcontext(database))
             flow_store.start_reconciliation_test(run_id, "Test", [], "hash")
-            flow_store.stage_reconciliation_test(run_id, [], [], "report.xlsx")
+            approval_call = flow_store.stage_reconciliation_test(run_id, [], [], "report.xlsx")
+            assert str(uuid.UUID(approval_call)) == approval_call
             row = flow_store.reconciliation_history(database, run_id, 1)[0]
             assert row["approval_call"] and not row["report_ready"]
             assert flow_store.reconciliation_history(database, run_id, 1, pending_only=True)
@@ -739,6 +740,29 @@ def test_persisted_proposal_is_decided_once(reconciliation_dsn, monkeypatch, cho
             audit = database.execute("select summary::jsonb as details from ignite_flow.reconciliation_runs where id = %s",
                                      (run_id,)).fetchone()["details"]
             assert audit["owner_actor"] == "reviewer" and audit["owner_reason"] == "Checked" and audit["decided_at"]
+        finally:
+            database.rollback()
+
+
+def test_operational_review_only_lists_undecided_cases(reconciliation_dsn):
+    """Record advice once and leave operational totals unchanged."""
+    run_id = str(uuid.uuid4())
+    with psycopg.connect(reconciliation_dsn, row_factory=dict_row) as database:
+        try:
+            flow_store.ensure_schema(database)
+            database.execute(
+                """insert into ignite_flow.reconciliation_runs
+                   (id, product, status, es_prueba, report_ready, matched, foundry_reviews)
+                   values (%s, 'autopilot', 'done', false, true, 3, %s::jsonb)""",
+                (run_id, json.dumps({"case-1": {"invoice_number": "INV-1"}})),
+            )
+            row, = flow_store.reconciliation_history(database, run_id, 1, pending_only=True)
+            assert list(row["review_cases"]) == ["case-1"]
+            assert flow_store.record_review_decision(database, run_id, "case-1", "reject", "Mismatch", "owner")
+            assert not flow_store.record_review_decision(database, run_id, "case-1", "approve", "Duplicate")
+            assert not flow_store.reconciliation_history(database, run_id, 1, pending_only=True)
+            assert flow_store.reconciliation_reviews(database, run_id)["case-1"]["decision"]["actor"] == "owner"
+            assert flow_store.reconciliation_history(database, run_id, 1)[0]["matched"] == 3
         finally:
             database.rollback()
 

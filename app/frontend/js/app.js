@@ -782,6 +782,7 @@
                 return;
             }
             markApprovalResolved(node, approved);
+            if (result.message) toast(result.message);
         }));
         $('#messages').appendChild(node);
         state.approvalNodes[data.call_id] = node;
@@ -1303,7 +1304,18 @@
                 showTyping();
                 break;
             }
-            case 'tool_result': state.toolPhrase = ''; finishStep(state.stepNodes[data.call_id], data.status, data.output); showTyping(); break;
+            case 'tool_result':
+                state.toolPhrase = '';
+                finishStep(state.stepNodes[data.call_id], data.status, data.output);
+                if (data.pending_decision) {
+                    appendApproval(data.pending_decision.run_id, {
+                        call_id: data.pending_decision.call_id, proposal_release: true,
+                        description: t('proposal_ready'), server_title: 'Autopilot',
+                        summary: data.proposal_summary, arguments: {}, risk: 'write',
+                    });
+                }
+                showTyping();
+                break;
             case 'error': appendError(data.text); break;
             case 'done': removeTyping(); break;
             default: break;

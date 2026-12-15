@@ -724,6 +724,15 @@ def summarize(result: dict[str, list[Any]], report: Path, validation: tuple[list
     return "\n".join(lines)
 
 
+def decision_event(state: str, language: str, invoices: list[dict], *, review: bool = False, report: str = "") -> str:
+    """Append a single machine-readable event only after a new owner state was saved."""
+    numbers = list(dict.fromkeys(str(item["invoice_number"]) for item in invoices if item.get("invoice_number")))
+    return "\nAUTOPILOT_DECISION_EVENT=" + json.dumps({
+        "state": state, "language": report_language(language), "invoices": numbers,
+        "review": review, "report": report,
+    })
+
+
 def advisory_review_notice(run_id: str, reviews: dict[str, Any], language: str) -> str:
     """Make a short review request for the operator and the notification renderer."""
     if not reviews:
@@ -738,7 +747,8 @@ def advisory_review_notice(run_id: str, reviews: dict[str, Any], language: str) 
         outcome=say(lang, case["dbt_outcome"]), reasons=why, suggestion=detail,
         explanation=suggestion.get("explanation") or "—",
     )
-    return "\nAUTOPILOT_REVIEW_REQUEST=" + " ".join(message.split())
+    return ("\nAUTOPILOT_REVIEW_REQUEST=" + " ".join(message.split())
+            + decision_event("pending", language, list(reviews.values()), review=True))
 
 
 async def review_with_retry(cases: list[dict[str, Any]]) -> dict[str, Any]:
@@ -914,7 +924,8 @@ def test_proposal_reply(language: str, run_id: str, counts: dict[str, Any]) -> s
         pending=counts.get("pending") or 0, unidentified=counts.get("unidentified") or 0, bank="—",
     )
     return (f"{summary}\n{text['test_awaiting_approval']}\n"
-            f"AUTOPILOT_AWAITING_APPROVAL=true\nAUTOPILOT_RECONCILIATION_ID={run_id}")
+            f"AUTOPILOT_AWAITING_APPROVAL=true\nAUTOPILOT_RECONCILIATION_ID={run_id}"
+            f"\nAUTOPILOT_APPROVAL_CALL={counts.get('approval_call') or run_id}")
 
 
 def mirror_reconciliation_test(run_id: str, *, diagnose: bool = False, language: str = "") -> bool:
@@ -1046,12 +1057,14 @@ async def reconcile_payment_test(label: str, invoices: list[str], payments: list
         raise ToolError(f"{text['test_failed']} {reference}") from exc
     try:
         artifact = await asyncio.to_thread(proposal_artifact, report)
-        await asyncio.to_thread(flow_store.stage_reconciliation_test, run_id, outcomes, invoice_inputs, str(report), artifact=artifact)
+        approval_call = await asyncio.to_thread(
+            flow_store.stage_reconciliation_test, run_id, outcomes, invoice_inputs, str(report), artifact=artifact)
     except (psycopg.Error, RuntimeError, AttachmentError) as exc:
         logger.error("Cannot save reconciliation test results for %s (%s)", run_id, type(exc).__name__)
         raise ToolError(f"{text['test_save_error']} {reference}") from exc
     visible = "\n".join(line for line in proposal.splitlines() if not line.startswith(text["report"].split("{", 1)[0]))
-    return f"{visible}\n{text['test_awaiting_approval']}\nAUTOPILOT_AWAITING_APPROVAL=true\nAUTOPILOT_RECONCILIATION_ID={run_id}"
+    return (f"{visible}\n{text['test_awaiting_approval']}\nAUTOPILOT_AWAITING_APPROVAL=true\nAUTOPILOT_RECONCILIATION_ID={run_id}"
+            + f"\nAUTOPILOT_APPROVAL_CALL={approval_call}" + decision_event("pending", language, invoice_inputs))
 
 
 @server.tool(annotations=REVERSIBLE_WRITE)
@@ -1123,7 +1136,7 @@ async def approve_reconciliation_test(run_id: str, decision: Literal["approve", 
             raise ToolError(text["test_save_error"]) from exc
         if not rejected:
             raise ToolError(text["test_not_waiting"])
-        return text["test_rejected"]
+        return text["test_rejected"] + decision_event("rejected", language, staged.get("invoice_inputs") or [])
     report_path = str(staged.get("report_path") or "")
     if not report_path:
         raise ToolError(text["status_no_excel"])
@@ -1148,7 +1161,8 @@ async def approve_reconciliation_test(run_id: str, decision: Literal["approve", 
     mirrored = await asyncio.to_thread(mirror_reconciliation_test, run_id)
     body = text["test_approved" if mirrored else "test_approved_mirror_pending"]
     return (f"{body}\n{text['report'].format(path=report_path)}\n"
-            f"AUTOPILOT_AZURE_MIRROR={'confirmed' if mirrored else 'pending'}\nAUTOPILOT_RECONCILIATION_ID={run_id}")
+            f"AUTOPILOT_AZURE_MIRROR={'confirmed' if mirrored else 'pending'}\nAUTOPILOT_RECONCILIATION_ID={run_id}"
+            + decision_event("approved", language, staged.get("invoice_inputs") or [], report=report_path))
 
 
 @server.tool(annotations=REVERSIBLE_WRITE)
@@ -2392,6 +2406,12 @@ async def reconciliation_status(reconciliation_id: str = "", limit: int = 5, lan
         row["report_name"] = Path(row.pop("report_path") or "").name
         if row.get("approval_call"):
             row["pending_decision"] = {"run_id": f"proposal_{row['id']}", "call_id": row["approval_call"]}
+        if row.get("review_cases"):
+            row["pending_decisions"] = [
+                {"run_id": f"review_{row['id']}", "call_id": case_id} for case_id in row["review_cases"]
+            ]
+        else:
+            row.pop("review_cases", None)
         if not run_id or not row["is_test"]:
             row.pop("invoice_inputs", None)
     return json.dumps([{"message": reconciliation_message(row, language), **row} for row in rows],
@@ -2417,7 +2437,7 @@ async def reconciliation_review_cases(reconciliation_id: str) -> str:
 
 @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False))
 async def record_reconciliation_review(reconciliation_id: str, case_id: str,
-                                       decision: Literal["approve", "reject"], reason: str) -> str:
+                                       decision: Literal["approve", "reject"], reason: str, actor: str = "desktop") -> str:
     """Record the owner's explicit approval or rejection with their reason; never execute the suggestion."""
     try:
         run_id = str(uuid.UUID(reconciliation_id))
@@ -2428,12 +2448,13 @@ async def record_reconciliation_review(reconciliation_id: str, case_id: str,
         raise ToolError(f"Provide approve or reject and a reason of up to {foundry_reconciliation.MAX_DECISION_REASON_CHARS} characters.")
     conn = await asyncio.to_thread(open_flow)
     try:
-        recorded = await asyncio.to_thread(flow_store.record_review_decision, conn, run_id, case_id, decision, redact(reason)[0])
+        recorded = await asyncio.to_thread(flow_store.record_review_decision, conn, run_id, case_id, decision, redact(reason)[0], actor)
     finally:
         conn.close()
     if not recorded:
         raise ToolError("The review case is unavailable or already has a recorded decision. Read its current status before proceeding.")
-    return f"Recorded {decision} for {case_id} in reconciliation {run_id}. The dbt outcome is unchanged."
+    return (f"Recorded {decision} for {case_id} in reconciliation {run_id}. The dbt outcome is unchanged."
+            + decision_event("approved" if decision == "approve" else "rejected", "", [], review=True))
 
 
 @server.tool(annotations=READ)

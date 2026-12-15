@@ -7,6 +7,7 @@ import json
 import logging
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx2
 import pytest
@@ -17,11 +18,14 @@ from starlette.applications import Starlette
 from starlette.routing import Mount
 
 from backend.core import settings
+from backend.core.activity import ActivityLog
 from backend.core.runs import RunStore
-from backend.core.schemas import EventType, RunState
+from backend.core.schemas import ApprovalDecision, EventType, RunState
 from backend.integrations import watchers
+from backend.integrations.notifier import render_activity
 from backend.tools import mcp_gateway
 from backend.tools.mcp_gateway import MCPGateway
+from backend.tools.mcp_host import MCPHost
 from server import main as server
 
 logger = logging.getLogger(__name__)
@@ -454,6 +458,83 @@ async def test_saved_proposal_after_restart(monkeypatch, approved):
             "run_id": reference, "decision": "approve" if approved else "reject", "actor": "reviewer", "reason": "Checked"})]
     finally:
         mcp_gateway.approval_actor.reset(context)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("approved", [True, False])
+async def test_mcp_saved_recommendation(monkeypatch, approved):
+    """Only the identified case can record the owner's reason without releasing payments."""
+    reference = "eb04841b-edc2-427a-a795-9987735453e8"
+    pair = {"run_id": "review_" + reference, "call_id": "case-1"}
+    row = {"id": reference, "is_test": False, "pending_decisions": [pair], "started_at": "2026-12-15",
+           "review_cases": {"case-1": {"invoice_number": "INV-1"}}}
+    monkeypatch.setattr(server, "_mcp_reconciliation_status", AsyncMock(return_value={"runs": [row]}))
+    host = SimpleNamespace(call=AsyncMock(return_value=("Recorded", False)))
+    monkeypatch.setattr(server.engine, "host", host, raising=False)
+    token = mcp_gateway.approval_actor.set("owner")
+    try:
+        task = await server._mcp_get_task({"run_id": pair["run_id"]})
+        assert task["pending_decisions"] == [pair]
+        with pytest.raises(ValueError):
+            await server._mcp_decide_task({**pair, "approved": approved})
+        result = await server._mcp_decide_task({**pair, "approved": approved, "reason": "Checked"})
+        assert result["recommendation_only"]
+        host.call.assert_awaited_once_with("documents__record_reconciliation_review", {
+            "reconciliation_id": reference, "case_id": "case-1", "actor": "owner",
+            "decision": "approve" if approved else "reject", "reason": "Checked",
+        })
+    finally:
+        mcp_gateway.approval_actor.reset(token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("approved", [True, False])
+async def test_desktop_decides_saved_proposal_once(monkeypatch, approved):
+    """A desktop card consumes the same saved reference as chat and cannot replay it."""
+    reference = "eb04841b-edc2-427a-a795-9987735453e8"
+    pending = {"run_id": "proposal_" + reference, "call_id": "review_123456"}
+    status = AsyncMock(side_effect=[{"runs": [{"is_test": True, "pending_decision": pending}]}, {"runs": []}])
+    host = SimpleNamespace(call=AsyncMock(return_value=("Recorded", False)))
+    monkeypatch.setattr(server, "_mcp_reconciliation_status", status)
+    monkeypatch.setattr(server.engine, "host", host, raising=False)
+    monkeypatch.setattr(server.engine, "gateway", None, raising=False)
+    result = await server.decide(**pending, decision=ApprovalDecision(approved=approved), request=None)
+    assert result["approved"] is approved
+    assert host.call.await_args.args[1]["actor"] == "desktop"
+    token = mcp_gateway.approval_actor.set("owner")
+    try:
+        with pytest.raises(ValueError):
+            await server._mcp_decide_task({**pending, "approved": not approved})
+    finally:
+        mcp_gateway.approval_actor.reset(token)
+    host.call.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("state", "label"), [
+    ("pending", "Pendiente de aprobación"), ("approved", "Aprobada"), ("rejected", "Rechazada"),
+])
+async def test_documents_decision_notification(tmp_path, state, label):
+    """Only persisted transitions produce a business email, even through a forwarding host."""
+    activity = ActivityLog(None, None, tmp_path / "activity.db")
+    activity.record = AsyncMock()
+    host = MCPHost({})
+    host.on_decision = activity.record_decision
+    tool = "documents__reconcile_payments" if state == "pending" else "documents__approve_reconciliation_test"
+    report = tmp_path / "example.xlsx"
+    report.write_bytes(b"test")
+    payload = json.dumps({"state": state, "language": "es", "invoices": ["INV-1"], "review": False, "report": str(report)})
+    response = mcp_types.CallToolResult(content=[mcp_types.TextContent(type="text", text="ok\nAUTOPILOT_DECISION_EVENT=" + payload)])
+    conn = SimpleNamespace(config={})
+    await host._dispatch_decision(conn, tool, response.model_copy(update={"is_error": True}))
+    await host._dispatch_decision(conn, tool, response)
+    await host._dispatch_decision(conn, tool, response)
+    activity.record.assert_awaited_once()
+    subject, plain, body, files = render_activity(activity.record.await_args.args[0])
+    assert label in subject and label in plain and label in body
+    assert "INV-1" in plain and "INV-1" in body
+    assert "Solicitud" not in body and "Acciones" not in plain and "AUTOPILOT_" not in body
+    assert files == ([report] if state == "approved" else [])
 
 
 def test_mcp_agent_lists_reads_and_cancels_live_runs(monkeypatch):

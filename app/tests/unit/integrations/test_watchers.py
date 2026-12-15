@@ -66,10 +66,12 @@ class _FakeActivity:
     def __init__(self) -> None:
         """Start empty."""
         self.records: list[ActivityRecord] = []
+        self.emails = []
 
     async def record(self, record: ActivityRecord, email: bool = True) -> int:
         """Store the record."""
         self.records.append(record)
+        self.emails.append(email)
         return len(self.records)
 
 
@@ -212,11 +214,12 @@ async def test_scheduled_partial_reconciliation_is_visible_without_review_cases(
     assert await routine.poll_once() == 1
     record, = activity.records
     assert record.kind == "run" and record.run_notification.pending_steps == ["azure"]
+    assert activity.emails == [False]
     assert host.calls == [step]
 
 
 @pytest.mark.asyncio
-async def test_scheduled_reconciliation_sends_an_owner_review_notice(tmp_path):
+async def test_scheduled_reconciliation_logs_review_without_duplicate_notice(tmp_path):
     """Scheduled actionable advice uses the owner run notification without executing the advice."""
     step = "documents__reconcile_flow"
     output = ("Reconciliation: 0 matched, 1 to review, 0 invoices pending payment, 0 unidentified payments, 0 bank charges.\n"
@@ -231,6 +234,7 @@ async def test_scheduled_reconciliation_sends_an_owner_review_notice(tmp_path):
     assert record.kind == "run"
     assert record.run_notification.review_notice == "Review case review-1 because the amounts differ."
     assert record.run_notification.metrics["review"] == 1
+    assert activity.emails == [False]
     assert host.calls == [step]
 
 

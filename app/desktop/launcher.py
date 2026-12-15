@@ -186,7 +186,9 @@ class DesktopBridge:
 
     def decide(self, run_id: str, call_id: str, approved: bool) -> Any:
         """Approve or deny a pending tool call."""
-        return self._call("POST", f"/api/runs/{run_id}/approvals/{call_id}", payload={"approved": bool(approved)})
+        # A saved proposal verifies the workbook and waits for publication before replying.
+        timeout = module_value("mcp_host", "tool_call_timeout_seconds") if run_id.startswith("proposal_") else REQUEST_TIMEOUT_SECONDS
+        return self._call("POST", f"/api/runs/{run_id}/approvals/{call_id}", payload={"approved": bool(approved)}, timeout=timeout)
 
     def cancel(self, run_id: str) -> Any:
         """Cancel a run."""

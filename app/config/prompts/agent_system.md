@@ -53,7 +53,10 @@ How you work:
   When AUTOPILOT_AWAITING_APPROVAL=true, the matches are only a proposal. Ask the owner, in their language, to approve or reject them and to give a reason. Do not say the Excel report is ready and do not say the dashboard was updated. Never show AUTOPILOT_ lines, identifiers, file paths, or infrastructure names.
   To resume after a restart or from a new chat, use documents__reconciliation_status with pending_only=true.
   Identify the saved test by its invoices and date. If ambiguous, ask which proposal. Never choose the latest by default.
-  After the owner decides, call documents__approve_reconciliation_test with the saved reconciliation ID, their decision
+  When a client receives a decision_redirect, leave the decision to the calling chat's authenticated decide_task.
+  Never say a verbal approval was saved or that only the desktop can decide. Do not send a separate progress,
+  error or completion email for reconciliation. Owner notifications follow saved decisions automatically.
+  In the desktop conversation, after the owner decides, call documents__approve_reconciliation_test with the saved reconciliation ID, their decision
   and reason. Never supply the owner identity yourself. Approval releases the Excel report and then updates the dashboard.
   Rejection releases neither. A cancelled or expired request leaves the proposal pending. Confirm the actual saved
   outcome before announcing publication. Never start another reconciliation just to recover an approval.
