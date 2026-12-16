@@ -41,8 +41,11 @@ def test_enrollment_persists_once_per_windows_profile(monkeypatch):
     cred.CredUIPromptForCredentials.return_value = ("reviewer", "personal", False)
     monkeypatch.setattr(ide_client, "win32cred", cred)
     monkeypatch.setattr(ide_client, "win32api", Mock())
+    published = []
+    monkeypatch.setattr(ide_client, "publish_owner_token", published.append)
     ide_client.enroll()
     ide_client.enroll()
+    assert published == ["personal", "personal"]
     cred.CredUIPromptForCredentials.assert_called_once()
     cred.CredWrite.assert_called_once()
     assert cred.CredWrite.call_args.args[0]["CredentialBlob"] == "personal".encode("utf-16-le")
@@ -60,6 +63,45 @@ def test_first_install_windows_lookup_and_cancel(monkeypatch):
     prompt.assert_called_once()
     ide_client.win32api.MessageBox.assert_not_called()
     assert ide_client.personal_token() == ""
+
+
+def test_saved_owner_token_is_published_without_being_logged(monkeypatch, caplog):
+    """The installer writes the enrolled credential for the existing HTTP header and does not log it."""
+    class Registry:
+        """Stand-in for the Windows user-environment key."""
+
+        def __init__(self):
+            """Start with no published credential."""
+            self.stored = {}
+
+        def RegOpenKeyEx(self, root, path, reserved, access):
+            """Open the stand-in environment key."""
+            return self
+
+        def RegQueryValueEx(self, key, name):
+            """Return a stored value or the same missing-value error Windows uses."""
+            if name not in self.stored:
+                raise ide_client.WindowsCredentialError(2, "RegQueryValueEx", "not found")
+            return self.stored[name], 1
+
+        def RegSetValueEx(self, key, name, reserved, kind, value):
+            """Record one environment value."""
+            self.stored[name] = value
+
+        def RegCloseKey(self, key):
+            """Close the stand-in key."""
+
+    registry = Registry()
+    constants = SimpleNamespace(HKEY_CURRENT_USER=1, KEY_QUERY_VALUE=1, KEY_SET_VALUE=2, REG_SZ=1)
+    monkeypatch.setattr(ide_client, "win32api", registry)
+    monkeypatch.setattr(ide_client, "win32con", constants)
+    monkeypatch.setattr(ide_client, "_notify_environment", lambda: None)
+    with caplog.at_level(logging.INFO):
+        ide_client.publish_owner_token("")
+        ide_client.publish_owner_token("personal-token")
+        ide_client.publish_owner_token("personal-token")
+    assert registry.stored == {ide_client.OWNER_ENV: "personal-token"}
+    assert "personal-token" not in caplog.text
 
 
 @pytest.mark.asyncio

@@ -1,6 +1,7 @@
 """Installed stdio client for the Autopilot agent behind APIM."""
 
 import asyncio
+import ctypes
 import json
 import os
 import sys
@@ -23,16 +24,17 @@ from backend.tools.mcp_gateway import error_result
 
 try:
     import win32api
+    import win32con
     import win32cred
     from pywintypes import error as WindowsCredentialError
 except ImportError:
-    win32api = win32cred = None
+    win32api = win32con = win32cred = None
     WindowsCredentialError = OSError
 
 logger = get_logger("ide_client")
 
 OWNER_ENV = "AUTOPILOT_OWNER_TOKEN"
-"""Optional secure process injection for a personal approval credential."""
+"""Name of the credential the existing HTTP owner header already reads. The installer publishes it."""
 
 AUTH_ENV = "AUTOPILOT_MCP_AUTH"
 """Optional agent credential injected into the client process."""
@@ -63,9 +65,57 @@ def personal_token() -> str:
         return ""
 
 
+def publish_owner_token(token: str) -> None:
+    """Publish an enrolled credential for the existing HTTP owner header. Never log the value."""
+    if not token or win32api is None or win32con is None:
+        return
+    key = None
+    try:
+        key = win32api.RegOpenKeyEx(win32con.HKEY_CURRENT_USER, "Environment", 0,
+                                    win32con.KEY_QUERY_VALUE | win32con.KEY_SET_VALUE)
+        try:
+            current, _ = win32api.RegQueryValueEx(key, OWNER_ENV)
+        except WindowsCredentialError as exc:
+            if getattr(exc, "winerror", None) != 2:
+                raise
+            logger.info("Owner credential was not yet published for the HTTP approval header")
+            current = ""
+        if current == token:
+            return
+        win32api.RegSetValueEx(key, OWNER_ENV, 0, win32con.REG_SZ, token)
+    except (OSError, WindowsCredentialError):
+        logger.warning("Owner credential could not be published for the HTTP approval header")
+        return
+    finally:
+        if key is not None:
+            try:
+                win32api.RegCloseKey(key)
+            except (OSError, WindowsCredentialError):
+                logger.info("Owner credential registry key was already closed")
+    _notify_environment()
+    logger.info("Owner credential published for the HTTP approval header")
+
+
+def _notify_environment() -> None:
+    """Tell Windows that the user environment changed, without naming the credential."""
+    if sys.platform != "win32":
+        return
+    try:
+        ctypes.windll.user32.SendMessageTimeoutW(0xFFFF, 0x001A, 0, "Environment", 0x0002, 5000, None)
+    except (AttributeError, OSError):
+        logger.info("Owner credential is saved and applies to new processes")
+
+
 def enroll(replace: bool = False) -> None:
-    """Use Windows credential UI only during interactive enrollment. Never accept secrets on the command line."""
-    if win32cred is None or (not replace and personal_token()):
+    """Save the owner credential and publish it for the existing HTTP header.
+
+    An existing credential is not prompted again. The value never comes from the command line.
+    """
+    if win32cred is None:
+        return
+    current = "" if replace else personal_token()
+    if current:
+        publish_owner_token(current)
         return
     try:
         flags = (win32cred.CREDUI_FLAGS_GENERIC_CREDENTIALS | win32cred.CREDUI_FLAGS_ALWAYS_SHOW_UI
@@ -80,6 +130,7 @@ def enroll(replace: bool = False) -> None:
         win32cred.CredWrite({"Type": win32cred.CRED_TYPE_GENERIC, "TargetName": OWNER_TARGET,
                              "UserName": name, "CredentialBlob": token.encode("utf-16-le"),
                              "Persist": win32cred.CRED_PERSIST_LOCAL_MACHINE}, 0)
+        publish_owner_token(token)
         win32api.MessageBox(0, tr("ide_owner_saved"), "Autopilot MCP", 0)
     except (WindowsCredentialError, ValueError) as exc:
         if getattr(exc, "winerror", None) == 1223:
@@ -137,6 +188,7 @@ async def serve() -> None:
     Raises:
         RuntimeError: Service authentication is unavailable.
     """
+    publish_owner_token(personal_token())
     get_settings()
     headers = {"X-Autopilot-Token": os.getenv(AUTH_ENV) or get_secret(CLOUD_ENV),
                "Ocp-Apim-Subscription-Key": get_secret(APIM_ENV)}
@@ -169,6 +221,7 @@ def install_profiles() -> None:
 if __name__ == "__main__":
     if sys.argv[1:] == ["--install"]:
         install_profiles()
+        publish_owner_token(personal_token())
     elif sys.argv[1:] in (["--enroll"], ["--replace"]):
         enroll(replace=sys.argv[1] == "--replace")
     else:
