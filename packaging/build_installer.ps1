@@ -15,7 +15,8 @@
 param(
     [string]$Python,
     [string]$Iscc,
-    [switch]$SkipInstaller
+    [switch]$SkipInstaller,
+    [switch]$Isolated
 )
 
 $ErrorActionPreference = 'Stop'
@@ -31,8 +32,15 @@ if (-not $Python) {
 $version = (Select-String -Path (Join-Path $app 'server\main.py') -Pattern '^ENGINE_VERSION = "([^"]+)"').Matches[0].Groups[1].Value
 Write-Host "Ignite Autopilot $version — building with $Python" -ForegroundColor Cyan
 
-Get-Process -Name $name -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-if (Test-Path $work) { Remove-Item $work -Recurse -Force }
+$output = Join-Path $repo 'release'
+if ($Isolated) {
+    $work = Join-Path $env:TEMP ("IgniteAutopilotBuild-" + [guid]::NewGuid())
+    $output = Join-Path $output 'MCP'
+    New-Item -ItemType Directory -Path $output -Force | Out-Null
+} else {
+    Get-Process -Name $name -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    if (Test-Path $work) { Remove-Item $work -Recurse -Force }
+}
 
 Write-Host '[1/2] PyInstaller (onedir, windowless)' -ForegroundColor Cyan
 $pyiArgs = @(
@@ -69,7 +77,7 @@ try {
 }
 $dist = Join-Path $work "dist\$name"
 $toc = Get-Content (Join-Path $work "build\$name\PYZ-00.toc") -Raw
-foreach ($module in 'server.main', 'mcp_servers.core.workspace_server', 'mcp_servers.business.documents_server', 'desktop.launcher') {
+foreach ($module in 'server.main', 'mcp_servers.core.workspace_server', 'mcp_servers.business.documents_server', 'mcp_servers.shared.ide_client', 'desktop.launcher') {
     if ($toc -notmatch [regex]::Escape("'$module'")) { throw "Build is missing $module" }
 }
 Write-Host "   app folder: $dist"
@@ -84,6 +92,6 @@ if (-not $Iscc) {
     ) | Where-Object { Test-Path $_ } | Select-Object -First 1
 }
 if (-not $Iscc) { throw 'Inno Setup 6 (ISCC.exe) not found. Install it: choco install innosetup / winget install JRSoftware.InnoSetup' }
-& $Iscc "/DSourceDir=$dist" "/DAppVersion=$version" "/O$(Join-Path $repo 'release')" (Join-Path $PSScriptRoot 'IgniteAutopilot.iss')
+& $Iscc "/DSourceDir=$dist" "/DAppVersion=$version" "/O$output" (Join-Path $PSScriptRoot 'IgniteAutopilot.iss')
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed ($LASTEXITCODE)" }
-Write-Host "Listo: $(Join-Path $repo 'release\IgniteAutopilot_Setup.exe')" -ForegroundColor Green
+Write-Host "Listo: $(Join-Path $output 'IgniteAutopilot_Setup.exe')" -ForegroundColor Green

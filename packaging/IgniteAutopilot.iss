@@ -66,6 +66,11 @@ spanish.DbtVenvStatus=Preparando el entorno dbt de conciliación
 english.DbtVenvFailed=The dbt environment could not be prepared. Reconciliation needs %LOCALAPPDATA%\IgniteAutopilot\dbt-venv. See logs\dbt-venv-install.log in that folder.
 spanish.DbtVenvFailed=No se pudo preparar el entorno dbt. La conciliación necesita %LOCALAPPDATA%\IgniteAutopilot\dbt-venv. Revisa logs\dbt-venv-install.log en esa carpeta.
 
+english.McpOwner=Configure personal approvals for Autopilot MCP
+spanish.McpOwner=Configurar aprobaciones personales para Autopilot MCP
+english.McpProfiles=Autopilot MCP - IDE settings
+spanish.McpProfiles=Autopilot MCP - Configuración para IDE
+
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: checkedonce
 Name: "autostart"; Description: "{cm:AutostartTask}"; GroupDescription: "{cm:StartupGroup}"; Flags: checkedonce
@@ -78,6 +83,8 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdi
 Source: "Install-DbtVenv.ps1"; Flags: dontcopy
 
 [Icons]
+Name: "{group}\Autopilot MCP"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--run-module mcp_servers.shared.ide_client --replace"
+Name: "{group}\{cm:McpProfiles}"; Filename: "{sys}\explorer.exe"; Parameters: """{localappdata}\IgniteAutopilot\mcp-clients"""
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
@@ -86,6 +93,8 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "IgniteAutopilotEngine"; ValueData: """{app}\{#MyAppExeName}"" --engine"; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--run-module mcp_servers.shared.ide_client --install"; Flags: runasoriginaluser waituntilterminated
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--run-module mcp_servers.shared.ide_client --enroll"; Description: "{cm:McpOwner}"; Flags: postinstall runasoriginaluser skipifsilent waituntilterminated
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent
 Filename: "https://go.microsoft.com/fwlink/p/?LinkId=2124703"; Description: "{cm:InstallWebView2}"; Flags: postinstall shellexec skipifsilent unchecked; Check: not IsWebView2RuntimeInstalled
 
