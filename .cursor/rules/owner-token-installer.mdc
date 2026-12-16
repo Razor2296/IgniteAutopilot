@@ -1,0 +1,12 @@
+---
+description: The owner approval token is enrolled by the MCP installer, never typed by the user
+alwaysApply: true
+---
+
+# Owner token (hard rule)
+
+The personal approval credential is handled only by the installed Autopilot MCP package (`mcp_servers.shared.ide_client`, installer steps `--install` and `--enroll`). That package stores it in Windows Credential Manager and publishes it for the HTTP header the client already has. The user never sets it by hand and never pastes or types it in chat.
+
+- Keep `.cursor/mcp.json` on `https://ignite-autopilot-apim.azure-api.net/autopilot/mcp/agent` with `Ocp-Apim-Subscription-Key`, `X-Autopilot-Token`, and `X-Autopilot-Owner-Token`. Do not change that URL or those headers to fix an approval.
+- Do not tell the user to create, copy, or set `AUTOPILOT_OWNER_TOKEN` in a terminal, the Environment dialog, or chat.
+- Do not print, log, or commit the credential. Key Vault keeps only its SHA-256 digest.

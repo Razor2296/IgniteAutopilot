@@ -96,7 +96,7 @@ The personal credential lives in Windows Credential Manager under `IgniteAutopil
 | Cursor / APIM | `.cursor/mcp.json` uses `AUTOPILOT_MCP_AUTH`, `AUTOPILOT_OWNER_TOKEN` and `AUTOPILOT_APIM_AUTOPILOT_KEY`. |
 | Ignite Chat / APIM URL | `docs/mcp-clients/cursor-ignite-chat.mcp.example.json` — same headers + `Ocp-Apim-Subscription-Key` ← `${env:AUTOPILOT_APIM_AUTOPILOT_KEY}` |
 
-Inject these three variables into the client process from a trusted secret store. Restart the client after configuration. Check that it discovers `decide_task` at the APIM endpoint. Do not fall back to a direct container URL. Never commit values.
+The installer publishes `AUTOPILOT_OWNER_TOKEN` from the credential saved during enrollment. Do not ask the user to set that variable or to paste the token. Inject `AUTOPILOT_MCP_AUTH` and `AUTOPILOT_APIM_AUTOPILOT_KEY` into the client process from a trusted secret store. Restart the client after installation. Check that it discovers `decide_task` at the APIM endpoint. Do not fall back to a direct container URL. Never commit values. Do not change the APIM URL or the header names to fix an approval.
 
 ## 4. Durable pending proposals
 
