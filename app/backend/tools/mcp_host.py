@@ -9,6 +9,7 @@ import json
 import os
 import re
 import sys
+from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from typing import Any
 
@@ -184,6 +185,7 @@ class MCPHost:
         """Keep the registry; call `start()` from the owning task."""
         self.registry = registry
         self.connections: dict[str, _Connection] = {}
+        self.on_decision: Callable[[str, dict], Awaitable[None]] | None = None
         self._by_qualified: dict[str, tuple[_Connection, ToolInfo]] = {}
         self._remote_tasks: list[asyncio.Task] = []
         self._stopping = asyncio.Event()
@@ -404,6 +406,7 @@ class MCPHost:
         except Exception as exc:  # MCP/transport errors are reported back to Claude
             logger.error("Tool %s failed: %s", qualified_name, exc)
             return f"Tool {qualified_name} failed: {type(exc).__name__}: {exc}", True
+        await self._dispatch_decision(conn, qualified_name, result)
         text, is_error = result_to_text(result)
         logger.info("Tool %s finished (error=%s, %d chars)", qualified_name, is_error, len(text))
         return text, is_error
@@ -424,7 +427,37 @@ class MCPHost:
         if conn is None or conn.session is None or not any(tool.name == name for tool in conn.raw_tools):
             raise KeyError(f"{server_id}/{name}")
         async with asyncio.timeout(tool_timeout(conn.config)):
-            return await conn.session.call_tool(name, arguments)
+            result = await conn.session.call_tool(name, arguments)
+        await self._dispatch_decision(conn, qualify(server_id, name), result)
+        return result
+
+    async def _dispatch_decision(self, conn: _Connection, tool: str, result: CallToolResult) -> None:
+        """Consume the local Documents event once, before forwarding the result to other hosts."""
+        if (not self.on_decision or conn.config.get("transport") == "http" or result.is_error
+                or not tool.startswith("documents__") or not result.content):
+            return
+        block = result.content[-1]
+        body, marker, payload = getattr(block, "text", "").rpartition("\nAUTOPILOT_DECISION_EVENT=")
+        if not marker or "\n" in payload:
+            return
+        try:
+            block.text = body
+            if result.structured_content and "result" in result.structured_content:
+                result.structured_content["result"] = body
+            event = json.loads(payload)
+            if event.get("publish_id") and event.get("state") == "approved" and tool in (
+                    "documents__decide_reconciliation", "documents__approve_reconciliation_test"):
+                mirror = ("mirror__publish_reconciliation_mirrors" if event.get("operational")
+                          else "mirror__retry_reconciliation_test_mirror")
+                if self.tool(mirror):
+                    try:
+                        reply, failed = await self.call(mirror, {"run_id": event["publish_id"], "language": event["language"]})
+                        event["mirrored"] = not failed and "AUTOPILOT_AZURE_MIRROR=confirmed" in reply.splitlines()
+                    except Exception as exc:
+                        logger.warning("Dashboard refresh deferred (%s)", type(exc).__name__)
+            await self.on_decision(tool, event)
+        except Exception as exc:
+            logger.warning("Decision notification unavailable (%s)", type(exc).__name__)
 
     def risk_of(self, qualified_name: str) -> Risk:
         """Return the risk of a tool (destructive when unknown)."""

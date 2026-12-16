@@ -27,6 +27,31 @@ from dbt_objects.scripts import notify_duplicate_audit
 logger = logging.getLogger(__name__)
 
 
+def test_owner_email_keeps_missing_data_separate_from_payments():
+    """Three unpaid invoices, one payment and two warnings must never become three payments."""
+    items = [{"outcome": "pending", "invoice_number": number, "currency": "PEN", "invoice_total": amount}
+             for number, amount in (("F001-000777", 1250.40), ("F001-000045", 354), ("F001-000052", 236))]
+    items.extend([{"outcome": "unidentified", "currency": "PEN", "payment_reference": "PERE26MS0420519", "payment_amount": 11.16},
+                  {"outcome": "unusable", "reason": "dbt source"}, {"outcome": "unusable", "reason": "internal path"}])
+    notice = RunNotification(module=RECONCILIATION_MODULE, decision_status="pending", operational=True, language="es",
+                             state=RunState.WAITING_APPROVAL, items=items, answer="", actions=2, failed_actions=1)
+    record = ActivityRecord(kind="run", title="Task", run_notification=notice)
+    subject, plain, body, files = render_activity(record)
+    assert "Pendiente de aprobación" in subject and not files
+    for rendered in (plain, body):
+        assert "Facturas sin pago asociado · 3 · 1,840.40 PEN" in rendered
+        assert "Pagos sin identificar · 1 · 11.16 PEN" in rendered
+        assert "Registros con datos incompletos · 2" in rendered
+        assert "dbt source" not in rendered and "internal path" not in rendered
+        assert "seguirán pendientes de pago" in rendered
+    notice.decision_status = "approved"
+    notice.state = RunState.DONE
+    notice.azure_mirror = "pending"
+    subject, plain, body, _ = render_activity(record)
+    assert "Aprobada" in subject and "parcial" not in subject.lower()
+    assert "No necesitas volver a aprobar" in body
+
+
 def test_render_activity_escapes_html():
     """Notification HTML escapes model/tool text."""
     record = ActivityRecord(kind="run", title="<script>x</script>", detail="a & b", at=datetime(2026, 11, 1, tzinfo=timezone.utc))

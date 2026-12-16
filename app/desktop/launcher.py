@@ -184,9 +184,15 @@ class DesktopBridge:
         """Long-poll run events."""
         return self._call("GET", f"/api/runs/{run_id}/events", params={"after": int(after)})
 
+    def pending_reconciliations(self) -> Any:
+        """Read saved decisions even after the original conversation ends."""
+        return self._call("GET", "/api/reconciliations/pending")
+
     def decide(self, run_id: str, call_id: str, approved: bool) -> Any:
         """Approve or deny a pending tool call."""
-        return self._call("POST", f"/api/runs/{run_id}/approvals/{call_id}", payload={"approved": bool(approved)})
+        # A saved proposal verifies the workbook and waits for publication before replying.
+        timeout = module_value("mcp_host", "tool_call_timeout_seconds") if run_id.startswith("proposal_") else REQUEST_TIMEOUT_SECONDS
+        return self._call("POST", f"/api/runs/{run_id}/approvals/{call_id}", payload={"approved": bool(approved)}, timeout=timeout)
 
     def cancel(self, run_id: str) -> Any:
         """Cancel a run."""

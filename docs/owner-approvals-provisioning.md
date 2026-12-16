@@ -10,6 +10,20 @@ Cursor, Ignite Chat and Autopilot share one owner-approval path for `decide_task
 
 Fail closed: without a valid owner credential mapped in Key Vault, hosted `decide_task` is rejected.
 
+### Operational and test proposals
+
+Open **Conciliaciones pendientes** in the desktop sidebar to review the amounts, references and outcome for each saved proposal. Check whether it is operational or a test. Approving an operational proposal records the matched payments, leaves unpaid invoices open and queues the dashboard. Rejecting it leaves the settlements and dashboard unchanged. A test never writes operational settlements.
+
+Apply the updated flow schema before running on a shared database. Both clients need the same proposal store. When the workbook originates on another node, the deciding node needs access to the verified recovery copy in the private MCP upload container. Offline proposals remain on their originating desktop. Previously completed runs are historical records and do not require retroactive approval.
+
+### Decision handling
+
+For a saved proposal, use `reconciliation_status` to identify the selected invoices and date. Pass the exact `pending_decision` pair to `decide_task` with the owner's explicit boolean choice. A desktop proposal card uses the same saved reference. For an operational recommendation, select one entry from `pending_decisions` and include the owner's reason. This records advice only. Existing operational settlements stay unchanged.
+
+If a client accidentally sends a decision through `start_task`, follow `decision_redirect` from `get_task`. Recheck the selected proposal and use `decide_task` once. A task ending, timing out or being cancelled cannot establish a business decision. On a stale card or lost response, reread status before reporting the result.
+
+Reconciliation email follows saved transitions only. A new proposal or actionable review sends a pending notice. A recorded approval or rejection sends the corresponding outcome. Only an approved test can include the verified workbook. Processing failures, retries and dashboard updates remain in activity. Delivery uses the existing activity email settings.
+
 ## 1. Key Vault — `AUTOPILOT-APPROVAL-OWNERS`
 
 Shape: JSON `{ "alias": "<lowercase SHA-256 hex of the exact credential text>", ... }`.

@@ -6,6 +6,7 @@ import re
 import smtplib
 import ssl
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from email.message import EmailMessage
 from pathlib import Path
 
@@ -520,6 +521,46 @@ def documents_block_html(language: str, documents: list[str], theme: dict[str, s
     )
 
 
+def decision_detail(notice: RunNotification, language: str, theme: dict[str, str]) -> tuple[str, str]:
+    """Group movements by their stored outcome and currency. Keep data-quality issues separate."""
+    lines, blocks = [], []
+    labels = {"matched": "run_email_doc_badge_matched" if notice.decision_status == "approved" else "decision_proposed",
+              "review": "decision_verify", "pending": "decision_unpaid", "unidentified": "decision_unidentified"}
+    for outcome, label in labels.items():
+        rows = [item for item in notice.items if item.get("outcome") == outcome]
+        if not rows:
+            continue
+        totals: dict[str, Decimal] = {}
+        details = []
+        for row in rows:
+            currency = str(row.get("currency") or "")
+            raw = row.get("invoice_total") if row.get("invoice_total") is not None else row.get("payment_amount")
+            amount = ""
+            try:
+                number = Decimal(str(raw))
+                if number.is_finite():
+                    amount = f"{number:,.2f} {currency}".strip()
+                    if currency:
+                        totals[currency] = totals.get(currency, Decimal(0)) + number
+            except InvalidOperation:
+                logger.debug("No numeric amount in reconciliation item")
+            details.append(" · ".join(str(value) for value in (
+                row.get("invoice_number"), amount, row.get("payment_reference"), row.get("payment_date")) if value))
+        heading = " · ".join([tr_language(language, label), str(len(rows)),
+                              *(f"{value:,.2f} {key}" for key, value in sorted(totals.items()))])
+        lines.extend([heading, *details])
+        blocks.append(f"<strong style='color:{theme['text']}'>{html.escape(heading)}</strong>"
+                      + "".join(f"<div style='padding:6px 0'>{html.escape(line)}</div>" for line in details if line))
+    missing = sum(item.get("outcome") == "unusable" for item in notice.items)
+    if missing:
+        warning = tr_language(language, "decision_missing", count=missing)
+        lines.append(warning)
+        blocks.append(html.escape(warning))
+    body = "".join(f"<tr><td style='padding:8px 32px 16px;color:{theme['paragraph']};font-size:14px'>{block}</td></tr>"
+                   for block in blocks)
+    return body, "\n".join(lines)
+
+
 def render_run(notification: RunNotification, when: str, attachment_links: list[str] | None = None,
                ) -> tuple[str, str, str, list[Path]]:
     """Render a compact subject and the module-specific run email (general or reconciliation)."""
@@ -529,18 +570,19 @@ def render_run(notification: RunNotification, when: str, attachment_links: list[
     module_config = email_module_config(module)
     kpi_keys = tuple(module_config.get("kpi_keys") or KPI_METRIC_KEYS)
     is_reconciliation = module == RECONCILIATION_MODULE
-    files = attachable_files(notification.files) if is_reconciliation else []
+    decision = notification.decision_status if is_reconciliation else None
+    files = attachable_files(notification.files) if is_reconciliation and decision in (None, "approved") else []
     links = attachment_links or [path.as_uri() for path in files]
     state = notification.state.value
     answer = notification.answer
     diagnostic = not is_reconciliation and bool(re.search(module_value("notifier", "mirror_log_pattern"), answer or ""))
     if diagnostic:
         answer = tr_language(language, "run_email_sync_diagnostic")
-    if is_reconciliation and state == "done" and (notification.azure_mirror == "pending" or notification.pending_steps):
+    if is_reconciliation and not decision and state == "done" and (notification.azure_mirror == "pending" or notification.pending_steps):
         state = "partial"
     if not is_reconciliation and state == "done" and notification.failed_actions:
         state = "with_errors"
-    status = tr_language(language, f"run_email_{state}")
+    status = tr_language(language, f"decision_{decision}" if decision else f"run_email_{state}")
     title = process_title(language, module)
     dated = process_datetime_label(language, when)
     batch_chip = (
@@ -555,7 +597,23 @@ def render_run(notification: RunNotification, when: str, attachment_links: list[
     actions = tr_language(language, "run_email_actions", count=notification.actions)
     if notification.failed_actions:
         actions += " · " + tr_language(language, "run_email_failed_actions", count=notification.failed_actions)
-    if is_reconciliation:
+    if decision:
+        title = tr_language(language, "decision_live" if notification.operational else
+                            "decision_review" if notification.advisory else "decision_test")
+        message = "review" if notification.advisory and decision != "pending" else decision
+        paragraph = tr_language(language, f"decision_{message}_text")
+        documents_block, plain_documents = decision_detail(notification, language, theme)
+        if decision == "pending" and any(item.get("outcome") == "pending" for item in notification.items) and not any(
+                item.get("outcome") in ("matched", "review") for item in notification.items):
+            paragraph = tr_language(language, "decision_no_match") + " " + paragraph
+        if decision == "approved" and notification.azure_mirror in ("confirmed", "pending"):
+            paragraph += " " + tr_language(language, "decision_dashboard_" + notification.azure_mirror)
+        if notification.documents and not plain_documents:
+            paragraph += " " + tr_language(language, "decision_invoices") + " · " + ", ".join(notification.documents)
+        result_block = ""
+        attachment_block = attachment_block_html(language, files, theme, links)
+        metrics = {}
+    elif is_reconciliation:
         metrics = dict(notification.metrics)
         paragraph = summary_paragraph(language, metrics, notification.summary)
         if "neon" in notification.pending_steps:
@@ -586,6 +644,8 @@ def render_run(notification: RunNotification, when: str, attachment_links: list[
         result_block = result_block_html(language, answer, theme)
         plain_documents = ""
     subject_bits = [title]
+    if decision:
+        subject_bits.append(status)
     if state == "partial" or diagnostic:
         subject_bits.insert(0, tr_language(language, "run_email_sync_subject") if diagnostic else status)
     if is_reconciliation and notification.batch_id:
@@ -600,7 +660,8 @@ def render_run(notification: RunNotification, when: str, attachment_links: list[
         plain_parts.extend([tr_language(language, "run_email_documents_label"), plain_documents, ""])
     if not is_reconciliation and answer:
         plain_parts.extend([tr_language(language, "run_email_result_label"), answer, ""])
-    plain_parts.extend([request_label, task, "", actions, history])
+    if not decision:
+        plain_parts.extend([request_label, task, "", actions, history])
     plain = "\n".join(plain_parts)
     if files:
         plain += "\n" + tr_language(language, "run_email_attachments_plain", names=", ".join(path.name for path in files))
@@ -614,7 +675,11 @@ def render_run(notification: RunNotification, when: str, attachment_links: list[
         actions=html.escape(actions), history=html.escape(history),
         summary_block=summary_block_html(language, metrics, paragraph, theme, kpi_keys),
         documents_block=documents_block, result_block=result_block, attachment_block=attachment_block,
-        status_pill=html.escape(tr_language(language, STATUS_PILL_KEYS.get(state, "run_email_status_done"))),
+        status_pill=html.escape(status if decision else tr_language(language, STATUS_PILL_KEYS.get(state, "run_email_status_done"))),
+        activity_footer="" if decision else (
+            f"<strong style='color:{theme['text']}'>{html.escape(request_label)}:</strong> {html.escape(task)}<br>"
+            f"{html.escape(actions)}<br>{html.escape(history)}"
+        ),
         status_pill_fg=theme[fg_key], status_pill_bg=theme[bg_key],
         footer_note=html.escape(tr_language(language, "run_email_footer_note", brand=BRAND_NAME)),
         **theme,
@@ -708,6 +773,9 @@ class EmailNotifier:
 
     async def notify(self, record: ActivityRecord) -> bool:
         """Email an activity record to the user with downloadable report attachments."""
+        notice = record.run_notification
+        if notice and resolve_email_module(notice) == RECONCILIATION_MODULE and not notice.decision_status:
+            return False
         files = attachable_files(record.run_notification.files if record.run_notification else [])
         links = [f"cid:{attachment_cid(index)}" for index, _path in enumerate(files)]
         subject, plain, html_body, files = render_activity(record, attachment_links=links or None)

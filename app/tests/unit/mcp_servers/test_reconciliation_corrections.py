@@ -197,13 +197,10 @@ async def test_single_invoice_rerun_does_not_record_unrelated_payments(tmp_path,
     assert [(m["outcome"], m["invoice_document_id"]) for m in matches] == [("pending", invoice_id)]
     assert completed == [invoice_id]
     close.assert_not_called()
-    if cloud:
-        assert [call[0] for call in events.mock_calls] == ["save", "mirror"]
-        events.mirror.assert_called_once_with(conn, run_id="correction-run")
-        assert "AUTOPILOT_AZURE_MIRROR=confirmed" in summary
-    else:
-        events.mirror.assert_not_called()
-        assert "AUTOPILOT_AZURE_MIRROR=pending" in summary
+    assert [call[0] for call in events.mock_calls] == ["save"]
+    events.mirror.assert_not_called()
+    assert "AUTOPILOT_AWAITING_APPROVAL=true" in summary
+    assert "AUTOPILOT_AZURE_MIRROR=" not in summary
 
 
 def test_save_run_supersedes_old_outcomes_before_inserting_new_ones(monkeypatch):

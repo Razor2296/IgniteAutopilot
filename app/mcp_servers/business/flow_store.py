@@ -112,6 +112,7 @@ def start_reconciliation_test(run_id: str, label: str, payment_sources: list[str
             """select status, matched, review, pending, unidentified, report_ready,
                       summary::jsonb->>'input_fingerprint' as fingerprint,
                       summary::jsonb->>'owner_decision' as owner_decision,
+                      coalesce(summary::jsonb->>'approval_call', id::text) as approval_call,
                       coalesce(summary::jsonb->>'awaiting_owner', '') as awaiting_owner
                from ignite_flow.reconciliation_runs where id = %s and es_prueba for update""",
             (run_id,),
@@ -125,7 +126,7 @@ def start_reconciliation_test(run_id: str, label: str, payment_sources: list[str
 
 
 def stage_reconciliation_test(run_id: str, outcomes: list[dict[str, Any]], invoice_inputs: list[dict[str, Any]],
-                              report_path: str, *, artifact: dict[str, str] | None = None) -> None:
+                              report_path: str, *, artifact: dict[str, str] | None = None) -> str:
     """Hold a finished proposal until the owner approves. The workbook stays unreleased and unpublished.
 
     Raises:
@@ -144,12 +145,14 @@ def stage_reconciliation_test(run_id: str, outcomes: list[dict[str, Any]], invoi
                        'approval_call', gen_random_uuid(), 'artifact', %(artifact)s::jsonb,
                        'invoice_inputs', %(invoice_inputs)s::jsonb, 'outcomes', %(outcomes)s::jsonb))::text
                where id = %(run_id)s and product = 'autopilot' and es_prueba and status = 'waiting'
-                 and coalesce(summary::jsonb->>'awaiting_owner', '') <> 'true'""",
+                 and coalesce(summary::jsonb->>'awaiting_owner', '') <> 'true'
+               returning summary::jsonb->>'approval_call' as approval_call""",
             {**counts, "run_id": run_id, "report_path": report_path, "artifact": Jsonb(artifact or {}),
              "invoice_inputs": Jsonb(invoice_inputs, dumps=to_json), "outcomes": Jsonb(outcomes, dumps=to_json)},
         )
         if cursor.rowcount != 1:
             raise RuntimeError("Reconciliation test is missing or already finished.")
+        return cursor.fetchone()["approval_call"]
 
 
 def staged_reconciliation_test(run_id: str) -> dict[str, Any] | None:
@@ -590,6 +593,8 @@ def pending_batch_id(conn: psycopg.Connection, preferred: str | None = None, *, 
     if preferred:
         requested = conn.execute(
             """select b.id from ignite_flow.batches b where b.id = %s
+               and not exists (select 1 from ignite_flow.reconciliation_runs r where r.batch_id=b.id
+                               and r.product='autopilot' and r.owner_proposal is not null and r.status='waiting')
                and exists (select 1 from ignite_flow.documents d where d.batch_id=b.id
                            and d.status in ('received', 'failed', 'extracted'))""",
             (preferred,),
@@ -597,7 +602,9 @@ def pending_batch_id(conn: psycopg.Connection, preferred: str | None = None, *, 
         return str(requested["id"]) if requested else None
     row = conn.execute(
         """select b.id from ignite_flow.batches b
-           where ((not %(ready)s and exists (select 1 from ignite_flow.documents d where d.batch_id=b.id
+           where not exists (select 1 from ignite_flow.reconciliation_runs r where r.batch_id=b.id
+                             and r.product='autopilot' and r.owner_proposal is not null and r.status <> 'done')
+             and ((not %(ready)s and exists (select 1 from ignite_flow.documents d where d.batch_id=b.id
                          and d.status in ('received', 'failed', 'extracted')))
                or (%(ready)s and exists (select 1 from ignite_flow.documents d
                     join ignite_flow.extractions x on x.document_id = d.id
@@ -678,7 +685,72 @@ def save_run(conn: psycopg.Connection, run: dict[str, Any], source_ids: list[str
              completed_document_ids: list[str] | None = None) -> str:
     """Store a reconciliation run, the sources it used and every outcome row; returns the run id."""
     with conn.transaction():
+        if run.get("owner_proposal"):
+            proposal = {**run["owner_proposal"], "matches": matches, "sources": source_ids,
+                        "documents": completed_document_ids, "run": {k: v for k, v in run.items() if k != "owner_proposal"}}
+            row = conn.execute(
+                """insert into ignite_flow.reconciliation_runs
+                   (batch_id, product, status, matched, review, pending, unidentified, report_ready, azure_mirror_pending,
+                    owner_proposal, es_prueba)
+                   values (%s, 'autopilot', 'waiting', %s, %s, %s, %s, false, false, %s, false) returning id""",
+                (run.get("batch_id"), run["matched"], run["review"], run["pending"], run["unidentified"],
+                 Jsonb(proposal, dumps=to_json)),
+            ).fetchone()
+            return str(row["id"])
         return _insert_run(conn, run, source_ids, matches, completed_document_ids)
+
+
+def decide_operational(conn: psycopg.Connection, run_id: str, call_id: str, approved: bool,
+                       actor: str, reason: str, verify: Any) -> dict:
+    """Claim one saved proposal, recheck its evidence and atomically apply the owner's choice.
+
+    Raises:
+        RuntimeError: The decision was already made or the supporting records changed.
+        psycopg.Error: The transaction could not be committed.
+    """
+    with conn.transaction():
+        row = conn.execute(
+            """select owner_proposal from ignite_flow.reconciliation_runs
+               where id=%s and product='autopilot' and not es_prueba and status='waiting'
+                 and owner_proposal->>'approval_call'=%s for update""", (run_id, call_id),
+        ).fetchone()
+        if not row:
+            raise RuntimeError("No pending proposal")
+        proposal = row["owner_proposal"]
+        run = proposal["run"]
+        if approved:
+            run["report_path"] = verify(run["report_path"], proposal["artifact"])
+            conn.execute("select pg_advisory_xact_lock(hashtext('ignite_flow.owner_decision'))")
+            for document, revision in sorted(proposal.get("revisions", {}).items()):
+                if revision:
+                    current = conn.execute(
+                        """select md5(jsonb_build_array(ignite_extraction_id, rows)::text) as revision
+                           from ignite_flow.extractions where document_id=%s for share""", (document,),
+                    ).fetchone()
+                    if not current or current["revision"] != revision:
+                        raise RuntimeError("The document changed after review")
+            matches = proposal["matches"]
+            invoices = [m["invoice_identity"] for m in matches if m.get("invoice_identity")]
+            payments = [m["payment_identity"] for m in matches if m.get("payment_identity")]
+            excluded = run.get("invoice_document_ids") if run.get("supersede_invoice_document_id") else None
+            if any(matched_identities(conn, invoices, payments, invoice_document_ids=excluded)):
+                raise RuntimeError("A settlement was already confirmed")
+            _apply_outcomes(conn, run_id, run, proposal["sources"], matches, proposal["documents"])
+            if run.get("batch_id") and not run.get("supersede_invoice_document_id"):
+                close_batch(conn, run["batch_id"], "reconciled")
+        conn.execute(
+            """update ignite_flow.reconciliation_runs set finished_at=now(), status=%s, report_ready=%s,
+               azure_mirror_pending=%s, report_path=%s, summary=%s, source_snapshots=%s, foundry_reviews=%s,
+               owner_proposal=(owner_proposal - 'artifact' - 'run' - 'matches' - 'sources' - 'documents') ||
+                  jsonb_build_object('owner_decision', %s::text, 'owner_actor', %s::text,
+                                     'owner_reason', %s::text, 'decided_at', now())
+               where id=%s""",
+            ("done" if approved else "failed", approved, approved, run["report_path"] if approved else "",
+             run["summary"] if approved else "", Jsonb(run.get("source_snapshots", {})),
+             Jsonb(run.get("foundry_reviews", {}) if approved else {}), "approve" if approved else "reject",
+             actor, reason, run_id),
+        )
+        return proposal
 
 
 def _insert_run(conn: psycopg.Connection, run: dict[str, Any], source_ids: list[str], matches: list[dict[str, Any]],
@@ -698,6 +770,12 @@ def _insert_run(conn: psycopg.Connection, run: dict[str, Any], source_ids: list[
          "foundry_reviews": Jsonb(run.get("foundry_reviews", {}))},
     ).fetchone()
     run_id = str(row["id"])
+    return _apply_outcomes(conn, run_id, run, source_ids, matches, completed_document_ids)
+
+
+def _apply_outcomes(conn: psycopg.Connection, run_id: str, run: dict, source_ids: list[str],
+                    matches: list[dict], completed_document_ids: list[str] | None) -> str:
+    """Apply supersession checks, source links and confirmed outcomes in the caller's transaction."""
     invoice_document_id = run.get("supersede_invoice_document_id")
     if invoice_document_id and run.get("status") == "done":
         if not any(match.get("invoice_document_id") == invoice_document_id for match in matches):
@@ -889,16 +967,26 @@ def reconciliation_history(conn: psycopg.Connection, reconciliation_id: str | No
         """select id, batch_id, started_at, finished_at, status, matched, review,
                   pending, unidentified, report_ready, es_prueba as is_test, azure_mirror_pending,
                   replace(report_path, chr(92), '/') as report_path,
-                  case when es_prueba then nullif(summary, '')::jsonb->>'owner_decision' end as owner_decision,
+                  case when es_prueba then nullif(summary, '')::jsonb->>'owner_decision'
+                       else owner_proposal->>'owner_decision' end as owner_decision,
+                  case when es_prueba then nullif(summary, '')::jsonb->'outcomes'
+                       else owner_proposal->'items' end as decision_items,
                   case when es_prueba and status = 'waiting' then
                       case when summary::jsonb->>'awaiting_owner' = 'true'
                            then coalesce(summary::jsonb->>'approval_call', id::text) end
-                  end as approval_call,
+                  when not es_prueba and status='waiting' then owner_proposal->>'approval_call'
+                  end as approval_call, outstanding.cases as review_cases,
                   case when es_prueba and %s::uuid is not null
                        then nullif(summary, '')::jsonb->'invoice_inputs' end as invoice_inputs
            from ignite_flow.reconciliation_runs
+           left join lateral (
+               select jsonb_object_agg(key, value) as cases
+               from jsonb_each(foundry_reviews)
+               where not es_prueba and status = 'done' and report_ready and value->'decision' is null
+           ) outstanding on true
            where product = 'autopilot' and (%s::uuid is null or id = %s::uuid)
-             and (not %s or case when es_prueba and status = 'waiting'
+             and (not %s or outstanding.cases is not null or (status='waiting' and owner_proposal is not null)
+                  or case when es_prueba and status = 'waiting'
                                  then summary::jsonb->>'awaiting_owner' = 'true' else false end)
            order by started_at desc, id desc limit %s""",
         (reconciliation_id, reconciliation_id, reconciliation_id, pending_only, limit),
@@ -919,7 +1007,8 @@ def reconciliation_reviews(conn: psycopg.Connection, run_id: str) -> dict[str, A
     return row["foundry_reviews"] if row else None
 
 
-def record_review_decision(conn: psycopg.Connection, run_id: str, case_id: str, decision: str, reason: str) -> bool:
+def record_review_decision(conn: psycopg.Connection, run_id: str, case_id: str, decision: str, reason: str,
+                           actor: str = "desktop") -> bool:
     """Write exactly one human decision per case without changing reconciliation or mirror state.
 
     Raises:
@@ -928,11 +1017,11 @@ def record_review_decision(conn: psycopg.Connection, run_id: str, case_id: str, 
     row = conn.execute(
         """update ignite_flow.reconciliation_runs
            set foundry_reviews = jsonb_set(foundry_reviews, array[%s::text, 'decision'],
-               jsonb_build_object('value', %s::text, 'reason', %s::text, 'decided_at', now()), true)
+               jsonb_build_object('value', %s::text, 'reason', %s::text, 'actor', %s::text, 'decided_at', now()), true)
            where id = %s and product = 'autopilot' and status = 'done' and report_ready and not es_prueba
              and foundry_reviews ? %s and foundry_reviews->%s::text->'decision' is null
            returning id""",
-        (case_id, decision, reason, run_id, case_id, case_id),
+        (case_id, decision, reason, actor, run_id, case_id, case_id),
     ).fetchone()
     return row is not None
 

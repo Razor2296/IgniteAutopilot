@@ -1,4 +1,10 @@
 * { box-sizing: border-box; }
+#proposal-list { width: min(660px, 92vw); max-height: 82vh; overflow: auto; border-radius: 16px;
+    background: var(--panel-bg); color: var(--text); border: 1px solid var(--border); padding: 20px; }
+#proposal-list::backdrop { background: rgba(0,0,0,.55); }
+#proposal-cards .approval { margin: 16px 0; max-width: 100%; width: 100%; }
+#proposal-cards .approval-row { display: block; overflow-wrap: anywhere; }
+#proposal-cards .approval-tech { display: none; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: var(--font); font-size: 14px; }
 button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
 svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }

@@ -714,7 +714,8 @@ def test_persisted_proposal_is_decided_once(reconciliation_dsn, monkeypatch, cho
             flow_store.ensure_schema(database)
             monkeypatch.setattr(flow_store, "connect", lambda: nullcontext(database))
             flow_store.start_reconciliation_test(run_id, "Test", [], "hash")
-            flow_store.stage_reconciliation_test(run_id, [], [], "report.xlsx")
+            approval_call = flow_store.stage_reconciliation_test(run_id, [], [], "report.xlsx")
+            assert str(uuid.UUID(approval_call)) == approval_call
             row = flow_store.reconciliation_history(database, run_id, 1)[0]
             assert row["approval_call"] and not row["report_ready"]
             assert flow_store.reconciliation_history(database, run_id, 1, pending_only=True)
@@ -739,6 +740,68 @@ def test_persisted_proposal_is_decided_once(reconciliation_dsn, monkeypatch, cho
             audit = database.execute("select summary::jsonb as details from ignite_flow.reconciliation_runs where id = %s",
                                      (run_id,)).fetchone()["details"]
             assert audit["owner_actor"] == "reviewer" and audit["owner_reason"] == "Checked" and audit["decided_at"]
+        finally:
+            database.rollback()
+
+
+def test_cross_node_draft_uses_confined_blob_copy(tmp_path, monkeypatch):
+    """Another operating system's path cannot be used as a local destination for the verified copy."""
+    monkeypatch.setattr(documents_server, "autopilot_folder", lambda *args: tmp_path)
+    key = str(uuid.uuid4())
+    path = documents_server.proposal_report_path("other-host/report.xlsx", {"key": key, "sha256": "digest"})
+    assert path == tmp_path / f"Reconciliation_{key}.xlsx"
+
+
+@pytest.mark.parametrize("approved", [True, False])
+def test_live_proposal_decision_is_atomic(reconciliation_dsn, approved):
+    """A draft has no settlement, report or mirror entry until an owner accepts the exact proposal."""
+    with psycopg.connect(reconciliation_dsn, row_factory=dict_row) as db:
+        try:
+            flow_store.ensure_schema(db)
+            call_id = str(uuid.uuid4())
+            item = {"invoice_number": "INV-2", "outcome": "matched", "invoice_total": 45, "payment_amount": 45}
+            proposal = {"approval_call": call_id, "items": [item], "artifact": {"sha256": "digest"}}
+            run = {"matched": 1, "review": 0, "pending": 0, "unidentified": 0, "summary": "draft",
+                   "report_path": "draft.xlsx", "owner_proposal": proposal}
+            reference = flow_store.save_run(db, run, [], [item])
+            row, = flow_store.reconciliation_history(db, reference, 1, pending_only=True)
+            assert not row["is_test"] and not row["report_ready"] and not row["azure_mirror_pending"]
+            assert row["approval_call"] == call_id and row["decision_items"] == [item]
+            verify = Mock(return_value="draft.xlsx")
+            with pytest.raises(RuntimeError):
+                flow_store.decide_operational(db, reference, "wrong", True, "owner", "Wrong", verify)
+            assert not db.execute("select 1 from ignite_flow.reconciliation_matches where run_id=%s", (reference,)).fetchone()
+            flow_store.decide_operational(db, reference, call_id, approved, "owner", "Checked", verify)
+            row, = flow_store.reconciliation_history(db, reference, 1)
+            assert row["report_ready"] is approved and row["azure_mirror_pending"] is approved
+            assert row["owner_decision"] == ("approve" if approved else "reject")
+            assert verify.call_count == int(approved)
+            assert bool(db.execute("select 1 from ignite_flow.reconciliation_matches where run_id=%s", (reference,)).fetchone()) is approved
+            with pytest.raises(RuntimeError):
+                flow_store.decide_operational(db, reference, call_id, not approved, "other", "Duplicate", verify)
+        finally:
+            db.rollback()
+
+
+def test_operational_review_only_lists_undecided_cases(reconciliation_dsn):
+    """Record advice once and leave operational totals unchanged."""
+    run_id = str(uuid.uuid4())
+    with psycopg.connect(reconciliation_dsn, row_factory=dict_row) as database:
+        try:
+            flow_store.ensure_schema(database)
+            database.execute(
+                """insert into ignite_flow.reconciliation_runs
+                   (id, product, status, es_prueba, report_ready, matched, foundry_reviews)
+                   values (%s, 'autopilot', 'done', false, true, 3, %s::jsonb)""",
+                (run_id, json.dumps({"case-1": {"invoice_number": "INV-1"}})),
+            )
+            row, = flow_store.reconciliation_history(database, run_id, 1, pending_only=True)
+            assert list(row["review_cases"]) == ["case-1"]
+            assert flow_store.record_review_decision(database, run_id, "case-1", "reject", "Mismatch", "owner")
+            assert not flow_store.record_review_decision(database, run_id, "case-1", "approve", "Duplicate")
+            assert not flow_store.reconciliation_history(database, run_id, 1, pending_only=True)
+            assert flow_store.reconciliation_reviews(database, run_id)["case-1"]["decision"]["actor"] == "owner"
+            assert flow_store.reconciliation_history(database, run_id, 1)[0]["matched"] == 3
         finally:
             database.rollback()
 

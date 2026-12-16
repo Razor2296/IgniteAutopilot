@@ -1,5 +1,6 @@
 """Documents MCP server with Ignite API and Gemini mocked: ledger cache, reconciliation report, contracts, inbox."""
 
+import json
 import logging
 from datetime import date, timedelta
 from unittest.mock import MagicMock, Mock
@@ -161,6 +162,19 @@ async def test_extractions_preserve_documents_from_another_ledger_snapshot(env):
     assert latest["manual_settlements"]["invoices"] == ["prior"]
 
 
+async def approve_draft(summary):
+    """Explicitly accept the synthetic offline draft before exercising settlement deduplication."""
+    markers = dict(line.split("=", 1) for line in summary.splitlines() if line.startswith("AUTOPILOT_"))
+    reference = markers["AUTOPILOT_RECONCILIATION_ID"]
+    row, = json.loads(await docs.reconciliation_status(reference, pending_only=True))
+    assert row["pending_decision"]["call_id"] == markers["AUTOPILOT_APPROVAL_CALL"]
+    assert not row["report_ready"] and not row["report_name"]
+    result = await docs.decide_reconciliation(reference, row["approval_call"], "approve", "Reviewed")
+    assert "approved" in result
+    with pytest.raises(ToolError):
+        await docs.decide_reconciliation(reference, row["approval_call"], "reject", "Repeated")
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("invoice_first", [True, False])
 async def test_reconciliation_matches_counterpart_arriving_in_later_batch(env, invoice_first, reconciliation_sql):
@@ -184,7 +198,9 @@ async def test_reconciliation_matches_counterpart_arriving_in_later_batch(env, i
     finally:
         book.close()
 
-    assert "1 matched" in await docs.reconcile_payments(**second_args)
+    proposed = await docs.reconcile_payments(**second_args)
+    assert "1 matched" in proposed
+    await approve_draft(proposed)
     assert len(calls) == 2
     assert len(list((ws / "Reportes").glob("Reconciliation_*.xlsx"))) == 2
     assert "1 matched" not in await docs.reconcile_payments(**second_args)
@@ -203,6 +219,7 @@ async def test_reconcile_payments_writes_excel_report(env, reconciliation_sql):
     assert book.sheetnames == ["Executive summary", "Matched", "Review", "Pending invoices", "Unidentified payments", "Criteria"]
     assert book["Matched"]["A2"].value == "F001-123" and book["Matched"]["I1"].value == "Score" and isinstance(book["Matched"]["I2"].value, int)
     book.close()
+    await approve_draft(text)
     spanish = await docs.reconcile_payments(language="es")
     assert "0 conciliadas" in spanish and "0 facturas pendientes" in spanish and "0 pagos sin identificar" in spanish
     book = openpyxl.load_workbook(next((ws / "Reportes").glob("Conciliacion_*.xlsx")))
@@ -323,7 +340,10 @@ async def test_manual_reconciliation_skips_confirmed_items_after_reexport(env, m
     invoice, payment = ws / "factura.pdf", ws / "estado de cuenta.pdf"
     invoice.write_bytes(b"first invoice export")
     payment.write_bytes(b"first statement export")
-    assert "1 matched" in await docs.reconcile_payments([str(invoice)], [str(payment)], str(ws / "first.xlsx"))
+    draft = await docs.reconcile_payments([str(invoice)], [str(payment)], str(ws / "first.xlsx"))
+    assert "1 matched" in draft
+    assert not docs.load_ledger().get("manual_settlements")
+    await approve_draft(draft)
 
     invoice.write_bytes(b"new invoice export")
     payment.write_bytes(b"new statement export")

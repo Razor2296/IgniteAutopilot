@@ -6,12 +6,13 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from backend.core.i18n import current_language
 from backend.core.logging_setup import get_logger
 from backend.core.module_config import module_value
 from backend.core.paths import data_dir
-from backend.core.schemas import ActivityRecord
+from backend.core.schemas import ActivityRecord, RunNotification, RunState
 from backend.core.settings import get_settings
-from backend.integrations.notifier import EmailNotifier
+from backend.integrations.notifier import RECONCILIATION_MODULE, EmailNotifier
 from backend.tools.memory import MemoryStore
 
 logger = get_logger("activity")
@@ -37,6 +38,31 @@ class ActivityLog:
         except sqlite3.Error as exc:
             logger.error("Activity DB init failed at %s: %s", self.db_path, exc)
             raise
+
+    async def record_decision(self, tool: str, event: dict) -> None:
+        """Notify only for a saved proposal, review request or explicit owner decision."""
+        pending = event["state"] == "pending"
+        review = event["review"]
+        if pending:
+            if tool not in ("documents__reconcile_payments", "documents__reconcile_flow", "documents__reconcile_pending",
+                            "documents__payment_flow_pass"):
+                return
+        elif event.get("operational"):
+            if tool != "documents__decide_reconciliation":
+                return
+        elif tool != ("documents__record_reconciliation_review" if review else "documents__approve_reconciliation_test"):
+            return
+        report = event.get("report")
+        notice = RunNotification(
+            state=RunState.WAITING_APPROVAL if pending else RunState.DONE, module=RECONCILIATION_MODULE,
+            decision_status=event["state"], language=current_language(), advisory=review,
+            answer="", actions=0, failed_actions=0, documents=event["invoices"],
+            operational=event.get("operational", False), items=event.get("items", []),
+            azure_mirror="" if event.get("mirrored") is None else ("confirmed" if event["mirrored"] else "pending"),
+            files=[report] if report and not review and event["state"] == "approved" else [],
+        )
+        await self.record(ActivityRecord(kind="run", title=f"{tool} · {notice.decision_status}",
+                                         run_notification=notice), remember=False)
 
     def _insert(self, record: ActivityRecord) -> int:
         """Persist a record and return its id."""

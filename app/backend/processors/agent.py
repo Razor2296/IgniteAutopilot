@@ -4,6 +4,7 @@ import json
 import platform
 import re
 import time
+import uuid
 from datetime import datetime
 from textwrap import shorten
 from typing import Any, Callable
@@ -157,6 +158,8 @@ def split_plain_summary(arguments: dict[str, Any], risk: Risk, schema: dict[str,
 
 def approval_label(gated: bool, approve_for_me: bool, risk: Risk, status: str) -> str:
     """Describe how an action was authorized: automatic, by the user, by 'Aprobar por mí', or denied."""
+    if status == "redirected":
+        return tr("decision_pending")
     if status == "denied":
         return tr("approval_denied")
     if gated:
@@ -313,9 +316,11 @@ class AgentRunner:
         info = self.host.tool(name)
         risk = self.host.risk_of(name)
         arguments, summary = split_plain_summary(block.get("input") or {}, risk, info.input_schema if info else {})
-        if name == TEST_DECISION_TOOL:
+        if name in OWNER_DECISION_TOOLS:
             arguments.pop("actor", None)
-        gated = name in OWNER_DECISION_TOOLS or needs_approval(risk, request.approve_for_me)
+        release = name in (TEST_DECISION_TOOL, "documents__decide_reconciliation") and arguments.get("decision") == "approve"
+        redirect = request._from_mcp and name in OWNER_DECISION_TOOLS and name in RECONCILIATION_TOOLS
+        gated = not redirect and (name in OWNER_DECISION_TOOLS or needs_approval(risk, request.approve_for_me))
         started = time.monotonic()
         run.emit(
             EventType.TOOL_CALL, call_id=call_id, name=name, server=info.server if info else "?",
@@ -323,32 +328,45 @@ class AgentRunner:
         )
         status = "ok"
         approved = False
-        if gated:
+        decision_data = {}
+        if redirect:
+            # Free-form task text never authorizes a decision. Return control to the authenticated client.
+            status = "redirected"
+            decision_data["decision_redirect"] = {
+                "reconciliation_id": arguments.get("run_id") or arguments.get("reconciliation_id"),
+                "next_tool": "reconciliation_status", "decision_tool": "decide_task",
+            }
+            text, is_error = (
+                "The proposal still requires an authenticated decision. The calling chat must check reconciliation_status "
+                "and use decide_task for the exact proposal the owner selected. Do not retry this tool, start another task, "
+                "ask for a second confirmation or claim that a decision was saved.", False
+            )
+        elif gated:
             servers = (getattr(self.host, "registry", None) or {}).get("servers", {})
             server_id = info.server if info else name.split("__")[0]
             run.emit(
                 EventType.APPROVAL_REQUIRED, call_id=call_id, name=name, risk=risk.value, input=preview(arguments), summary=summary,
                 arguments=display_arguments(arguments), server=server_id, tool=info.name if info else name,
-                proposal_release=name == TEST_DECISION_TOOL and arguments.get("decision") == "approve",
+                proposal_release=release,
                 server_title=servers.get(server_id, {}).get("title", server_id),
                 description=(info.description if info else "").split("\n")[0][:240],
             )
             approved = await run.request_approval(call_id, get_settings().approval_timeout_seconds)
             run.emit(EventType.APPROVAL_RESOLVED, call_id=call_id, approved=approved)
             explicit = run.owner_decisions.get(call_id)
-            if name == TEST_DECISION_TOOL and explicit and not run.cancelled:
+            if name in OWNER_DECISION_TOOLS and name in RECONCILIATION_TOOLS and explicit and not run.cancelled:
                 actor, reason = explicit
                 arguments["actor"] = actor
                 if approved and reason:
                     arguments["reason"] = reason
-                if not approved and arguments.get("decision") == "approve":
+                if release and not approved:
                     arguments["decision"] = "reject"
                     arguments["reason"] = reason or tr("owner_rejected")
                     status = "rejecting"
             if (not approved and status != "rejecting") or run.cancelled:
                 status = "denied"
                 text, is_error = "The user denied this action. Do not retry it; continue without it or ask.", True
-        if status != "denied":
+        if status not in ("denied", "redirected"):
             text, is_error = await self.host.call(name, arguments)
             status = "error" if is_error else "ok"
         report_paths = extract_report_paths(text) if status == "ok" else []
@@ -358,13 +376,22 @@ class AgentRunner:
         azure_mirror = extract_azure_mirror_status(text) if status == "ok" and name in RECONCILIATION_TOOLS else ""
         pending_steps = extract_pending_steps(text) if status == "ok" and name in RECONCILIATION_TOOLS else []
         review_notice = extract_reconciliation_review_notice(text) if status == "ok" and name in RECONCILIATION_TOOLS else ""
+        if status == "ok" and name in RECONCILIATION_TOOLS and "AUTOPILOT_AWAITING_APPROVAL=true" in text:
+            markers = dict(line.split("=", 1) for line in text.splitlines() if line.startswith("AUTOPILOT_") and "=" in line)
+            try:
+                reference = str(uuid.UUID(markers["AUTOPILOT_RECONCILIATION_ID"]))
+                approval = str(uuid.UUID(markers["AUTOPILOT_APPROVAL_CALL"]))
+                decision_data = {"pending_decision": {"run_id": f"proposal_{reference}", "call_id": approval},
+                                 "next_tool": "decide_task", "proposal_summary": report_summary[0] if report_summary else ""}
+            except (KeyError, ValueError):
+                logger.info("Resolve the saved proposal through reconciliation status")
         limit = get_settings().tool_result_max_chars
         if len(text) > limit:
             text = text[:limit] + f"\n…[truncated {len(text) - limit} chars]"
         display = text
         if name in RECONCILIATION_TOOLS:
             display = "\n".join(line for line in text.splitlines() if not line.startswith("AUTOPILOT_"))
-        run.emit(EventType.TOOL_RESULT, call_id=call_id, status=status, output=preview(display))
+        run.emit(EventType.TOOL_RESULT, call_id=call_id, status=status, output=preview(display), **decision_data)
         thread["transcript"].append({
             "role": "tool", "name": name, "risk": risk.value, "status": status, "summary": summary,
             "input": preview(arguments, 200), "output": preview(display, 300),
@@ -413,7 +440,8 @@ class AgentRunner:
                     detail=detail,
                     meta={"run_id": run.run_id, "thread_id": run.thread_id, **action},
                 ),
-                email=should_email_action(get_settings().notify_actions, risk, action["status"]),
+                email=(f"{action['server']}__{action['tool']}" not in RECONCILIATION_TOOLS
+                       and should_email_action(get_settings().notify_actions, risk, action["status"])),
                 remember=False,
             )
         except Exception as exc:  # tracking must never break the run
@@ -470,6 +498,6 @@ class AgentRunner:
                         path for action in actions for path in action.get("report_paths", [])
                     )),
                 ),
-            ))
+            ), email=not any(f"{a['server']}__{a['tool']}" in RECONCILIATION_TOOLS for a in actions))
         except Exception as exc:  # logging activity must never break the run
             logger.error("Activity for run %s not recorded: %s", run.run_id, exc)

@@ -99,6 +99,12 @@
       "documents__reconcile_payments",
       "documents__reconcile_flow",
       "documents__approve_reconciliation_test",
+      "documents__record_reconciliation_review",
+      "documents__reconciliation_review_cases",
+      "documents__reconcile_pending",
+      "documents__payment_flow_pass",
+      "documents__decide_reconciliation",
+      "documents__reconciliation_status",
       "mirror__publish_reconciliation_mirrors",
       "documents__publish_reconciliation_mirrors",
       "mirror__retry_reconciliation_test_mirror",
@@ -334,7 +340,7 @@
     ]
   },
   "agent": {
-    "owner_decision_tools": ["documents__record_reconciliation_review", "documents__approve_reconciliation_test", "agent__decide_task"],
+    "owner_decision_tools": ["documents__record_reconciliation_review", "documents__approve_reconciliation_test", "documents__decide_reconciliation", "agent__decide_task"],
     "test_decision_tool": "documents__approve_reconciliation_test",
     "history_max_messages": 60,
     "recall_limit": 4,
