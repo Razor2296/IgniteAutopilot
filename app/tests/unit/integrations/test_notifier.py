@@ -52,6 +52,19 @@ def test_owner_email_keeps_missing_data_separate_from_payments():
     assert "No necesitas volver a aprobar" in body
 
 
+@pytest.mark.parametrize("language, warning", [("en", "Needs attention"), ("es", "Requiere atención")])
+def test_decision_highlights_incomplete_invoice(language, warning):
+    """Approval cannot hide an unreadable invoice or count its amount as reconciled."""
+    notice = RunNotification(module=RECONCILIATION_MODULE, decision_status="approved", language=language,
+                             state=RunState.DONE, answer="", actions=0, failed_actions=0,
+                             items=[{"outcome": "matched", "invoice_number": "F-1", "invoice_total": 23, "currency": "USD"},
+                                    {"outcome": "unusable", "invoice_number": "<F-2>", "invoice_total": 99, "reason": "private"}])
+    subject, plain, body, _ = render_activity(ActivityRecord(kind="run", title="Task", run_notification=notice))
+    assert warning in subject and "<F-2>" in plain
+    assert body.index("&lt;F-2&gt;") < body.index("23.00 USD")
+    assert "private" not in body + plain and "99.00" not in body + plain
+
+
 def test_render_activity_escapes_html():
     """Notification HTML escapes model/tool text."""
     record = ActivityRecord(kind="run", title="<script>x</script>", detail="a & b", at=datetime(2026, 11, 1, tzinfo=timezone.utc))
@@ -276,6 +289,16 @@ def test_general_run_ignores_excel_attachment_cta(tmp_path):
     _subject, _plain, body, files = render_activity(record)
     assert files == []
     assert "Descargar informe Excel" not in body and report.name not in body
+
+
+def test_delayed_delivery_rejects_modified_workbook(tmp_path):
+    """A delayed send must never substitute a changed report for the approved one."""
+    report = tmp_path / "changed.xlsx"
+    report.write_bytes(b"changed")
+    notifier = EmailNotifier()
+    for paths in ([report], []):
+        with pytest.raises(OSError, match="Approved workbook"):
+            notifier._send_sync("owner@example.invalid", "subject", "body", None, paths, "0" * 64)
 
 
 def test_send_sync_attaches_excel_bytes(tmp_path, monkeypatch):

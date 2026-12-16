@@ -6,7 +6,7 @@ import io
 import json
 import logging
 import subprocess
-from datetime import date
+from datetime import date, datetime, timezone
 from email.message import EmailMessage
 from pathlib import Path
 
@@ -464,7 +464,7 @@ def test_end_to_end_reconciliation_completes_batch_and_tracks_unusable_documents
         {m["payment_identity"] for _, _, matches, _ in runs for m in matches if m["outcome"] == "matched"} & set(payments),
     ))
     monkeypatch.setattr(flow_store, "save_run", lambda conn, run, source_ids, matches, completed_document_ids=None:
-                        runs.append((run, source_ids, matches, completed_document_ids)))
+                        runs.append((run, source_ids, matches, completed_document_ids)) or "run-1")
     monkeypatch.setattr(flow_store, "close_batch", lambda conn, batch_id, status: batches.append((batch_id, status)))
 
     summary = asyncio.run(documents_server.reconcile_in_flow(reconciliation_sql, "batch-1", {"documents": {}}, language="en"))
@@ -525,7 +525,7 @@ def test_batch_reconciliation_never_cross_matches_unregistered_invoice_to_live_r
     monkeypatch.setattr(flow_store, "matched_identities", lambda *args: (set(), set()))
     runs = []
     monkeypatch.setattr(flow_store, "save_run", lambda conn, run, source_ids, matches, completed_document_ids=None:
-                        runs.append((run, matches, completed_document_ids)))
+                        runs.append((run, matches, completed_document_ids)) or "run-1")
     monkeypatch.setattr(flow_store, "close_batch", lambda *args: None)
 
     asyncio.run(documents_server.reconcile_in_flow(reconciliation_sql, "batch-test", {"documents": {}}))
@@ -533,6 +533,8 @@ def test_batch_reconciliation_never_cross_matches_unregistered_invoice_to_live_r
     assert captured["invoices"] == []
     assert len(captured["payments"]) == 1 and captured["payments"][0].reference == "PAGO-FAC-TEST-900"
     assert {match["outcome"] for match in runs[0][1]} == {"not_in_registry"}
+    items = runs[0][0]["owner_proposal"]["items"]
+    assert [(item["outcome"], item["invoice_number"]) for item in items] == [("not_in_registry", "FAC-TEST-900")]
     assert runs[0][0]["status"] == "done" and runs[0][2] == ["doc-invoice", "doc-receipt"]
 
 
@@ -563,7 +565,7 @@ def test_reconciliation_does_not_silently_ignore_a_registered_source_error(monke
     monkeypatch.setattr(documents_server, "read_source", unreadable)
     runs = []
     monkeypatch.setattr(flow_store, "save_run", lambda conn, run, source_ids, matches, completed_document_ids=None:
-                        runs.append((run, source_ids)))
+                        runs.append((run, source_ids)) or "run-1")
     result = asyncio.run(documents_server.reconcile_in_flow(FakeConn(), "batch-1", {"documents": {}}))
     assert result.startswith("Reconciliation on hold because registered sources could not be read")
     assert runs[0][0]["status"] == "waiting" and runs[0][0]["batch_id"] == "batch-1"
@@ -572,8 +574,9 @@ def test_reconciliation_does_not_silently_ignore_a_registered_source_error(monke
 
 def test_unusable_documents_are_terminal_and_complete_the_batch(monkeypatch, tmp_path):
     """An extracted but unusable receipt is recorded as a completed evaluation, not left waiting forever."""
+    created = datetime(2026, 12, 14, 19, 40, tzinfo=timezone.utc)
     receipt = {"id": "doc-receipt", "file_name": "receipt.txt", "doc_kind": "comprobante_pago",
-               "rows": [{"Monto_Total": "NO_ENCONTRADO"}]}
+               "batch_id": "batch-1", "batch_created_at": created, "rows": [{"Monto_Total": "NO_ENCONTRADO"}]}
     monkeypatch.setattr(flow_store, "list_sources", lambda conn: [])
     monkeypatch.setattr(flow_store, "pending_blob_documents", lambda conn, batch: [])
     monkeypatch.setattr(flow_store, "incomplete_batch_documents", lambda conn, batch: [])
@@ -582,11 +585,15 @@ def test_unusable_documents_are_terminal_and_complete_the_batch(monkeypatch, tmp
     monkeypatch.setattr(documents_server, "write_report", lambda *args, **kwargs: args[1].write_bytes(b"draft"))
     runs = []
     monkeypatch.setattr(flow_store, "save_run", lambda conn, run, source_ids, matches, completed_document_ids=None:
-                        runs.append((run, matches, completed_document_ids)))
+                        runs.append((run, matches, completed_document_ids)) or "run-1")
     monkeypatch.setattr(flow_store, "close_batch", lambda *args: None)
 
     summary = asyncio.run(documents_server.reconcile_in_flow(FakeConn(), "batch-1", {"documents": {}}, language="en"))
 
+    event = json.loads(summary.split("AUTOPILOT_DECISION_EVENT=")[1])
+    assert event["batch_id"] == "batch-1" and event["started_at"] == created.isoformat()
+    assert runs[0][0]["owner_proposal"]["started_at"] == event["started_at"]
+    assert event["items"][0]["outcome"] == "unusable"
     assert "need extracted data" in summary and "Monto_Total" in runs[0][1][0]["reasons"]
     assert runs[0][0]["status"] == "done" and runs[0][2] == ["doc-receipt"]
     assert runs[0][1][0]["outcome"] == "unusable"
@@ -609,7 +616,7 @@ def test_invoice_pdf_and_ubl_are_one_pending_invoice_without_payment(monkeypatch
     monkeypatch.setattr(flow_store, "close_batch", lambda *args: None)
     runs = []
     monkeypatch.setattr(flow_store, "save_run", lambda conn, run, source_ids, matches, completed_document_ids=None:
-                        runs.append((run, matches, completed_document_ids)))
+                        runs.append((run, matches, completed_document_ids)) or "run-1")
 
     monkeypatch.setattr(flow_store, "matched_identities", lambda *args, **kwargs: (set(), set()))
     asyncio.run(documents_server.reconcile_in_flow(reconciliation_sql, "batch-1", {"documents": {}}))

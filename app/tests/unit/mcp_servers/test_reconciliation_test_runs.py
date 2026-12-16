@@ -5,9 +5,11 @@ import json
 import logging
 import shutil
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from datetime import date, datetime
 from pathlib import Path
+from threading import Barrier
 from unittest.mock import MagicMock, Mock
 
 import psycopg
@@ -58,6 +60,61 @@ def test_warmup_retries_cold_database_and_closes_connection(monkeypatch):
     assert driver.connect.call_count == 2
     connection.close.assert_called_once_with()
     connection.execute.assert_not_called()
+
+
+def register_voters(db):
+    """Bind two synthetic users and an alternate alias for the first user."""
+    db.execute("""insert into ignite_flow.approval_identities(alias,person_id,approval_level)
+                  values ('owner',gen_random_uuid(),'finance'), ('reviewer',gen_random_uuid(),'finance'),
+                         ('other_level',gen_random_uuid(),'audit')""")
+    db.execute("""insert into ignite_flow.approval_identities(alias,person_id,approval_level)
+                  select 'owner_alias', person_id, approval_level from ignite_flow.approval_identities where alias='owner'""")
+
+
+def test_decision_reference_is_stable_and_run_specific():
+    """A later decision uses the same public reference without exposing the approval token."""
+    def reference(state, run_id):
+        """Extract the public reference from a business event."""
+        event = documents_server.decision_event(state, "es", [], run_id=run_id)
+        return json.loads(event.split("=", 1)[1])["process_hash"]
+
+    run_id = str(uuid.uuid4())
+    pending = reference("pending", run_id)
+    assert pending == reference("approved", run_id) == reference("rejected", run_id)
+    assert pending != reference("pending", str(uuid.uuid4()))
+
+
+def test_unreadable_invoice_is_tracked(monkeypatch):
+    """An invoice with no usable extraction must remain visible as a data issue."""
+    execute = Mock(return_value=[{"idx": 0, "unreadable": True}])
+    monkeypatch.setattr(reconciliation, "_execute_dbt", execute)
+    missing = []
+    assert documents_server.ledger_invoices([{"type": "factura", "name": "invoice.pdf"}], missing) == []
+    assert missing == ["invoice.pdf"]
+    execute.assert_called_once_with("invoice_amounts", {"extractions": [
+        {"idx": 0, "rows": [], "require_line_items": False}
+    ]}, None)
+
+
+def test_dbt_attention_survives_proposal_storage(monkeypatch):
+    """Carry the model's review flag through the stored business fields."""
+    invoice = reconciliation.Invoice("F-123", None, "", "", "", "PEN", [42], "invoice.pdf")
+    payment = reconciliation.Payment(42, None, "", "", "egreso", "bank")
+    execute = Mock(return_value=[{"outcome": "review", "invoice_index": 0, "payment_index": 0,
+                                  "score": 50, "reasons": [], "needs_attention": True}])
+    monkeypatch.setattr(reconciliation, "_execute_dbt", execute)
+    result = reconciliation.reconcile([invoice], [payment])
+    assert execute.call_args.args[0] == "match"
+    items = documents_server.decision_items(documents_server.reconciliation_test_outcomes(result))
+    assert items[0]["needs_attention"] is True
+
+
+def test_empty_extraction_through_dbt(reconciliation_sql):
+    """An empty extraction keeps its position beside a readable zero-total document."""
+    missing, zero = reconciliation.invoices_from_extractions([
+        ([], "empty.pdf", False), ([{"Importe_Total": "0.00"}], "zero.pdf", False)
+    ])
+    assert missing is None and zero.amounts == [0.0]
 
 
 def test_partial_completion_notice():
@@ -170,7 +227,7 @@ async def test_owner_approval_releases_the_report_then_the_dashboard(monkeypatch
     monkeypatch.setenv("AUTOPILOT_WORKSPACE_ROOTS", str(tmp_path))
     path = tmp_path / "proposal.xlsx"
     path.write_bytes(b"proposal")
-    staged = {"report_path": str(path), "outcomes": [{"outcome": "matched"}], "invoice_inputs": [],
+    staged = {"approval_call": "vote", "report_path": str(path), "outcomes": [{"outcome": "matched"}], "invoice_inputs": [],
               "artifact": {"sha256": documents_server.file_hash(path)}}
     finish = Mock()
     reject = Mock(return_value=True)
@@ -181,21 +238,21 @@ async def test_owner_approval_releases_the_report_then_the_dashboard(monkeypatch
     monkeypatch.setattr(documents_server, "mirror_reconciliation_test", mirror)
 
     approved = await documents_server.approve_reconciliation_test(
-        run_id, "approve", "The four invoices match.", language="en",
+        run_id, "approve", "The four invoices match.", call_id="vote", language="en",
     )
 
     finish.assert_called_once_with(run_id, "completed", staged["outcomes"], invoice_inputs=[], report_path=staged["report_path"],
-                                   actor="desktop", reason="The four invoices match.")
+                                   actor="desktop", reason="The four invoices match.", call_id="vote")
     mirror.assert_called_once_with(run_id)
     assert str(path) in approved and "AUTOPILOT_AZURE_MIRROR=confirmed" in approved
     path.write_bytes(b"changed")
     with pytest.raises(ToolError, match="not ready"):
-        await documents_server.approve_reconciliation_test(run_id, "approve", "Verified", language="en")
+        await documents_server.approve_reconciliation_test(run_id, "approve", "Verified", call_id="vote", language="en")
     finish.assert_called_once()
 
     mirror.reset_mock()
     rejected = await documents_server.approve_reconciliation_test(
-        run_id, "reject", "Hold this proposal.", language="es",
+        run_id, "reject", "Hold this proposal.", call_id="vote", language="es",
     )
 
     reject.assert_called_once()
@@ -424,10 +481,14 @@ def test_named_run_excludes_unrelated_invoices_and_items(reconciliation_dsn, mon
             neon.execute.side_effect = lambda query, args: db.execute(query.replace("rpt_conciliacion.", "pg_temp."), args)
             flow_store.start_reconciliation_test(run_id, "Scoped", [], "hash")
             inputs = [{"ignite_extraction_id": selected}]
-            flow_store.stage_reconciliation_test(run_id, [], inputs, "report.xlsx")
+            register_voters(db)
+            token = flow_store.stage_reconciliation_test(run_id, [], inputs, "report.xlsx")
+            assert flow_store.finish_reconciliation_test(run_id, "completed", [], actor="reviewer", reason="Checked",
+                                                         call_id=token, report_path="report.xlsx") == "confirming"
+            token = flow_store.staged_reconciliation_test(run_id)["approval_call"]
             reconciliation_mirror.publish_invoice_extractions(neon, run_id)
             publish.assert_not_called()
-            flow_store.finish_reconciliation_test(run_id, "completed", [], actor="owner", invoice_inputs=inputs,
+            flow_store.finish_reconciliation_test(run_id, "completed", [], actor="owner", invoice_inputs=inputs, call_id=token,
                                                   report_path="report.xlsx", reason="Checked")
             reconciliation_mirror.publish_invoice_extractions(neon, run_id)
             reconciliation_mirror.publish_invoice_extractions(neon, str(uuid.uuid4()))
@@ -721,12 +782,18 @@ def test_persisted_proposal_is_decided_once(reconciliation_dsn, monkeypatch, cho
             assert flow_store.reconciliation_history(database, run_id, 1, pending_only=True)
             assert "esperan tu aprobación" in documents_server.reconciliation_message(row, "es")
             assert flow_store.staged_reconciliation_test(run_id)["approval_call"] == row["approval_call"]
+            register_voters(database)
+            assert flow_store.finish_reconciliation_test(run_id, "completed", [], actor="owner", reason="First",
+                                                         call_id=approval_call, report_path="report.xlsx") == "confirming"
+            current = flow_store.staged_reconciliation_test(run_id)["approval_call"]
+            assert current != approval_call
             if choice == "approve":
                 flow_store.finish_reconciliation_test(run_id, "completed", [], report_path="report.xlsx",
-                                                      actor="reviewer", reason="Checked")
+                                                      actor="reviewer", reason="Checked", call_id=current)
             else:
-                assert flow_store.reject_staged_reconciliation_test(run_id, "Checked", "reviewer")
-            assert not flow_store.reject_staged_reconciliation_test(run_id, "Duplicate")
+                assert flow_store.reject_staged_reconciliation_test(run_id, "Checked", "reviewer", current)
+            with pytest.raises(RuntimeError):
+                flow_store.reject_staged_reconciliation_test(run_id, "Duplicate", "owner", current)
             with pytest.raises(RuntimeError):
                 flow_store.finish_reconciliation_test(run_id, "completed", [], actor="other", reason="Duplicate")
             previous = flow_store.start_reconciliation_test(run_id, "Test", [], "hash")
@@ -771,16 +838,83 @@ def test_live_proposal_decision_is_atomic(reconciliation_dsn, approved):
             with pytest.raises(RuntimeError):
                 flow_store.decide_operational(db, reference, "wrong", True, "owner", "Wrong", verify)
             assert not db.execute("select 1 from ignite_flow.reconciliation_matches where run_id=%s", (reference,)).fetchone()
-            flow_store.decide_operational(db, reference, call_id, approved, "owner", "Checked", verify)
+            register_voters(db)
+            if approved:
+                vote = flow_store.decide_operational(db, reference, call_id, True, "owner", "First", verify)
+                assert vote["confirming"] and not verify.called
+                pending, = flow_store.reconciliation_history(db, reference, 1, pending_only=True)
+                assert pending["first_approver"] == "owner" and not pending["report_ready"]
+                with pytest.raises(RuntimeError):
+                    flow_store.decide_operational(db, reference, call_id, True, "reviewer", "Stale", verify)
+                call_id = pending["approval_call"]
+                for actor in ("owner", "owner_alias", "other_level", "desktop"):
+                    with pytest.raises(RuntimeError):
+                        flow_store.decide_operational(db, reference, call_id, True, actor, "Invalid", verify)
+            flow_store.decide_operational(db, reference, call_id, approved, "reviewer", "Checked", verify)
             row, = flow_store.reconciliation_history(db, reference, 1)
             assert row["report_ready"] is approved and row["azure_mirror_pending"] is approved
             assert row["owner_decision"] == ("approve" if approved else "reject")
+            with pytest.raises(psycopg.errors.RaiseException), db.transaction():
+                db.execute("update ignite_flow.reconciliation_runs set status='waiting' where id=%s", (reference,))
+            db.execute("update ignite_flow.reconciliation_runs set azure_mirror_pending=false where id=%s", (reference,))
             assert verify.call_count == int(approved)
             assert bool(db.execute("select 1 from ignite_flow.reconciliation_matches where run_id=%s", (reference,)).fetchone()) is approved
             with pytest.raises(RuntimeError):
                 flow_store.decide_operational(db, reference, call_id, not approved, "other", "Duplicate", verify)
         finally:
             db.rollback()
+
+
+def test_competing_payment_decisions(reconciliation_dsn):
+    """Exactly one terminal vote wins across independent PostgreSQL connections.
+
+    Raises:
+        psycopg.Error: The isolated test database could not stage or clean up the race.
+    """
+    actors = [uuid.uuid4().hex for _ in range(3)]
+    gate = Barrier(2)
+    token = str(uuid.uuid4())
+    draft = {"approval_call": token, "items": [], "artifact": {"sha256": "fixture"}}
+    run = {"matched": 0, "review": 0, "pending": 0, "unidentified": 0,
+           "summary": "race", "report_path": "race.xlsx", "owner_proposal": draft}
+    with psycopg.connect(reconciliation_dsn, row_factory=dict_row) as db:
+        flow_store.ensure_schema(db)
+        db.execute("""insert into ignite_flow.approval_identities(alias,person_id,approval_level)
+                      select alias,gen_random_uuid(),'test' from unnest(%s::text[]) alias""", (actors,))
+        key = flow_store.save_run(db, run, [], [])
+        flow_store.decide_operational(db, key, token, True, actors[0], "First", Mock())
+        pending, = flow_store.reconciliation_history(db, key, 1)
+        db.commit()
+
+        def vote(approved):
+            """Attempt a concurrent decision against the exact same confirmation call.
+
+            Raises:
+                psycopg.Error: The disposable database is unavailable.
+            """
+            with psycopg.connect(reconciliation_dsn, row_factory=dict_row) as other:
+                gate.wait(timeout=15)
+                try:
+                    flow_store.decide_operational(other, key, pending["approval_call"], approved,
+                                                  actors[1 if approved else 2], "Checked", Mock(return_value="race.xlsx"))
+                except RuntimeError as exc:
+                    assert "No pending proposal" in str(exc)
+                    return "stale"
+                return "done" if approved else "failed"
+
+        try:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(vote, [True, False]))
+            assert results.count("stale") == 1
+            final, = flow_store.reconciliation_history(db, key, 1)
+            assert final["status"] in results and not final["approval_call"]
+            assert final["report_ready"] == final["azure_mirror_pending"] == ("done" in results)
+        finally:
+            db.rollback()
+            db.execute("delete from ignite_flow.reconciliation_runs where id=%s", (key,))
+            db.execute("delete from ignite_flow.batches where id=%s", (draft["batch_id"],))
+            db.execute("delete from ignite_flow.approval_identities where alias=any(%s)", (actors,))
+            db.commit()
 
 
 def test_operational_review_only_lists_undecided_cases(reconciliation_dsn):

@@ -433,6 +433,8 @@ class MCPHost:
 
     async def _dispatch_decision(self, conn: _Connection, tool: str, result: CallToolResult) -> None:
         """Consume the local Documents event once, before forwarding the result to other hosts."""
+        if tool == "payments__process_payment_inbox":
+            tool = "documents__process_payment_inbox"
         if (not self.on_decision or conn.config.get("transport") == "http" or result.is_error
                 or not tool.startswith("documents__") or not result.content):
             return

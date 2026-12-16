@@ -162,6 +162,31 @@ async def test_extractions_preserve_documents_from_another_ledger_snapshot(env):
     assert latest["manual_settlements"]["invoices"] == ["prior"]
 
 
+@pytest.fixture(autouse=True)
+def shared_approval_store(request, monkeypatch):
+    """Use the fixture transaction for both manual proposal and owner decision calls."""
+    if "reconciliation_sql" not in request.fixturenames:
+        yield
+        return
+    database = request.getfixturevalue("reconciliation_sql")
+    docs.flow_store.ensure_schema(database)
+    database.execute("""insert into ignite_flow.approval_identities(alias,person_id,approval_level)
+                        values ('one',gen_random_uuid(),'finance'), ('two',gen_random_uuid(),'finance')
+                        on conflict (alias) do nothing""")
+    class Connection:
+        """Keep the module fixture's transaction open across tool calls."""
+        def __getattr__(self, name):
+            """Delegate to the test database."""
+            return getattr(database, name)
+
+        def close(self):
+            """Leave cleanup to the owning fixture."""
+
+    monkeypatch.setattr(docs, "open_flow", Connection)
+    with database.transaction(force_rollback=True):
+        yield
+
+
 async def approve_draft(summary):
     """Explicitly accept the synthetic offline draft before exercising settlement deduplication."""
     markers = dict(line.split("=", 1) for line in summary.splitlines() if line.startswith("AUTOPILOT_"))
@@ -169,7 +194,10 @@ async def approve_draft(summary):
     row, = json.loads(await docs.reconciliation_status(reference, pending_only=True))
     assert row["pending_decision"]["call_id"] == markers["AUTOPILOT_APPROVAL_CALL"]
     assert not row["report_ready"] and not row["report_name"]
-    result = await docs.decide_reconciliation(reference, row["approval_call"], "approve", "Reviewed")
+    first = await docs.decide_reconciliation(reference, row["approval_call"], "approve", "Reviewed", "one")
+    assert "AUTOPILOT_CONFIRMATION_REQUIRED=true" in first
+    row, = json.loads(await docs.reconciliation_status(reference, pending_only=True))
+    result = await docs.decide_reconciliation(reference, row["approval_call"], "approve", "Confirmed", "two")
     assert "approved" in result
     with pytest.raises(ToolError):
         await docs.decide_reconciliation(reference, row["approval_call"], "reject", "Repeated")

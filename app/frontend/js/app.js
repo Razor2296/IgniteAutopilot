@@ -745,7 +745,8 @@
         const outcomes = new Map([
             ['matched', t('proposal_matched')], ['pending', t('proposal_pending')],
             ['review', t('proposal_review')], ['unidentified', t('proposal_unidentified')],
-            ['unusable', t('proposal_unusable')],
+            ['unusable', t('proposal_unusable')], ['not_in_registry', t('proposal_unregistered')],
+            ['no_charge', t('proposal_no_charge')], ['bank_charge', t('proposal_bank_charge')],
         ]);
         for (const proposal of result.proposals || []) {
             const details = proposal.items.map(row => [
@@ -755,8 +756,9 @@
             appendApproval(proposal.run_id, {
                 call_id: proposal.pending_decision.call_id, risk: 'write', proposal_release: true,
                 summary: t(proposal.is_test ? 'test_proposal' : 'live_proposal') + ' · ' +
-                    new Date(proposal.started_at).toLocaleString(),
-                description: proposal.message, server_title: 'Autopilot', arguments: {}, details,
+                    new Date(proposal.process_start || proposal.started_at).toLocaleString() +
+                    (proposal.process_hash ? ' · #' + proposal.process_hash : ''),
+                first_approver: proposal.first_approver, description: proposal.message, server_title: 'Autopilot', arguments: {}, details,
             }, cards);
         }
     }
@@ -783,7 +785,12 @@
         node.querySelector('.approval-sub').textContent = [data.summary ? actionLabel : '', serverTitle, L('riskNotes')[data.risk]].filter(Boolean).join(' · ');
         if (data.proposal_release) {
             node.querySelector('[data-ok="0"]').textContent = t('reject_proposal');
-            node.querySelector('[data-ok="1"]').textContent = t('release_proposal');
+            node.querySelector('[data-ok="1"]').textContent = t(data.first_approver ? 'release_proposal' : 'first_vote');
+            const reason = el('input', 'approval-reason');
+            reason.placeholder = t('vote_reason');
+            reason.setAttribute('aria-label', reason.placeholder);
+            node.querySelector('.approval-actions').before(reason);
+            if (data.first_approver) node.querySelector('.approval-sub').textContent = t('first_voter') + ' · ' + data.first_approver;
         }
         const args = approvalArguments(data);
         const box = node.querySelector('.approval-args');
@@ -806,13 +813,23 @@
         node.querySelectorAll('button[data-ok]').forEach((btn) => btn.addEventListener('click', async () => {
             const approved = btn.dataset.ok === '1';
             node.querySelectorAll('button[data-ok]').forEach((b) => { b.disabled = true; });
-            const result = await api('decide', runId, data.call_id, approved);
+            const reason = node.querySelector('.approval-reason')?.value.trim();
+            if (data.proposal_release && !reason) {
+                node.querySelectorAll('button[data-ok]').forEach((b) => { b.disabled = false; });
+                toast(t('vote_reason'));
+                return;
+            }
+            const result = await api('decide', runId, data.call_id, approved, reason || '');
             if (result.error) {
                 node.querySelectorAll('button[data-ok]').forEach((b) => { b.disabled = false; });
                 toast(result.error);
                 return;
             }
-            markApprovalResolved(node, approved);
+            if (result.confirmation_required) {
+                node.querySelector('.approval-title').textContent = result.message;
+                node.querySelector('.approval-actions').remove();
+                node.querySelector('.approval-reason')?.remove();
+            } else markApprovalResolved(node, approved);
             if (result.message) toast(result.message);
         }));
         if (container) {
@@ -1346,7 +1363,8 @@
                     appendApproval(data.pending_decision.run_id, {
                         call_id: data.pending_decision.call_id, proposal_release: true,
                         description: t('proposal_ready'), server_title: 'Autopilot',
-                        summary: data.proposal_summary, arguments: {}, risk: 'write',
+                        summary: [data.proposal_summary, data.process_hash && '#' + data.process_hash].filter(Boolean).join(' · '),
+                        arguments: {}, risk: 'write',
                     });
                 }
                 showTyping();

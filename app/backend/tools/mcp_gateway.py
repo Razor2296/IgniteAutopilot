@@ -111,6 +111,10 @@ class MCPGateway:
             """Forward the call; a client that disconnects does not cancel it."""
             arguments = dict(params.arguments or {})
             qualified = f"{server_id}__{params.name}"
+            if qualified in ("documents__reconcile_payments", "documents__reconcile_flow", "documents__process_payment_inbox"):
+                arguments["initiator"] = approval_actor.get() or "mcp"
+                if approval_actor.get() or params.name == "reconcile_payments":
+                    arguments.pop("scheduled", None)
             if qualified in OWNER_TOOLS:
                 if not approval_actor.get():
                     return error_result(tr("owner_required"))
@@ -195,9 +199,9 @@ class MCPGateway:
                     description="Record the owner's explicit approval or rejection for one tool call that is already waiting. "
                                 "This is the same decision as the Approve button. Call it only after the user decides that exact call. "
                                 "Denying a proposed release records a business rejection. For a saved pending_decision, true "
-                                "accepts the selected proposal, false rejects it. Check is_test first. Approval of a live "
-                                "proposal records operational matches. For review cases this records advice only. "
-                                "Use the exact returned pair. Never start another task or ask for a second confirmation. "
+                                "records one vote, false rejects it. Check is_test first. A first approval leaves the draft "
+                                "waiting for a different person at the same level. Never repeat a vote or reuse a stale call ID. "
+                                "Only final confirmation releases a report. Review cases record advice only. "
                                 "Poll status for the final result before reporting success.",
                     inputSchema={**MCPDecideTaskRequest.model_json_schema(), "additionalProperties": False},
                     annotations=types.ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False),

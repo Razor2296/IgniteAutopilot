@@ -1,5 +1,6 @@
 """Pydantic V2 contracts shared by the engine, the HTTP server and the desktop bridge."""
 
+import hashlib
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Literal
@@ -10,6 +11,11 @@ from backend.core.logging_setup import get_logger
 from backend.core.module_config import module_value
 
 logger = get_logger("schemas")
+
+
+def process_reference(run_id: str) -> str:
+    """Return the same public reference for status, approval cards and email."""
+    return hashlib.sha256(run_id.encode()).hexdigest()[:12]
 
 
 def utc_now() -> datetime:
@@ -100,6 +106,9 @@ class LanguageRequest(BaseModel):
 class RunRequest(BaseModel):
     """A user instruction that starts an agent run."""
 
+    _initiator = PrivateAttr(default="desktop")
+    """Trusted task origin for run audit only."""
+
     _from_mcp = PrivateAttr(default=False)
     """Internal transport origin set by the MCP handler, excluded from the public request schema."""
 
@@ -124,6 +133,8 @@ class TranscribeRequest(BaseModel):
 class ApprovalDecision(BaseModel):
     """The user's answer to a pending approval."""
 
+    reason: str = Field(default="", max_length=module_value("foundry_reconciliation", "max_decision_reason_chars"),
+                        description="Reason for a payment decision.")
     approved: bool = Field(strict=True, description="True to run the tool call, False to deny it.")
 
 
@@ -172,7 +183,10 @@ class RunNotification(BaseModel):
     """Task summary formatted for the owner notification."""
 
     state: RunState = Field(description="Final execution state.")
-    decision_status: Literal["pending", "approved", "rejected"] | None = Field(
+    report_sha256: str = Field(default="", description="Checksum of the approved workbook for delayed delivery.")
+    process_hash: str = Field(default="", description="Short hash shared by all decisions for this reconciliation.")
+    process_start: datetime | None = Field(default=None, description="Original reconciliation start time.")
+    decision_status: Literal["pending", "confirming", "approved", "rejected"] | None = Field(
         default=None, description="Persisted owner decision state for reconciliation notifications.")
     advisory: bool = Field(default=False, description="The decision concerns a recommendation only.")
     operational: bool = Field(default=False, description="True for a live proposal.")

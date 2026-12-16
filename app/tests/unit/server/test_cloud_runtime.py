@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -273,7 +274,7 @@ def test_gateway_serves_the_cloud_tools_to_a_desktop_with_the_token():
 
     tools, result = asyncio.run(scenario())
     assert [t.name for t in tools] == ["process_payment_inbox"] and tools[0].annotations.destructive_hint is False
-    assert result.content[0].text == "Payment flow:\n✉ accepted" and host.calls == [("documents", "process_payment_inbox", {})]
+    assert result.content[0].text == "Payment flow:\n✉ accepted" and host.calls == [("documents", "process_payment_inbox", {"initiator": "mcp"})]
 
 
 def test_gateway_exposes_autopilot_agent_tools_with_policy_annotations(monkeypatch):
@@ -455,7 +456,7 @@ async def test_saved_proposal_after_restart(monkeypatch, approved):
         with pytest.raises(ValueError):
             await server._mcp_decide_task(request)
         assert calls == [("documents__approve_reconciliation_test", {
-            "run_id": reference, "decision": "approve" if approved else "reject", "actor": "reviewer", "reason": "Checked"})]
+            "run_id": reference, "call_id": pending["call_id"], "decision": "approve" if approved else "reject", "actor": "reviewer", "reason": "Checked"})]
     finally:
         mcp_gateway.approval_actor.reset(context)
 
@@ -499,9 +500,10 @@ async def test_desktop_decides_saved_proposal_once(monkeypatch, approved, is_tes
     monkeypatch.setattr(server, "_mcp_reconciliation_status", status)
     monkeypatch.setattr(server.engine, "host", host, raising=False)
     monkeypatch.setattr(server.engine, "gateway", None, raising=False)
-    result = await server.decide(**pending, decision=ApprovalDecision(approved=approved), request=None)
+    monkeypatch.setattr(server, "desktop_owner", lambda token: "reviewer")
+    result = await server.decide(**pending, decision=ApprovalDecision(approved=approved, reason="Checked"), request=None)
     assert result["approved"] is approved
-    assert host.call.await_args.args[1]["actor"] == "desktop"
+    assert host.call.await_args.args[1]["actor"] == "reviewer"
     if not is_test:
         assert host.call.await_args.args[0] == "documents__decide_reconciliation"
         assert host.call.await_args.args[1]["call_id"] == pending["call_id"]
@@ -516,7 +518,8 @@ async def test_desktop_decides_saved_proposal_once(monkeypatch, approved, is_tes
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("state", "label"), [
-    ("pending", "Pendiente de aprobación"), ("approved", "Aprobada"), ("rejected", "Rechazada"),
+    ("pending", "Pendiente de aprobación"), ("confirming", "Pendiente de confirmación"),
+    ("approved", "Aprobada"), ("rejected", "Rechazada"),
 ])
 async def test_documents_decision_notification(tmp_path, state, label):
     """Only persisted transitions produce a business email, even through a forwarding host."""
@@ -527,7 +530,8 @@ async def test_documents_decision_notification(tmp_path, state, label):
     tool = "documents__reconcile_payments" if state == "pending" else "documents__approve_reconciliation_test"
     report = tmp_path / "example.xlsx"
     report.write_bytes(b"test")
-    payload = json.dumps({"state": state, "language": "es", "invoices": ["INV-1"], "review": False, "report": str(report)})
+    payload = json.dumps({"state": state, "language": "es", "invoices": ["INV-1"], "review": False,
+                          "report": str(report), "process_hash": "abc123456789", "started_at": "2026-12-14T19:40:00"})
     response = mcp_types.CallToolResult(content=[mcp_types.TextContent(type="text", text="ok\nAUTOPILOT_DECISION_EVENT=" + payload)])
     conn = SimpleNamespace(config={})
     await host._dispatch_decision(conn, tool, response.model_copy(update={"is_error": True}))
@@ -536,9 +540,80 @@ async def test_documents_decision_notification(tmp_path, state, label):
     activity.record.assert_awaited_once()
     subject, plain, body, files = render_activity(activity.record.await_args.args[0])
     assert label in subject and label in plain and label in body
+    for rendered in (subject, plain, body):
+        assert "#abc123456789" in rendered and "14 dic 2026" in rendered
     assert "INV-1" in plain and "INV-1" in body
     assert "Solicitud" not in body and "Acciones" not in plain and "AUTOPILOT_" not in body
     assert files == ([report] if state == "approved" else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["documents__process_payment_inbox", "payments__process_payment_inbox"])
+async def test_inbox_delivery_recovers_once(tmp_path, tool):
+    """Consume the intake marker once, then retry the saved message after restarting."""
+    path = tmp_path / "activity.db"
+    mail = SimpleNamespace(recipient="owner@example.invalid", notify=AsyncMock(side_effect=[False, True]))
+    log = ActivityLog(None, mail, path)
+    host = MCPHost({})
+    host.on_decision = log.record_decision
+    event = {"state": "pending", "review": False, "operational": True, "invoices": [], "batch_id": "batch-one",
+             "run_id": "run-one", "process_hash": "0123456789ab", "started_at": "2026-12-14T19:40:00",
+             "items": [{"outcome": "not_in_registry", "invoice_number": "F-1", "invoice_total": 23, "currency": "PEN"},
+                       {"outcome": "no_charge", "invoice_number": "F-2", "invoice_total": 0, "currency": "PEN"},
+                       {"outcome": "bank_charge", "payment_reference": "fee", "payment_amount": 2, "currency": "PEN"}]}
+    for _ in range(2):
+        block = mcp_types.TextContent(type="text", text="ok\nAUTOPILOT_DECISION_EVENT=" + json.dumps(event))
+        response = mcp_types.CallToolResult(content=[block])
+        await host._dispatch_decision(SimpleNamespace(config={}), tool, response)
+        assert response.content[0].text == "ok"
+    assert await log.deliver_next()
+    assert not await log.deliver_next()
+    with sqlite3.connect(path) as db:
+        db.execute("update decision_mail set due=0")
+    restarted = ActivityLog(None, mail, path)
+    mail.recipient = "other@example.invalid"
+    assert not await restarted.deliver_next()
+    mail.recipient = "owner@example.invalid"
+    assert await restarted.deliver_next()
+    assert not await restarted.deliver_next()
+    assert mail.notify.await_count == 2
+    first, second = (call.args[0] for call in mail.notify.await_args_list)
+    assert first.at == second.at
+    subject, plain, html, files = render_activity(second)
+    assert "Requiere atención" in subject and not files
+    for output in (plain, html):
+        for value in ("#0123456789ab", "batch-one", "14 dic 2026", "Facturas fuera del ERP", "F-1", "F-2", "fee"):
+            assert value in output
+    assert sum(record["emailed"] for record in restarted.list()) == 1
+
+
+@pytest.mark.asyncio
+async def test_decision_supersedes_pending_mail(tmp_path):
+    """A delayed or replayed pending event cannot replace a final decision."""
+    mail = SimpleNamespace(recipient="owner@example.invalid", notify=AsyncMock(return_value=True))
+    log = ActivityLog(None, mail, tmp_path / "activity.db")
+    event = {"state": "pending", "review": False, "operational": True, "invoices": [], "process_hash": "abc123456789"}
+    await log.record_decision("documents__process_payment_inbox", event)
+    await log.record_decision("documents__decide_reconciliation", {**event, "state": "rejected"})
+    await log.record_decision("documents__process_payment_inbox", event)
+    assert await log.deliver_next()
+    assert not await log.deliver_next()
+    assert mail.notify.await_args.args[0].run_notification.decision_status == "rejected"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("practice", [True, False])
+async def test_first_vote_keeps_proposal_open(monkeypatch, practice):
+    """An accepted vote is not a completed proposal, including after a restart."""
+    reference = "eb04841b-edc2-427a-a795-9987735453e8"
+    pair = {"run_id": "proposal_" + reference, "call_id": "first-vote"}
+    row = {"id": reference, "is_test": practice, "pending_decision": pair}
+    monkeypatch.setattr(server, "_mcp_reconciliation_status", AsyncMock(return_value={"runs": [row]}))
+    host = SimpleNamespace(call=AsyncMock(return_value=("Recorded\nAUTOPILOT_CONFIRMATION_REQUIRED=true", False)))
+    monkeypatch.setattr(server.engine, "host", host, raising=False)
+    result = await server._decide_saved_proposal(server.MCPDecideTaskRequest(**pair, approved=True, reason="Checked"), "one")
+    assert result["confirmation_required"] and result["state"] == server.RunState.WAITING_APPROVAL.value
+    assert host.call.await_args.args[1]["call_id"] == pair["call_id"]
 
 
 def test_mcp_agent_lists_reads_and_cancels_live_runs(monkeypatch):

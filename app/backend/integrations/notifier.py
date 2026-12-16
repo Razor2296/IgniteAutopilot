@@ -1,6 +1,7 @@
 """Email notifications through SMTP (Gmail app password by default)."""
 
 import asyncio
+import hashlib
 import html
 import re
 import smtplib
@@ -525,13 +526,15 @@ def decision_detail(notice: RunNotification, language: str, theme: dict[str, str
     """Group movements by their stored outcome and currency. Keep data-quality issues separate."""
     lines, blocks = [], []
     labels = {"matched": "run_email_doc_badge_matched" if notice.decision_status == "approved" else "decision_proposed",
-              "review": "decision_verify", "pending": "decision_unpaid", "unidentified": "decision_unidentified"}
+              "review": "decision_verify", "pending": "decision_unpaid", "unidentified": "decision_unidentified",
+              "not_in_registry": "decision_unregistered", "bank_charge": "decision_bank_charge",
+              "no_charge": "decision_no_charge"}
     for outcome, label in labels.items():
         rows = [item for item in notice.items if item.get("outcome") == outcome]
         if not rows:
             continue
         totals: dict[str, Decimal] = {}
-        details = []
+        details, cells = [], []
         for row in rows:
             currency = str(row.get("currency") or "")
             raw = row.get("invoice_total") if row.get("invoice_total") is not None else row.get("payment_amount")
@@ -546,16 +549,31 @@ def decision_detail(notice: RunNotification, language: str, theme: dict[str, str
                 logger.debug("No numeric amount in reconciliation item")
             details.append(" · ".join(str(value) for value in (
                 row.get("invoice_number"), amount, row.get("payment_reference"), row.get("payment_date")) if value))
+            invoice, reference, date = (html.escape(str(row.get(key) or "")) for key in (
+                "invoice_number", "payment_reference", "payment_date"))
+            cells.append(
+                f"<tr><td style='padding:10px 8px;border-bottom:1px solid {theme['border']};word-break:break-word'>"
+                f"<strong>{invoice or reference}</strong>"
+                + (f"<div style='color:{theme['muted']};font-size:12px'>{reference}</div>" if invoice and reference else "")
+                + f"</td><td align='right' style='padding:10px 8px;border-bottom:1px solid {theme['border']}'>"
+                f"<strong>{html.escape(amount)}</strong><div style='color:{theme['muted']};font-size:12px'>{date}</div></td></tr>"
+            )
         heading = " · ".join([tr_language(language, label), str(len(rows)),
                               *(f"{value:,.2f} {key}" for key, value in sorted(totals.items()))])
         lines.extend([heading, *details])
-        blocks.append(f"<strong style='color:{theme['text']}'>{html.escape(heading)}</strong>"
-                      + "".join(f"<div style='padding:6px 0'>{html.escape(line)}</div>" for line in details if line))
-    missing = sum(item.get("outcome") == "unusable" for item in notice.items)
+        blocks.append(
+            f"<div style='padding:10px 8px;background:{theme['request_bg']};font-weight:700'>{html.escape(heading)}</div>"
+            f"<table role='presentation' width='100%' cellpadding='0' cellspacing='0' style='table-layout:fixed'>"
+            + "".join(cells) + "</table>")
+    missing = [item for item in notice.items if item.get("outcome") == "unusable"]
     if missing:
-        warning = tr_language(language, "decision_missing", count=missing)
-        lines.append(warning)
-        blocks.append(html.escape(warning))
+        warning = tr_language(language, "decision_missing", count=len(missing))
+        numbers = [str(item["invoice_number"]) for item in missing if item.get("invoice_number")]
+        if numbers:
+            warning += " " + tr_language(language, "decision_invoices") + " · " + ", ".join(numbers)
+        lines.insert(0, warning)
+        blocks.insert(0, f"<div style='padding:12px;background:{theme['result_bg']};border-left:4px solid "
+                         f"{theme['warning']}'>{html.escape(warning)}</div>")
     body = "".join(f"<tr><td style='padding:8px 32px 16px;color:{theme['paragraph']};font-size:14px'>{block}</td></tr>"
                    for block in blocks)
     return body, "\n".join(lines)
@@ -584,7 +602,10 @@ def render_run(notification: RunNotification, when: str, attachment_links: list[
         state = "with_errors"
     status = tr_language(language, f"decision_{decision}" if decision else f"run_email_{state}")
     title = process_title(language, module)
-    dated = process_datetime_label(language, when)
+    started = notification.process_start if decision else None
+    dated = process_datetime_label(language, started.astimezone().strftime("%Y-%m-%d %H:%M") if started else when)
+    reference = f"#{notification.process_hash}" if decision and notification.process_hash else ""
+    meta = tr_language(language, "decision_start", date=dated) if started else dated
     batch_chip = (
         f"<span style='display:inline-block;padding:2px 8px;border-radius:6px;background-color:{theme['batch_chip_bg']};"
         f"color:{theme['on_accent']};font-family:Consolas,Courier New,monospace;font-size:12px;font-weight:600'>"
@@ -645,15 +666,24 @@ def render_run(notification: RunNotification, when: str, attachment_links: list[
         plain_documents = ""
     subject_bits = [title]
     if decision:
-        subject_bits.append(status)
+        subject_bits.extend([status, dated.split(",")[0]])
+        if reference:
+            subject_bits.append(reference)
+        if any(item.get("needs_attention", item.get("outcome") in ("unusable", "review", "not_in_registry")) for item in notification.items):
+            subject_bits.append(tr_language(language, "decision_attention"))
     if state == "partial" or diagnostic:
         subject_bits.insert(0, tr_language(language, "run_email_sync_subject") if diagnostic else status)
-    if is_reconciliation and notification.batch_id:
+    if is_reconciliation and notification.batch_id and not decision:
         subject_bits.append(tr_language(language, "run_email_batch_chip", batch=notification.batch_id))
-    subject_bits.append(dated.split(",")[0])
+    if not decision:
+        subject_bits.append(dated.split(",")[0])
     subject = subject_line(" · ".join(subject_bits))
     summary_label = tr_language(language, "run_email_summary_label")
-    plain_parts = [title, dated, status, when, ""]
+    plain_parts = [title, meta, status, when, ""]
+    if reference:
+        plain_parts.insert(1, reference)
+        if notification.batch_id:
+            plain_parts.insert(2, tr_language(language, "run_email_batch_chip", batch=notification.batch_id))
     if paragraph:
         plain_parts.extend([summary_label, paragraph, ""])
     if plain_documents:
@@ -665,18 +695,19 @@ def render_run(notification: RunNotification, when: str, attachment_links: list[
     plain = "\n".join(plain_parts)
     if files:
         plain += "\n" + tr_language(language, "run_email_attachments_plain", names=", ".join(path.name for path in files))
-    fg_key, bg_key = STATUS_PILL_COLORS.get(state, ("header_accent", "status_pill_shell"))
+    pill_state = {"pending": "partial", "confirming": "partial", "rejected": "failed", "approved": "done"}.get(decision, state)
+    fg_key, bg_key = STATUS_PILL_COLORS.get(pill_state, ("header_accent", "status_pill_shell"))
     template = RUN_EMAIL_TEMPLATES.get(module) or RUN_EMAIL_TEMPLATES[DEFAULT_EMAIL_MODULE]
     body = template.format(
-        brand=html.escape(BRAND_NAME), status=html.escape(status),
+        brand=html.escape(BRAND_NAME), status=html.escape(reference if decision else status),
         process_title=html.escape(title), process_datetime=html.escape(dated),
-        header_meta=header_meta_html(theme, dated, batch_chip), batch_chip=batch_chip,
+        header_meta=header_meta_html(theme, meta, batch_chip), batch_chip=batch_chip,
         request_label=html.escape(request_label), task=html.escape(task),
         actions=html.escape(actions), history=html.escape(history),
         summary_block=summary_block_html(language, metrics, paragraph, theme, kpi_keys),
         documents_block=documents_block, result_block=result_block, attachment_block=attachment_block,
         status_pill=html.escape(status if decision else tr_language(language, STATUS_PILL_KEYS.get(state, "run_email_status_done"))),
-        activity_footer="" if decision else (
+        activity_footer=html.escape(f"{status} · {process_datetime_label(language, when)}") if decision else (
             f"<strong style='color:{theme['text']}'>{html.escape(request_label)}:</strong> {html.escape(task)}<br>"
             f"{html.escape(actions)}<br>{html.escape(history)}"
         ),
@@ -720,8 +751,16 @@ class EmailNotifier:
         """True when user, recipient and password are all available."""
         return bool(self.settings.smtp_user and self.recipient and get_secret(SMTP_PASSWORD_ENV))
 
-    def _send_sync(self, to: str, subject: str, plain: str, html_body: str | None, files: list[Path]) -> None:
-        """Send one message over STARTTLS (blocking; run in a thread)."""
+    def _send_sync(self, to: str, subject: str, plain: str, html_body: str | None, files: list[Path],
+                   report_sha256: str = "") -> None:
+        """Send one message over STARTTLS (blocking; run in a thread).
+
+        Raises:
+            OSError: The approved workbook is missing, changed or SMTP is unreachable.
+            smtplib.SMTPException: The server refused the message.
+        """
+        if report_sha256 and len(files) != 1:
+            raise OSError("Approved workbook unavailable")
         message = EmailMessage()
         message["From"] = f"Ignite Autopilot <{self.settings.smtp_user}>"
         message["To"] = to
@@ -734,8 +773,12 @@ class EmailNotifier:
             try:
                 data = path.read_bytes()
             except OSError as exc:
+                if report_sha256:
+                    raise
                 logger.warning("Could not read email attachment %s (%s)", path.name, type(exc).__name__)
                 continue
+            if report_sha256 and hashlib.sha256(data).hexdigest() != report_sha256:
+                raise OSError("Approved workbook changed")
             message.add_attachment(data, maintype=maintype, subtype=subtype, filename=path.name)
             for part in message.iter_attachments():
                 if part.get_filename() == path.name and part["Content-ID"] is None:
@@ -751,14 +794,14 @@ class EmailNotifier:
             smtp.send_message(message)
 
     async def send(self, to: str, subject: str, plain: str, html_body: str | None = None,
-                   files: list[str] | list[Path] | None = None) -> bool:
+                   files: list[str] | list[Path] | None = None, report_sha256: str = "") -> bool:
         """Send an email; returns False (and logs) instead of raising."""
         if not self.configured():
             logger.warning("Email not sent (SMTP not configured): %s", subject[:80])
             return False
         attachments = attachable_files([str(path) for path in (files or [])])
         try:
-            await asyncio.to_thread(self._send_sync, to, subject, plain, html_body, attachments)
+            await asyncio.to_thread(self._send_sync, to, subject, plain, html_body, attachments, report_sha256)
         except smtplib.SMTPAuthenticationError as exc:
             logger.error(
                 "Gmail rejected %s's app password (%s): create it while signed in to that account and store it as AUTOPILOT-SMTP-PASSWORD",
@@ -779,4 +822,6 @@ class EmailNotifier:
         files = attachable_files(record.run_notification.files if record.run_notification else [])
         links = [f"cid:{attachment_cid(index)}" for index, _path in enumerate(files)]
         subject, plain, html_body, files = render_activity(record, attachment_links=links or None)
+        if notice and notice.report_sha256:
+            return await self.send(self.recipient, subject, plain, html_body, files, report_sha256=notice.report_sha256)
         return await self.send(self.recipient, subject, plain, html_body, files)

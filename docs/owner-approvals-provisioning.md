@@ -4,7 +4,7 @@ Cursor, Ignite Chat and Autopilot share one owner-approval path for `decide_task
 
 | Client | How the owner confirms |
 | --- | --- |
-| Autopilot desktop | Approve / Reject in the window (local engine auth) |
+| Autopilot desktop | Personal Windows credential and the same authenticated alias as MCP |
 | Cursor | MCP `decide_task` with engine + owner headers (see `.cursor/mcp.json`) |
 | Ignite Chat | Same MCP path through APIM (see `docs/mcp-clients/cursor-ignite-chat.mcp.example.json`) |
 
@@ -12,17 +12,33 @@ Fail closed: without a valid owner credential mapped in Key Vault, hosted `decid
 
 ### Operational and test proposals
 
-Open **Conciliaciones pendientes** in the desktop sidebar to review the amounts, references and outcome for each saved proposal. Check whether it is operational or a test. Approving an operational proposal records the matched payments, leaves unpaid invoices open and queues the dashboard. Rejecting it leaves the settlements and dashboard unchanged. A test never writes operational settlements.
+Open **Conciliaciones pendientes** to inspect the evidence, date and process reference. The first approval keeps the proposal open and rotates its call ID. A different person at the same approval level must confirm. A rejection while open closes the proposal immediately. Practice runs follow the same rule and never settle live payments.
 
-Apply the updated flow schema before running on a shared database. Both clients need the same proposal store. When the workbook originates on another node, the deciding node needs access to the verified recovery copy in the private MCP upload container. Offline proposals remain on their originating desktop. Previously completed runs are historical records and do not require retroactive approval.
+### Deployment and enrollment
+
+1. Use a maintenance window to update every writer together. Before installing the [approval SQL](../app/dbt_objects/sql/conciliacion_pagos/payment_approval.sql), inspect existing open proposals with the query below. Resolve any duplicates through an authorized review. The unique index deliberately fails on conflicting data.
+2. Install the base flow schema, relational constraints and approval SQL in that order. The Python bootstrap reads the same files. Build `rpt_flow_aprobaciones` and run `assert_payment_approval_contract` on the Neon target.
+3. An administrator must bind each authorized alias in `ignite_flow.approval_identities` to the person's stable directory UUID in `person_id` and a nonempty `approval_level`. Use the same UUID for all aliases of one person. Set `enabled=false` to disable a binding. Do not enroll service identities or shared accounts. Keep identity administration separate from the decision API.
+4. Configure the existing owner digest map and enroll each profile. The desktop uses its personal credential from Windows Credential Manager or the injected owner token. It needs the same digest map as the gateway. No users are enrolled automatically. At least two distinct people at one level are required to release a proposal.
+5. Validate with a synthetic practice run before enabling live approvals. Confirm that replay, a second alias for the same person and a different level cannot release the report. Check the dashboard only after final confirmation.
+
+```sql
+select batch_id, count(*) as active_proposals
+from ignite_flow.reconciliation_runs
+where product = 'autopilot' and not es_prueba and status = 'waiting'
+  and batch_id is not null and owner_proposal is not null
+group by batch_id having count(*) > 1;
+```
+
+New manual drafts require the shared database. Legacy local drafts remain historical and cannot release payments through an offline decision. Review and restage any outstanding local draft against current evidence. Previously completed runs keep their historical decisions. Cross-node confirmation requires the verified workbook recovery copy in the private upload container.
 
 ### Decision handling
 
-For a saved proposal, use `reconciliation_status` to identify the selected invoices and date. Pass the exact `pending_decision` pair to `decide_task` with the owner's explicit boolean choice. A desktop proposal card uses the same saved reference. For an operational recommendation, select one entry from `pending_decisions` and include the owner's reason. This records advice only. Existing operational settlements stay unchanged.
+For a saved proposal, use `reconciliation_status` to identify the selected invoices and date. Pass the exact `pending_decision` pair to `decide_task` with the owner's explicit boolean choice and reason. If `confirmation_required` is true, another person must load the new pair. A desktop proposal card uses the same saved reference. For an operational recommendation, select one entry from `pending_decisions` and include the owner's reason. This records advice only. Existing operational settlements stay unchanged.
 
 If a client accidentally sends a decision through `start_task`, follow `decision_redirect` from `get_task`. Recheck the selected proposal and use `decide_task` once. A task ending, timing out or being cancelled cannot establish a business decision. On a stale card or lost response, reread status before reporting the result.
 
-Reconciliation email follows saved transitions only. A new proposal or actionable review sends a pending notice. A recorded approval or rejection sends the corresponding outcome. Only an approved test can include the verified workbook. Processing failures, retries and dashboard updates remain in activity. Delivery uses the existing activity email settings.
+Reconciliation email follows saved transitions only. A new proposal or actionable review sends a pending notice. A recorded approval or rejection sends the corresponding outcome. The first vote triggers an awaiting-confirmation notice. Only final approval can include the verified workbook. Processing failures, retries and dashboard updates remain in activity. Delivery uses the existing activity email settings.
 
 ## 1. Key Vault — `AUTOPILOT-APPROVAL-OWNERS`
 
@@ -90,7 +106,7 @@ Saved tests waiting for approval live in Neon (`ignite_flow.reconciliation_runs`
 - `get_task` with that `proposal_*` run id
 - `reconciliation_status` with `reconciliation_id` or `pending_only=true`
 
-Then, only after Julian confirms, `decide_task` with the exact `pending_decision` pair.
+Then, only after the authenticated reviewer decides, `decide_task` with the exact `pending_decision` pair.
 
 ## 5. Verify without deciding a real proposal
 

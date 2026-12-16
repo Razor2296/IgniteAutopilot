@@ -433,6 +433,8 @@ class ScheduledRoutine:
         for step in self.steps:
             publishing = step.endswith("__publish_reconciliation_mirrors")
             arguments: dict[str, Any] = {}
+            if step.endswith(("__reconcile_flow", "__process_payment_inbox")):
+                arguments["scheduled"] = True
             if batch_id and step.endswith("__reconcile_flow"):
                 arguments["batch_id"] = batch_id
             elif publishing:

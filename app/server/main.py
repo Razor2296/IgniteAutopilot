@@ -44,16 +44,18 @@ from backend.integrations.notifier import EmailNotifier
 from backend.integrations.watchers import WatcherManager
 from backend.processors.agent import AgentRunner
 from backend.processors.brains import model_catalog
-from backend.tools.mcp_gateway import OAUTH_NOT_SUPPORTED, MCPGateway, approval_actor, is_oauth_probe, owner_identity
+from backend.tools.mcp_gateway import OAUTH_NOT_SUPPORTED, OWNER_HEADER, MCPGateway, approval_actor, is_oauth_probe, owner_identity
 from backend.tools.mcp_host import MCPHost
 from backend.tools.memory import MemoryStore
 from backend.voice.voice_processor import TranscriptionError, decode_audio, load_voice_note, save_voice_note, transcribe
+from mcp_servers.shared.ide_client import personal_token
 
 ENGINE_TOKEN_ENV = "AUTOPILOT_ENGINE_TOKEN"  # noqa: S105 — an env var name, not a token
 """Env var with the engine token on the cloud node (Key Vault AUTOPILOT-ENGINE-TOKEN); desktops use a token file."""
 
 # Initialize logger
 logger = get_logger("server")
+
 
 TOKEN_FILE_NAME = "engine_token"  # noqa: S105
 """File in the data dir holding the shared secret between window and engine."""
@@ -147,12 +149,15 @@ async def lifespan(_app: FastAPI):
         engine.gateway = MCPGateway(engine.host, server_ids, lambda: engine.token,
                                     agent_handlers=agent_handlers if "agent" in server_ids else None)
         await engine.gateway.start()
+    delivery_task = asyncio.create_task(engine.activity.deliver_decisions())
     memory_task = asyncio.create_task(engine.memory.ensure_schema())
     engine.watchers.start()
     logger.info("Autopilot engine %s ready", ENGINE_VERSION)
     try:
         yield
     finally:
+        delivery_task.cancel()
+        await asyncio.gather(delivery_task, return_exceptions=True)
         memory_task.cancel()
         await engine.watchers.stop()
         if engine.gateway is not None:
@@ -275,6 +280,7 @@ async def _mcp_start_task(arguments: dict[str, Any]) -> dict:
         approve_for_me=False, attachments=attachments,
     )
     request._from_mcp = True
+    request._initiator = approval_actor.get() or "mcp"
     return await start_run(request)
 
 
@@ -323,7 +329,9 @@ def _proposal_view(row: dict) -> dict:
                 "review_cases": row["review_cases"], "started_at": row["started_at"]}
     return {"run_id": f"proposal_{row['id']}", "reconciliation_id": str(row["id"]),
             "pending_decision": row.get("pending_decision"), "items": row.get("decision_items") or [],
-            "is_test": row.get("is_test"),
+            "first_approver": row.get("first_approver"), "approval_level": row.get("approval_level"),
+            "is_test": row.get("is_test"), "process_hash": row.get("process_hash"),
+            "batch_id": row.get("batch_id"), "process_start": row.get("process_start") or row["started_at"],
             "state": RunState.WAITING_APPROVAL.value if row.get("approval_call") else row["status"],
             "pending_calls": [row["approval_call"]] if row.get("approval_call") else [],
             "message": row["message"], "started_at": row["started_at"]}
@@ -358,6 +366,12 @@ async def _mcp_get_task(arguments: dict[str, Any]) -> dict:
     return {**_task_view(run), "events": [event.model_dump(mode="json") for event in run.events[after:]]}
 
 
+def desktop_owner(engine_token: str) -> str:
+    """Use the signed-in profile's IDE credential and the same alias mapping as the gateway."""
+    token = personal_token()
+    return owner_identity([(OWNER_HEADER, token.encode())], engine_token) if token else ""
+
+
 async def _decide_saved_proposal(decision: MCPDecideTaskRequest, actor: str) -> dict:
     """Resolve only the persisted proposal returned by status, never replay an old agent tool."""
     reference = decision.run_id.partition("_")[2]
@@ -378,17 +392,21 @@ async def _decide_saved_proposal(decision: MCPDecideTaskRequest, actor: str) -> 
                 "recommendation_only": True}
     if len(rows) != 1 or rows[0].get("pending_decision") != expected or str(rows[0]["id"]) != reference:
         raise ValueError("no pending proposal")
+    if not decision.reason.strip():
+        raise ValueError("A payment decision requires a reason")
     test = rows[0]["is_test"]
     tool = "documents__approve_reconciliation_test" if test else "documents__decide_reconciliation"
     result, error = await engine.host.call(tool, {
-        **({} if test else {"call_id": decision.call_id}),
+        "call_id": decision.call_id,
         "run_id": reference, "actor": actor, "decision": "approve" if decision.approved else "reject",
-        "reason": decision.reason.strip() or tr("owner_approved" if decision.approved else "owner_rejected"),
+        "reason": decision.reason.strip(),
     })
     if error:
         raise RuntimeError("Saved proposal could not be decided")
-    return {**expected, "approved": decision.approved, "state": "done",
-            "message": result.splitlines()[0], "reconciliation_id": reference}
+    confirming = "AUTOPILOT_CONFIRMATION_REQUIRED=true" in result.splitlines()
+    return {**expected, "approved": decision.approved, "decision_recorded": True,
+            "state": RunState.WAITING_APPROVAL.value if confirming else ("done" if decision.approved else "failed"),
+            "confirmation_required": confirming, "message": result.splitlines()[0], "reconciliation_id": reference}
 
 
 async def _mcp_decide_task(arguments: dict[str, Any]) -> dict:
@@ -449,15 +467,23 @@ async def decide(run_id: str, call_id: str, decision: ApprovalDecision, request:
         actor = await asyncio.to_thread(owner_identity, request.headers.raw, engine.token)
         if not actor:
             raise HTTPException(status_code=403, detail=tr("owner_required"))
-    if run_id.startswith("proposal_"):
+    saved_proposal = run_id.startswith("proposal_")
+    run = None if saved_proposal else _run_or_404(run_id)
+    payment_call = run and any(event.data.get("call_id") == call_id and event.data.get("name") in (
+        "documents__decide_reconciliation", "documents__approve_reconciliation_test"
+    ) for event in run.events)
+    if engine.gateway is None and (saved_proposal or payment_call):
+        actor = await asyncio.to_thread(desktop_owner, engine.token)
+        if not actor:
+            raise HTTPException(status_code=403, detail=tr("owner_required"))
+    if saved_proposal:
         try:
-            saved = MCPDecideTaskRequest(run_id=run_id, call_id=call_id, approved=decision.approved)
+            saved = MCPDecideTaskRequest(run_id=run_id, call_id=call_id, approved=decision.approved, reason=decision.reason)
             return {"ok": True, **await _decide_saved_proposal(saved, actor)}
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(status_code=409, detail=tr(
                 "approval_expired" if isinstance(exc, ValueError) else "reconciliation_unavailable")) from exc
-    run = _run_or_404(run_id)
-    if not run.resolve_approval(call_id, decision.approved, actor=actor):
+    if not run or not run.resolve_approval(call_id, decision.approved, actor=actor, reason=decision.reason.strip()):
         raise HTTPException(status_code=409, detail="no pending approval for this call")
     logger.info("Run %s call %s %s by user", run_id, call_id, "approved" if decision.approved else "denied")
     return {"ok": True}

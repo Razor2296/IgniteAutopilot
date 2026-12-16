@@ -16,7 +16,7 @@ from backend.core.logging_setup import get_logger
 from backend.core.module_config import config_text, module_value
 from backend.core.policy import needs_approval
 from backend.core.runs import Run, ThreadStore
-from backend.core.schemas import ActivityRecord, EventType, Risk, RunNotification, RunRequest, RunState
+from backend.core.schemas import ActivityRecord, EventType, Risk, RunNotification, RunRequest, RunState, process_reference
 from backend.core.settings import get_settings
 from backend.integrations.notifier import (
     extract_azure_mirror_status,
@@ -316,6 +316,10 @@ class AgentRunner:
         info = self.host.tool(name)
         risk = self.host.risk_of(name)
         arguments, summary = split_plain_summary(block.get("input") or {}, risk, info.input_schema if info else {})
+        if name in ("documents__reconcile_payments", "documents__reconcile_flow", "documents__process_payment_inbox",
+                    "payments__process_payment_inbox"):
+            arguments.pop("scheduled", None)
+            arguments["initiator"] = request._initiator
         if name in OWNER_DECISION_TOOLS:
             arguments.pop("actor", None)
         release = name in (TEST_DECISION_TOOL, "documents__decide_reconciliation") and arguments.get("decision") == "approve"
@@ -382,7 +386,8 @@ class AgentRunner:
                 reference = str(uuid.UUID(markers["AUTOPILOT_RECONCILIATION_ID"]))
                 approval = str(uuid.UUID(markers["AUTOPILOT_APPROVAL_CALL"]))
                 decision_data = {"pending_decision": {"run_id": f"proposal_{reference}", "call_id": approval},
-                                 "next_tool": "decide_task", "proposal_summary": report_summary[0] if report_summary else ""}
+                                 "next_tool": "decide_task", "process_hash": process_reference(reference),
+                                 "proposal_summary": report_summary[0] if report_summary else ""}
             except (KeyError, ValueError):
                 logger.info("Resolve the saved proposal through reconciliation status")
         limit = get_settings().tool_result_max_chars

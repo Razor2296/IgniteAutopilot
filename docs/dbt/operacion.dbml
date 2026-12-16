@@ -127,7 +127,17 @@ Table ignite_flow.reconciliation_sources {
   Note: 'Fuentes del usuario contra las que se concilia (vistas del ERP, Excel, carpetas).'
 }
 
+Table ignite_flow.approval_identities {
+  alias text [pk, note: 'Authenticated owner alias. Shared desktop and service labels are excluded.']
+  person_id uuid [not null, note: 'Use one stable ID for all credentials belonging to a person.']
+  approval_level text [not null]
+  enabled boolean [not null, default: true]
+}
+
 Table ignite_flow.reconciliation_runs {
+  start_mode text [note: 'scheduled or manual. Legacy runs may have no recorded mode.']
+  initiated_by text [note: 'Original caller or system identity. Independent of both voters.']
+  approval_log jsonb [note: 'First and final votes with principal, alias, level, reason, and timestamp.']
   id uuid [pk, default: `gen_random_uuid()`]
   batch_id uuid
   product text [not null, note: 'autopilot | chat | api']
@@ -485,6 +495,26 @@ Table rpt_conciliacion.rpt_flow_duplicados_confirmados {
   Note: 'Grupos duplicados y corridas afectadas que identifica la prueba de dbt.'
 }
 
+Table rpt_conciliacion.rpt_flow_aprobaciones {
+  corrida_id uuid [pk]
+  lote_id uuid
+  origen text
+  started_at timestamptz
+  finished_at timestamptz
+  start_mode text
+  initiated_by text
+  status text
+  approval_stage text
+  first_approver text
+  approval_level text
+  first_approved_at timestamptz
+  decided_by text
+  decided_at timestamptz
+  report_ready boolean
+  azure_mirror_pending boolean
+  Note: 'Operational proposals only. Technical waits, practice runs and decision tokens are excluded.'
+}
+
 Table rpt_conciliacion.rpt_flow_lotes_publicables {
   run_id text [pk]
   finished_at timestamptz
@@ -540,6 +570,9 @@ Ref: rpt_conciliacion.rpt_flow_documentos.documento_id - rpt_conciliacion.stg_fl
 Ref: rpt_conciliacion.rpt_flow_cruce_erp.cruce_id - rpt_conciliacion.stg_flow__cruces.cruce_id
 Ref: rpt_conciliacion.rpt_flow_lotes.lote_id - rpt_conciliacion.stg_flow__lotes.lote_id
 Ref: rpt_conciliacion.rpt_flow_duplicados_confirmados.run_ids <> ignite_flow.reconciliation_runs.id [note: 'Relación de vista por pertenencia al arreglo']
+Ref: rpt_conciliacion.rpt_flow_aprobaciones.corrida_id - ignite_flow.reconciliation_runs.id
+Ref: rpt_conciliacion.rpt_flow_aprobaciones.lote_id > ignite_flow.batches.id
+Ref: rpt_conciliacion.rpt_flow_aprobaciones.first_approver > ignite_flow.approval_identities.alias [note: 'Logical lookup by the recorded alias']
 Ref: rpt_conciliacion.rpt_flow_lotes_publicables.run_id - ignite_flow.reconciliation_runs.id [note: 'El espejo recibe el UUID en texto']
 
 Table rpt_conciliacion.rpt_azure_invoice_extractions [note: 'Vista dbt de exportación con el JSON completo de extracción y metadatos.'] {
@@ -611,6 +644,7 @@ TableGroup flujo_fuentes [note: 'ignite_flow: escrito por Ignite Autopilot'] {
   ignite_flow.extractions
   ignite_flow.reconciliation_sources
   ignite_flow.reconciliation_runs
+  ignite_flow.approval_identities
   ignite_flow.reconciliation_matches
   ignite_flow.run_sources
 }
@@ -636,6 +670,7 @@ TableGroup flujo_reportes [note: 'dbt marts: lo que leen las personas e Ignite C
   rpt_conciliacion.rpt_flow_lotes
   rpt_conciliacion.rpt_flow_duplicados_confirmados
   rpt_conciliacion.rpt_flow_lotes_publicables
+  rpt_conciliacion.rpt_flow_aprobaciones
 }
 
 TableGroup flujo_intermedio {

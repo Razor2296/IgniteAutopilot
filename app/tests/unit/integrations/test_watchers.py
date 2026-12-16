@@ -182,7 +182,7 @@ async def test_scheduled_routine_runs_steps_in_order_once_per_slot_and_catches_u
     routine = watchers.ScheduledRoutine(activity, host, state, "payment_reconciliation", spec)
     assert await routine.poll_once() == 1, "the 08:00 slot (missed or just reached) runs at the first check"
     assert host.calls == ["payments__process_payment_inbox", "payments__process_payment_inbox", "documents__reconcile_flow"]
-    assert host.arguments[-1] == {"batch_id": batch}
+    assert host.arguments[-1] == {"batch_id": batch, "scheduled": True}
     assert "✉ factura" in activity.records[0].detail and "5 matched" in activity.records[0].detail
     now[0] = datetime(2026, 11, 11, 11, 59)
     assert await routine.poll_once() == 0, "08:00 already ran"

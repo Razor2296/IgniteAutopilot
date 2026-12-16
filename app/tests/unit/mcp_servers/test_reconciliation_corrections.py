@@ -136,7 +136,7 @@ def test_unpaired_invoice_without_amounts_is_not_awaiting_payment(reconciliation
     result = reconciliation.reconcile([invoice], [])
 
     assert not result["pending"]
-    assert result["incomplete"] == [{"invoice": invoice}]
+    assert result["incomplete"] == [{"invoice": invoice, "needs_attention": True}]
 
 
 def test_optional_header_no_encontrado_still_leaves_an_unpaid_invoice_pending(reconciliation_sql):
