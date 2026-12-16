@@ -146,6 +146,8 @@ The cloud node exposes `start_task`, `upload_file`, `reconciliation_status`, `li
 
 ### Reconciliation approvals
 
+The Windows installer includes the MCP client for IDEs. The optional owner setup stores a personal credential in Windows Credential Manager. Open **Autopilot MCP - IDE settings** in Start for the generated Codex, Cursor and VS Code profiles. See [MCP setup and owner enrollment](docs/owner-approvals-provisioning.md#3-mcp-clients-no-literals).
+
 The desktop and MCP share one decision per proposal. In the desktop app, choose **Approve and publish** or **Reject proposal**. A timeout or cancellation leaves the proposal pending. A decision closes it. An approved test releases the verified Excel report before the dashboard update. If that update fails, retry only the update.
 
 For Ignite Chat, read `pending_calls` from `get_task` and show the exact action to the owner. Only after the owner confirms, send `decide_task` with the matching `run_id`, `call_id`, a JSON boolean `approved` and an optional `reason`. For a live call, poll for the result. Acknowledging the decision alone does not confirm publication. Denying a proposed release rejects the proposal. Denying an unrelated tool skips it.

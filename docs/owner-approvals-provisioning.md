@@ -57,6 +57,24 @@ API: `ignite-autopilot-apim` / `autopilot` (path `/autopilot`). Canonical policy
 
 ## 3. MCP clients (no literals)
 
+### Windows installer and IDEs with stdio
+
+Install Ignite Autopilot and select **Configure personal approvals for Autopilot MCP** on the final page. Enter the personal Autopilot approval token issued to you in the Windows dialog. The name field labels the entry locally. The server identifies you using the registered token digest. No installer grants approval rights. Cancelling keeps the other tools available.
+
+Setup generates profiles under `%LOCALAPPDATA%\IgniteAutopilot\mcp-clients`. Open **Autopilot MCP - IDE settings** from Start. Import the matching entry into the trusted user settings of your IDE. Replace any previous direct HTTP entry for the same server. Keep unrelated servers. Restart the MCP connection.
+
+| Client | Profile |
+| --- | --- |
+| Codex | `codex.toml` |
+| Cursor or compatible MCP client | `cursor.json` |
+| VS Code | `vscode.json` |
+
+Other stdio clients can run the installed `Ignite Autopilot.exe` with the two arguments `--run-module` and `mcp_servers.shared.ide_client`. No token belongs in the command or IDE profile. The client uses the configured Azure CLI identity and Key Vault for the service and subscription credentials, or their injected environment values. Only trusted clients should be connected to the owner profile.
+
+The personal credential lives in Windows Credential Manager under `IgniteAutopilot/ApprovalOwner` for the current user on this PC. It is sent to APIM only for `decide_task`. The server independently verifies the token and pending call. Updates reuse the stored entry. Use **Autopilot MCP** in Start to replace it. Remove the entry from Credential Manager to disconnect that Windows profile and revoke the corresponding digest in Key Vault to revoke the credential everywhere. Silent installation generates the profiles without prompting or enrolling anyone.
+
+### HTTP-only clients
+
 | Client | Config |
 | --- | --- |
 | Cursor / APIM | `.cursor/mcp.json` uses `AUTOPILOT_MCP_AUTH`, `AUTOPILOT_OWNER_TOKEN` and `AUTOPILOT_APIM_AUTOPILOT_KEY`. |
