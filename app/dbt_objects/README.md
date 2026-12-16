@@ -68,6 +68,11 @@ The same command applies to these stages:
 dbt run --target neon --select int_ejecutar_conciliacion --vars '{reconciliation_request_id: "<request UUID without hyphens>"}'
 ```
 
+The `invoice_amounts` operation receives every extraction, including empty row sets. It returns
+`unreadable` for an empty extraction so its position is preserved alongside the other invoices.
+The `match` operation marks review and incomplete results with `needs_attention`. The MCP saves
+the flag with the proposal so decision emails can reuse it without repeating the reconciliation.
+
 The model runs the SQL in a session private to that dbt invocation and writes the outcome to
 `ignite_flow.reconciliation_requests`. The MCP removes the handoff row after reading it and
 persists outcomes through the existing audit path. Each new request also purges abandoned handoffs older

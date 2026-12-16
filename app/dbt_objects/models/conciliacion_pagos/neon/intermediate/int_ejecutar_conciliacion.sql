@@ -9,7 +9,9 @@
 update {{ source('ignite_flow', 'reconciliation_requests') }} request
 set result = case request.operation
     when 'invoice_amounts' then (
-        select coalesce(jsonb_agg(to_jsonb(row)), '[]'::jsonb)
+        select coalesce(jsonb_agg(to_jsonb(row) || jsonb_build_object(
+            'unreadable', jsonb_array_length(request.payload->'extractions'->row.idx->'rows') = 0
+        )), '[]'::jsonb)
         from pg_temp.resolver_importe_factura(request.payload->'extractions') row
     )
     when 'validate' then (
@@ -20,7 +22,9 @@ set result = case request.operation
         ) row
     )
     when 'match' then (
-        select coalesce(jsonb_agg(to_jsonb(row)), '[]'::jsonb)
+        select coalesce(jsonb_agg(to_jsonb(row) || jsonb_build_object(
+            'needs_attention', row.outcome in ('review', 'incomplete')
+        )), '[]'::jsonb)
         from pg_temp.conciliar_documentos(
             request.payload->'invoices', request.payload->'payments',
             coalesce((request.payload->>'tolerance')::double precision, {{ var('tolerancia_monto') }}),

@@ -59,6 +59,8 @@ def rules_database(reconciliation_dsn):
     model = environment.from_string(model_path.read_text(encoding="utf-8"))
     with psycopg.connect(reconciliation_dsn, row_factory=dict_row) as connection:
         connection.execute(reconciliation.REQUEST_SCHEMA_SQL)
+        # The real dbt CLI uses an independent connection and must see this handoff table.
+        connection.commit()
         connection.execute(rules.instalar_reglas_flujo_neon_sql("pg_temp"))
         try:
             yield connection, model, variables

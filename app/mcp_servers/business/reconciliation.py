@@ -238,13 +238,13 @@ def invoices_from_extractions(
     """
     extractions = [
         {"idx": idx, "require_line_items": require_line_items, "rows": [_invoice_row_evidence(row) for row in rows]}
-        for idx, (rows, _, require_line_items) in enumerate(inputs) if rows
+        for idx, (rows, _, require_line_items) in enumerate(inputs)
     ]
     resolved = _execute_dbt("invoice_amounts", {"extractions": extractions}, conn) if extractions else []
     evidence = {row["idx"]: row for row in resolved}
     if evidence.keys() != {extraction["idx"] for extraction in extractions}:
         raise RuntimeError("dbt did not return evidence for every invoice.")
-    return [_invoice_from_evidence(rows, source, evidence[idx]) if rows else None
+    return [None if evidence[idx].get("unreadable") else _invoice_from_evidence(rows, source, evidence[idx])
             for idx, (rows, source, _) in enumerate(inputs)]
 
 
@@ -405,8 +405,8 @@ def validate_invoices(extracted: list[Invoice], registered: list[Invoice], toler
         RuntimeError: Neon is not configured.
         psycopg.Error: The dbt rules could not be executed.
     """
-    if not extracted or not registered:
-        return [], extracted.copy()
+    if not extracted:
+        return [], []
     rows = _execute_dbt("validate", {
         "invoices": _registry_rows(extracted), "registered": _registry_rows(registered), "tolerance": tolerance,
     }, conn)
@@ -521,6 +521,8 @@ def reconcile(invoices: list[Invoice], payments: list[Payment], tolerance: float
             references["invoice"] = invoices[invoice_index]
         if payment_index is not None:
             references["payment"] = payments[payment_index]
+        if row.get("needs_attention"):
+            references["needs_attention"] = True
         if outcome in ("matched", "review"):
             references.update(score=row["score"], reasons=row["reasons"])
             if outcome == "matched":

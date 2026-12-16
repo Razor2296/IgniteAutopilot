@@ -10,7 +10,10 @@
     "retry_sqlstates": ["08S01", "40001", "HY000", "HYT00", "HYT01"]
   },
   "activity": {
-    "activity_list_limit": 200
+    "activity_list_limit": 200,
+    "delivery_poll_seconds": 30,
+    "delivery_lease_seconds": 300,
+    "delivery_max_attempts": 8
   },
   "attachments": {
     "max_upload_bytes": 26214400,
@@ -103,6 +106,8 @@
       "documents__reconciliation_review_cases",
       "documents__reconcile_pending",
       "documents__payment_flow_pass",
+      "documents__process_payment_inbox",
+      "payments__process_payment_inbox",
       "documents__decide_reconciliation",
       "documents__reconciliation_status",
       "mirror__publish_reconciliation_mirrors",

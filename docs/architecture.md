@@ -10,6 +10,8 @@ registrada y lo que cambia algo importante pide tu aprobación.
 
 ## Conciliación de pagos y diagrama de referencia
 
+**December 16, 2026 update.** The [end-to-end review](payment-e2e-review.md) covers ingestion paths, approval, publication, notification failures, and remaining tests. The table below summarizes the earlier environment review.
+
 Revisión del 14 de diciembre de 2026. Se compararon el código, la configuración del contenedor y los recursos de Azure. La preparación anticipada de SQL y los nuevos correos corresponden al código local pendiente de despliegue.
 
 | Etapa | Comportamiento comprobado | Diferencia o límite |
@@ -280,51 +282,65 @@ correo y extrae los documentos, y después la PC concilia contra tu ERP. 🟪 es
 ```mermaid
 sequenceDiagram
     autonumber
-    box rgb(227,242,253) PC del usuario
-        participant WM as ⏰ Horario
-        participant DL as 📊 Conciliación (PC)
+    box rgb(227,242,253) User PC
+        participant WM as ⏰ Scheduler
+        participant DL as 📊 Desktop reconciliation
         participant ERP as 🗄️ ERP SQL Server
     end
-    box rgb(237,231,246) Nube (Azure)
-        participant D as ☁️ Flujo de pagos
+    box rgb(237,231,246) Azure cloud
+        participant D as ☁️ Payment workflow
         participant FY as 🤖 Foundry
     end
-    box rgb(251,233,231) Externos
+    box rgb(251,233,231) External services
         participant GM as 📧 Gmail
         participant AV as 🛡️ ClamAV
         participant IA as 📄 Ignite API
     end
-    box rgb(224,242,241) Datos
+    box rgb(224,242,241) Data
         participant N as 🐘 Neon ignite_flow
         participant AZ as 🗄️ Azure SQL
     end
+    actor Owner as Owner
 
-    Note over WM: 03:00 · 08:00 · 12:00 · 16:00 · 19:00 · 00:00<br/>o "concilia ahora"
+    Note over WM: 03:00 · 08:00 · 12:00 · 16:00 · 19:00 · 00:00<br/>or "reconcile now"
     rect rgb(237,231,246)
-        Note over WM,D: 🟪 1 · Recibir (en la nube)
-        WM->>D: procesar correos (despierta la nube si está apagada)
-        D->>N: 🔒 candado + dónde quedó el buzón
-        D->>GM: correos nuevos
-        D->>D: descarta spam, sin adjunto y no-pagos
-        D->>AV: escanea adjuntos
-        D->>IA: extrae facturas y comprobantes
-        D->>N: guarda lotes, documentos y datos extraídos
-        D-->>WM: resumen
+        Note over WM,D: 🟪 1 · Cloud ingestion
+        WM->>D: Process email and wake the cloud node if needed
+        D->>N: 🔒 Acquire the lease and read the mailbox checkpoint
+        D->>GM: Fetch new messages
+        D->>D: Skip spam, messages without attachments, and unrelated email
+        D->>AV: Scan attachments
+        D->>IA: Extract invoices and payment receipts
+        D->>N: Save batches, documents, and extracted data
+        D-->>WM: Return the summary
     end
     rect rgb(227,242,253)
-        Note over WM,ERP: 🟦 2 · Conciliar (en tu PC)
-        WM->>DL: conciliar
-        DL->>N: documentos extraídos
-        DL->>ERP: facturas y egresos del ERP (vistas rpt)
-        DL->>DL: dbt aplica las reglas y decide el cruce
-        DL->>N: guarda la corrida y el resultado de dbt
-        DL->>AZ: publica la réplica verificada
-        DL->>FY: resultado de dbt e historial acotado de Neon
-        FY-->>DL: recomendación y siguiente paso
-        DL->>N: registra aprobar o rechazar, con motivo y hora
-        DL-->>WM: resumen + Excel en tu PC
+        Note over WM,ERP: 🟦 2 · Desktop reconciliation
+        WM->>DL: Start reconciliation
+        DL->>N: Retrieve extracted documents
+        DL->>ERP: Read invoices and outgoing payments from ERP reporting views
+        DL->>DL: Run dbt matching rules
+        opt Cases selected for advisory review
+            DL->>FY: Send dbt results and limited Neon history
+            FY-->>DL: Return recommendations
+        end
+        DL->>N: Save the pending proposal and draft reference
+        DL-->>WM: Return the proposal for owner review
+        Owner->>DL: Submit a decision on the saved proposal
+        opt First approval
+            DL->>N: Record the first vote and rotate the decision token
+            DL-->>Owner: Await confirmation without releasing Excel
+        end
+        alt A different person at the same level confirms
+            DL->>N: Verify evidence and record results and decision
+            DL-->>Owner: Release the Excel workbook
+            DL->>AZ: Request publication through dbt
+            AZ-->>DL: Confirm publication or report a pending update
+        else Owner rejects
+            DL->>N: Record rejection without releasing Excel or publishing results
+        end
     end
-    Note over WM,N: La decisión no cambia el resultado de dbt ni ejecuta la sugerencia.<br/>Un cambio de cruce vuelve a dbt. Ignite Chat solo lee Neon.
+    Note over WM,N: Reviewing a Foundry recommendation is independent of approving the proposal.
 ```
 
 Si la PC estuvo apagada a una hora programada, la corrida se hace una sola vez al prenderla. Cada paso se reintenta
