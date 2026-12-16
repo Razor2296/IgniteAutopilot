@@ -70,39 +70,31 @@ def test_saved_owner_token_is_published_without_being_logged(monkeypatch, caplog
     class Registry:
         """Stand-in for the Windows user-environment key."""
 
-        REG_SZ = 1
-        HKEY_CURRENT_USER = 1
-        KEY_SET_VALUE = 2
-        KEY_QUERY_VALUE = 1
-
         def __init__(self):
             """Start with no published credential."""
             self.stored = {}
 
-        def OpenKey(self, root, path, reserved, access):
-            """Return this registry so the caller can read and write one value."""
+        def RegOpenKeyEx(self, root, path, reserved, access):
+            """Open the stand-in environment key."""
             return self
 
-        def __enter__(self):
-            """Support the registry key context manager."""
-            return self
-
-        def __exit__(self, *args):
-            """Close the stand-in key."""
-            return False
-
-        def QueryValueEx(self, key, name):
-            """Return a stored value or the same error Windows uses for a missing one."""
+        def RegQueryValueEx(self, key, name):
+            """Return a stored value or the same missing-value error Windows uses."""
             if name not in self.stored:
-                raise FileNotFoundError(name)
-            return self.stored[name], self.REG_SZ
+                raise ide_client.WindowsCredentialError(2, "RegQueryValueEx", "not found")
+            return self.stored[name], 1
 
-        def SetValueEx(self, key, name, reserved, kind, value):
+        def RegSetValueEx(self, key, name, reserved, kind, value):
             """Record one environment value."""
             self.stored[name] = value
 
+        def RegCloseKey(self, key):
+            """Close the stand-in key."""
+
     registry = Registry()
-    monkeypatch.setattr(ide_client, "winreg", registry)
+    constants = SimpleNamespace(HKEY_CURRENT_USER=1, KEY_QUERY_VALUE=1, KEY_SET_VALUE=2, REG_SZ=1)
+    monkeypatch.setattr(ide_client, "win32api", registry)
+    monkeypatch.setattr(ide_client, "win32con", constants)
     monkeypatch.setattr(ide_client, "_notify_environment", lambda: None)
     with caplog.at_level(logging.INFO):
         ide_client.publish_owner_token("")

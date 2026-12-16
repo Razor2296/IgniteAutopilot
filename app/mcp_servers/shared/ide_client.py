@@ -23,13 +23,12 @@ from backend.core.settings import get_secret, get_settings
 from backend.tools.mcp_gateway import error_result
 
 try:
-    import winreg
-
     import win32api
+    import win32con
     import win32cred
     from pywintypes import error as WindowsCredentialError
 except ImportError:
-    win32api = win32cred = winreg = None
+    win32api = win32con = win32cred = None
     WindowsCredentialError = OSError
 
 logger = get_logger("ide_client")
@@ -68,21 +67,31 @@ def personal_token() -> str:
 
 def publish_owner_token(token: str) -> None:
     """Publish an enrolled credential for the existing HTTP owner header. Never log the value."""
-    if not token or winreg is None:
+    if not token or win32api is None or win32con is None:
         return
+    key = None
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0,
-                            winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as key:
-            try:
-                current, _ = winreg.QueryValueEx(key, OWNER_ENV)
-            except FileNotFoundError:
-                current = ""
-            if current == token:
-                return
-            winreg.SetValueEx(key, OWNER_ENV, 0, winreg.REG_SZ, token)
-    except OSError:
+        key = win32api.RegOpenKeyEx(win32con.HKEY_CURRENT_USER, "Environment", 0,
+                                    win32con.KEY_QUERY_VALUE | win32con.KEY_SET_VALUE)
+        try:
+            current, _ = win32api.RegQueryValueEx(key, OWNER_ENV)
+        except WindowsCredentialError as exc:
+            if getattr(exc, "winerror", None) != 2:
+                raise
+            logger.info("Owner credential was not yet published for the HTTP approval header")
+            current = ""
+        if current == token:
+            return
+        win32api.RegSetValueEx(key, OWNER_ENV, 0, win32con.REG_SZ, token)
+    except (OSError, WindowsCredentialError):
         logger.warning("Owner credential could not be published for the HTTP approval header")
         return
+    finally:
+        if key is not None:
+            try:
+                win32api.RegCloseKey(key)
+            except (OSError, WindowsCredentialError):
+                logger.info("Owner credential registry key was already closed")
     _notify_environment()
     logger.info("Owner credential published for the HTTP approval header")
 
