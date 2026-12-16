@@ -45,6 +45,11 @@ jobs:
       - name: Ruff
         run: python -m ruff check app
 
+      - name: Cloud engine policy
+        env:
+          AUTOPILOT_DISABLE_VAULT: "1"
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-cloud-policy.ps1
+
       - name: Unit tests
         env:
           AUTOPILOT_DISABLE_VAULT: "1"

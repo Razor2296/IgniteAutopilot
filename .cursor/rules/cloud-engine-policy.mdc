@@ -1,0 +1,14 @@
+---
+description: Cloud engine policy is a blocking pre-push and CI gate
+alwaysApply: true
+---
+
+# Cloud engine policy (hard rule)
+
+A change that the cloud engine cannot import, or an error handler that does not log or re-raise, must not be pushed. Do not treat this as a verbal check.
+
+- Before every push, `scripts/git-hooks/pre-push` runs `scripts/check-cloud-policy.ps1`. A failing run exits non-zero and the push stops.
+- The same script is the CI step **Cloud engine policy** in `.github/workflows/ci.yml`, before the full unit suite. A failure fails the pull request check.
+- The script runs `test_code_policies.py` and `test_cloud_connectors_and_engine_import_on_linux`. Forbidden imports include `winreg`. Every `except` must log or re-raise.
+- Do not skip the hook with `--no-verify`. Do not weaken those tests to make a violating change pass. Fix the code so it matches the tests.
+- Keep `.cursor/mcp.json` on the existing HTTP endpoint. This gate does not change that file.

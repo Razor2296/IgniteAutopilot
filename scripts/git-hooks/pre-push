@@ -1,0 +1,6 @@
+#!/bin/sh
+# Reject the push when the cloud engine policy tests fail.
+root=$(git rev-parse --show-toplevel) || exit 1
+cd "$root" || exit 1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root/scripts/check-cloud-policy.ps1"
+exit $?
