@@ -24,8 +24,10 @@ from backend.tools.mcp_gateway import error_result
 try:
     import win32api
     import win32cred
+    from pywintypes import error as WindowsCredentialError
 except ImportError:
     win32api = win32cred = None
+    WindowsCredentialError = OSError
 
 logger = get_logger("ide_client")
 
@@ -56,7 +58,7 @@ def personal_token() -> str:
     try:
         saved = win32cred.CredRead(OWNER_TARGET, win32cred.CRED_TYPE_GENERIC, 0)
         return saved["CredentialBlob"].decode("utf-16-le").strip()
-    except (win32cred.error, UnicodeError):
+    except (WindowsCredentialError, UnicodeError):
         logger.info("No usable personal approval credential for this profile")
         return ""
 
@@ -79,7 +81,7 @@ def enroll(replace: bool = False) -> None:
                              "UserName": name, "CredentialBlob": token.encode("utf-16-le"),
                              "Persist": win32cred.CRED_PERSIST_LOCAL_MACHINE}, 0)
         win32api.MessageBox(0, tr("ide_owner_saved"), "Autopilot MCP", 0)
-    except (win32cred.error, ValueError) as exc:
+    except (WindowsCredentialError, ValueError) as exc:
         if getattr(exc, "winerror", None) == 1223:
             logger.info("Owner enrollment cancelled")
             return

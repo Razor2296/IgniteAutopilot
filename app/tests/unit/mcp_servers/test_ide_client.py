@@ -3,6 +3,7 @@
 import json
 import logging
 import tomllib
+import uuid
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -34,8 +35,9 @@ def test_enrollment_persists_once_per_windows_profile(monkeypatch):
     """A subsequent setup must neither prompt nor replace an existing owner credential."""
     monkeypatch.delenv(ide_client.OWNER_ENV, raising=False)
     cred = Mock(CRED_TYPE_GENERIC=1, CREDUI_FLAGS_GENERIC_CREDENTIALS=1, CREDUI_FLAGS_ALWAYS_SHOW_UI=2,
-                CREDUI_FLAGS_DO_NOT_PERSIST=4, CRED_PERSIST_LOCAL_MACHINE=2, error=OSError)
-    cred.CredRead.side_effect = [OSError(), {"CredentialBlob": "personal".encode("utf-16-le")}]
+                CREDUI_FLAGS_DO_NOT_PERSIST=4, CRED_PERSIST_LOCAL_MACHINE=2)
+    missing = ide_client.WindowsCredentialError(1168, "CredRead", "Element not found")
+    cred.CredRead.side_effect = [missing, {"CredentialBlob": "personal".encode("utf-16-le")}]
     cred.CredUIPromptForCredentials.return_value = ("reviewer", "personal", False)
     monkeypatch.setattr(ide_client, "win32cred", cred)
     monkeypatch.setattr(ide_client, "win32api", Mock())
@@ -44,6 +46,20 @@ def test_enrollment_persists_once_per_windows_profile(monkeypatch):
     cred.CredUIPromptForCredentials.assert_called_once()
     cred.CredWrite.assert_called_once()
     assert cred.CredWrite.call_args.args[0]["CredentialBlob"] == "personal".encode("utf-16-le")
+
+
+@pytest.mark.skipif(ide_client.win32cred is None, reason="Requires Windows Credential Manager")
+def test_first_install_windows_lookup_and_cancel(monkeypatch):
+    """Exercise real CredRead on an absent target, then simulate closing the prompt."""
+    monkeypatch.delenv(ide_client.OWNER_ENV, raising=False)
+    monkeypatch.setattr(ide_client, "OWNER_TARGET", f"AutopilotTest-{uuid.uuid4()}")
+    prompt = Mock(side_effect=ide_client.WindowsCredentialError(1223, "CredUIPromptForCredentials", "Cancelled"))
+    monkeypatch.setattr(ide_client.win32cred, "CredUIPromptForCredentials", prompt)
+    monkeypatch.setattr(ide_client, "win32api", Mock())
+    ide_client.enroll()
+    prompt.assert_called_once()
+    ide_client.win32api.MessageBox.assert_not_called()
+    assert ide_client.personal_token() == ""
 
 
 @pytest.mark.asyncio
