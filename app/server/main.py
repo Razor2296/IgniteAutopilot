@@ -48,7 +48,7 @@ from backend.tools.mcp_gateway import OAUTH_NOT_SUPPORTED, OWNER_HEADER, MCPGate
 from backend.tools.mcp_host import MCPHost
 from backend.tools.memory import MemoryStore
 from backend.voice.voice_processor import TranscriptionError, decode_audio, load_voice_note, save_voice_note, transcribe
-from mcp_servers.shared.ide_client import personal_token
+from mcp_servers.shared.ide_client import personal_token, reviewer_credential
 
 ENGINE_TOKEN_ENV = "AUTOPILOT_ENGINE_TOKEN"  # noqa: S105 — an env var name, not a token
 """Env var with the engine token on the cloud node (Key Vault AUTOPILOT-ENGINE-TOKEN); desktops use a token file."""
@@ -133,7 +133,8 @@ async def lifespan(_app: FastAPI):
     engine.activity = ActivityLog(engine.memory, engine.notifier)
     engine.host.on_decision = engine.activity.record_decision
     engine.runner = AgentRunner(
-        engine.host, engine.threads, engine.activity, engine.memory, owner_resolver=lambda: desktop_owner(engine.token),
+        engine.host, engine.threads, engine.activity, engine.memory,
+        owner_resolver=lambda reviewer="": desktop_owner(engine.token, reviewer),
     )
     engine.watchers = WatcherManager(engine.activity, engine.host)
     exposed = get_settings().expose_mcp_servers
@@ -368,10 +369,16 @@ async def _mcp_get_task(arguments: dict[str, Any]) -> dict:
     return {**_task_view(run), "events": [event.model_dump(mode="json") for event in run.events[after:]]}
 
 
-def desktop_owner(engine_token: str) -> str:
-    """Use the signed-in profile's IDE credential and the same alias mapping as the gateway."""
-    token = personal_token()
-    return owner_identity([(OWNER_HEADER, token.encode())], engine_token) if token else ""
+def desktop_owner(engine_token: str, reviewer: str = "") -> str:
+    """Resolve the signed-in owner, or a named reviewer whose saved credential matches that alias."""
+    token = reviewer_credential(reviewer) if reviewer else personal_token()
+    if not token:
+        return ""
+    alias = owner_identity([(OWNER_HEADER, token.encode())], engine_token)
+    if reviewer and alias.lower() != reviewer.lower():
+        logger.info("Requested reviewer does not match the saved approval credential")
+        return ""
+    return alias
 
 
 async def _decide_saved_proposal(decision: MCPDecideTaskRequest, actor: str) -> dict:

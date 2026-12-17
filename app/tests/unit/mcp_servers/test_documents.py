@@ -452,6 +452,19 @@ async def test_contract_due_alerts_once_per_milestone(env):
     assert docs.contracts_due(30) == ""
 
 
+def test_reviewer_assignments_split_first_vote_and_confirmation():
+    """A reviewer sees an open proposal as a first vote and another person's approval as a confirmation."""
+    waiting = {"id": "new", "approval_call": "call-new", "is_test": True, "matched": 10,
+               "review": 0, "pending": 0, "unidentified": 0, "first_approver": "", "decision_items": []}
+    saved = {**waiting, "id": "saved", "approval_call": "call-saved", "first_approver": "julian", "is_test": False}
+    julian = docs.reviewer_assignments([waiting, saved], "julian")
+    razor = docs.reviewer_assignments([waiting, saved], "razor")
+    assert [item["reconciliation_id"] for item in julian["approve_or_reject"]] == ["new"]
+    assert [item["reconciliation_id"] for item in julian["already_voted"]] == ["saved"]
+    assert razor["confirm_or_reject"][0]["first_approver"] == "julian"
+    assert [item["reconciliation_id"] for item in razor["approve_or_reject"]] == ["new"]
+
+
 def test_document_risks():
     """Extraction/analysis run alone (own APIs, nothing of the user changes); registries and reports are reversible writes."""
     assert resolve_risk(docs.READ) is Risk.READ

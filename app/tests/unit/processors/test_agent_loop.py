@@ -212,7 +212,7 @@ async def test_desktop_chat_records_the_owner_decision_without_a_card(tmp_path):
     arguments = {"run_id": "test-id", "decision": "approve", "reason": "Lo apruebo.", "actor": "forged"}
     script = [([tool_use("decision", name, arguments)], "tool_use"), ([text("OK")], "end_turn")]
     runner, _, host = make_runner(tmp_path, script, {name: Risk.DESTRUCTIVE})
-    runner.owner_resolver = lambda: "julian"
+    runner.owner_resolver = lambda reviewer="": "julian"
     run = Run("thr_chat_decision")
     await asyncio.wait_for(runner.execute(run, RunRequest(text="Lo apruebo.", approve_for_me=True)), timeout=5)
     assert EventType.APPROVAL_REQUIRED not in types_of(run)
@@ -226,12 +226,39 @@ async def test_desktop_chat_refuses_a_decision_without_an_owner(tmp_path):
     arguments = {"run_id": "test-id", "decision": "approve", "reason": "Lo apruebo."}
     script = [([tool_use("decision", name, arguments)], "tool_use"), ([text("OK")], "end_turn")]
     runner, _, host = make_runner(tmp_path, script, {name: Risk.DESTRUCTIVE})
-    runner.owner_resolver = lambda: ""
+    runner.owner_resolver = lambda reviewer="": ""
     run = Run("thr_chat_owner")
     await asyncio.wait_for(runner.execute(run, RunRequest(text="Lo apruebo.")), timeout=5)
     assert not host.calls and EventType.APPROVAL_REQUIRED not in types_of(run)
     result = next(event for event in run.events if event.type == EventType.TOOL_RESULT)
     assert result.data["status"] == "denied"
+
+
+@pytest.mark.asyncio
+async def test_named_reviewer_votes_without_a_card(tmp_path):
+    """The user named in the chat is the voter when that saved credential matches."""
+    name = "documents__approve_reconciliation_test"
+    arguments = {"run_id": "test-id", "decision": "approve", "reason": "Lo confirmo.", "reviewer": "razor", "actor": "forged"}
+    script = [([tool_use("decision", name, arguments)], "tool_use"), ([text("OK")], "end_turn")]
+    runner, _, host = make_runner(tmp_path, script, {name: Risk.DESTRUCTIVE})
+    runner.owner_resolver = lambda reviewer="": "razor" if reviewer == "razor" else ""
+    run = Run("thr_named_reviewer")
+    await asyncio.wait_for(runner.execute(run, RunRequest(text="Como razor, lo confirmo.")), timeout=5)
+    assert EventType.APPROVAL_REQUIRED not in types_of(run)
+    assert host.calls == [(name, {"run_id": "test-id", "decision": "approve", "reason": "Lo confirmo.", "actor": "razor"})]
+
+
+@pytest.mark.asyncio
+async def test_reviewer_queue_uses_the_verified_user(tmp_path):
+    """The queue is loaded for the verified user and does not open an approval card."""
+    name = "documents__reviewer_queue"
+    script = [([tool_use("queue", name, {"reviewer": "razor"})], "tool_use"), ([text("OK")], "end_turn")]
+    runner, _, host = make_runner(tmp_path, script, {name: Risk.READ})
+    runner.owner_resolver = lambda reviewer="": "razor" if reviewer == "razor" else ""
+    run = Run("thr_reviewer_queue")
+    await asyncio.wait_for(runner.execute(run, RunRequest(text="soy razor")), timeout=5)
+    assert EventType.APPROVAL_REQUIRED not in types_of(run)
+    assert host.calls == [(name, {"reviewer": "razor"})]
 
 
 @pytest.mark.asyncio

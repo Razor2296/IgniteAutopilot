@@ -73,6 +73,9 @@ OWNER_DECISION_TOOLS = frozenset(module_value("agent", "owner_decision_tools"))
 TEST_DECISION_TOOL = module_value("agent", "test_decision_tool")
 """Only this operation maps an explicit denial of release to a business rejection."""
 
+REVIEWER_QUEUE_TOOL = module_value("agent", "reviewer_queue_tool")
+"""Read tool that lists the waiting reconciliations for the user identified in the desktop chat."""
+
 RECONCILIATION_TOOLS = frozenset(module_value("notifier", "reconciliation_tools"))
 """Tool names that select the reconciliation run-email module."""
 
@@ -331,6 +334,8 @@ class AgentRunner:
             self.owner_resolver is not None and not request._from_mcp
             and name in OWNER_DECISION_TOOLS and name in RECONCILIATION_TOOLS
         )
+        reviewer = str(arguments.get("reviewer") or "").strip()
+        named_reviewer = self.owner_resolver is not None and not request._from_mcp and (chat_decision or name == REVIEWER_QUEUE_TOOL)
         gated = not redirect and not chat_decision and (name in OWNER_DECISION_TOOLS or needs_approval(risk, request.approve_for_me))
         started = time.monotonic()
         run.emit(
@@ -352,16 +357,19 @@ class AgentRunner:
                 "and use decide_task for the exact proposal the owner selected. Do not retry this tool, start another task, "
                 "ask for a second confirmation or claim that a decision was saved.", False
             )
-        elif chat_decision:
+        elif named_reviewer:
             try:
-                actor = await asyncio.to_thread(self.owner_resolver)
+                actor = await asyncio.to_thread(self.owner_resolver, reviewer)
             except (OSError, ValueError) as exc:
                 logger.warning("Desktop owner could not be resolved: %s", type(exc).__name__)
                 actor = ""
             if not actor:
                 status = "denied"
                 text, is_error = tr("owner_required"), True
+            elif name == REVIEWER_QUEUE_TOOL:
+                arguments["reviewer"] = actor
             else:
+                arguments.pop("reviewer", None)
                 arguments["actor"] = actor
         elif gated:
             servers = (getattr(self.host, "registry", None) or {}).get("servers", {})
