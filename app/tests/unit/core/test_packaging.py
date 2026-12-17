@@ -26,7 +26,8 @@ def test_build_bundles_every_registry_module():
     """Every module the MCP registry starts lives in a package the build collects, plus config and frontend data."""
     for package in ("backend", "server", "mcp_servers"):
         assert f"'--collect-submodules', '{package}'" in BUILD_SCRIPT
-    assert "'--hidden-import', 'desktop.launcher'" in BUILD_SCRIPT and "config');config" in BUILD_SCRIPT and "frontend');frontend" in BUILD_SCRIPT
+    assert "'--hidden-import', 'desktop.launcher'" in BUILD_SCRIPT and "'--hidden-import', 'win32timezone'" in BUILD_SCRIPT
+    assert "config');config" in BUILD_SCRIPT and "frontend');frontend" in BUILD_SCRIPT
     assert (REPO_DIR / "app" / "desktop" / "icon.ico").is_file() and "desktop\\icon.ico" in BUILD_SCRIPT
     registry = json.loads((REPO_DIR / "app" / "config" / "mcp_servers.json").read_text(encoding="utf-8"))
     for spec in registry["servers"].values():

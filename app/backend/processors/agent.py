@@ -29,6 +29,7 @@ from backend.integrations.notifier import (
     extract_report_paths,
 )
 from backend.processors.brains import BrainError, brain_for, parse_model
+from backend.tools.mcp_gateway import approval_aliases
 from backend.tools.mcp_host import GATED_RISKS, PLAIN_SUMMARY_ARG, MCPHost
 from backend.tools.memory import MemoryStore
 
@@ -75,6 +76,24 @@ TEST_DECISION_TOOL = module_value("agent", "test_decision_tool")
 
 REVIEWER_QUEUE_TOOL = module_value("agent", "reviewer_queue_tool")
 """Read tool that lists the waiting reconciliations for the user identified in the desktop chat."""
+
+REVIEWER_CHAT = re.compile(module_value("agent", "reviewer_chat_pattern"), re.IGNORECASE)
+"""Chat text that starts a reconciliation review and must name the person who is deciding."""
+
+REVIEWER_PREFIXES = tuple(module_value("agent", "reviewer_prefixes"))
+"""Words that introduce the person who is identifying, as in 'como razor'."""
+
+
+def mentioned_reviewer(text: str, aliases: list[str]) -> str:
+    """Return the enrolled alias who is identifying, even if the other person's name is also mentioned."""
+    prefixes = "|".join(re.escape(prefix) for prefix in REVIEWER_PREFIXES)
+    identified = [alias for alias in aliases if re.search(
+        rf"(?<![A-Za-z0-9_])(?:{prefixes})\s+{re.escape(alias)}(?![A-Za-z0-9_])", text, re.IGNORECASE)]
+    if len(identified) == 1:
+        return identified[0]
+    found = [alias for alias in aliases if re.search(
+        rf"(?<![A-Za-z0-9_]){re.escape(alias)}(?![A-Za-z0-9_])", text, re.IGNORECASE)]
+    return found[0] if len(found) == 1 else ""
 
 RECONCILIATION_TOOLS = frozenset(module_value("notifier", "reconciliation_tools"))
 """Tool names that select the reconciliation run-email module."""
@@ -205,7 +224,7 @@ class AgentRunner:
         activity: ActivityLog | None = None,
         memory: MemoryStore | None = None,
         brain_factory: Callable[[str], Any] | None = None,
-        owner_resolver: Callable[[], str] | None = None,
+        owner_resolver: Callable[..., str] | None = None,
     ) -> None:
         """Wire the collaborators; `brain_factory(provider)` lets tests inject a fake model."""
         self.host = host
@@ -243,13 +262,46 @@ class AgentRunner:
         )
         return prompt + VOICE_TURN_RULES if request.voice else prompt
 
+    async def _reviewer_note(self, request: RunRequest, thread: dict) -> str:
+        """Attach the verified reviewer's queue for the model. The chat transcript stays the user's words."""
+        if request._from_mcp or self.owner_resolver is None:
+            return ""
+        aliases = await asyncio.to_thread(approval_aliases)
+        reviewer = mentioned_reviewer(request.text, aliases) or str(thread.get("reviewer") or "")
+        if not reviewer and not REVIEWER_CHAT.search(request.text):
+            return ""
+        if not reviewer:
+            return "\n\nAsk which enrolled user is reviewing before discussing a reconciliation decision."
+        try:
+            actor = await asyncio.to_thread(self.owner_resolver, reviewer)
+        except (OSError, ValueError, ImportError) as exc:
+            logger.warning("Desktop reviewer could not be resolved: %s", type(exc).__name__)
+            actor = ""
+        if not actor:
+            thread.pop("reviewer", None)
+            return "\n\n" + tr("reviewer_unverified", reviewer=reviewer)
+        thread["reviewer"] = actor
+        try:
+            queue, failed = await self.host.call(REVIEWER_QUEUE_TOOL, {"reviewer": actor})
+        except (OSError, RuntimeError, TimeoutError) as exc:
+            logger.warning("Reviewer queue unavailable: %s", type(exc).__name__)
+            return f"\n\nVerified reviewer: {actor}. The waiting proposals could not be loaded."
+        if failed:
+            return f"\n\nVerified reviewer: {actor}. The waiting proposals could not be loaded."
+        return (
+            f"\n\nVerified reviewer: {actor}. This is the same Ignite chat. Do not say another session is required.\n"
+            f"Show only this person's proposals. If the message approves or rejects, record that decision for the proposals they named.\n"
+            f"{queue}"
+        )
+
     async def execute(self, run: Run, request: RunRequest) -> None:
         """Run the full tool-use loop for one request; never raises."""
         settings = get_settings()
         thread = self.threads.load(run.thread_id)
         if request.project:
             thread["project"] = request.project
-        thread["messages"].append({"role": "user", "content": request.text + attachment_note(request.attachments)})
+        note = await self._reviewer_note(request, thread)
+        thread["messages"].append({"role": "user", "content": request.text + attachment_note(request.attachments) + note})
         thread["transcript"].append({
             "role": "user", "text": request.text, "at": run.started_at.isoformat(), "voice": request.voice,
             "voice_id": request.voice_id, "voice_seconds": request.voice_seconds,
@@ -360,7 +412,7 @@ class AgentRunner:
         elif named_reviewer:
             try:
                 actor = await asyncio.to_thread(self.owner_resolver, reviewer)
-            except (OSError, ValueError) as exc:
+            except (OSError, ValueError, ImportError) as exc:
                 logger.warning("Desktop owner could not be resolved: %s", type(exc).__name__)
                 actor = ""
             if not actor:

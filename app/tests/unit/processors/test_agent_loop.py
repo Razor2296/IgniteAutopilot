@@ -206,8 +206,9 @@ async def test_proposal_requires_explicit_decision(tmp_path, choice):
 
 
 @pytest.mark.asyncio
-async def test_desktop_chat_records_the_owner_decision_without_a_card(tmp_path):
+async def test_desktop_chat_records_the_owner_decision_without_a_card(tmp_path, monkeypatch):
     """The Ignite chat message is the decision. The desktop must not open a second card."""
+    monkeypatch.setattr("backend.processors.agent.approval_aliases", lambda: [])
     name = "documents__approve_reconciliation_test"
     arguments = {"run_id": "test-id", "decision": "approve", "reason": "Lo apruebo.", "actor": "forged"}
     script = [([tool_use("decision", name, arguments)], "tool_use"), ([text("OK")], "end_turn")]
@@ -220,8 +221,9 @@ async def test_desktop_chat_records_the_owner_decision_without_a_card(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_desktop_chat_refuses_a_decision_without_an_owner(tmp_path):
+async def test_desktop_chat_refuses_a_decision_without_an_owner(tmp_path, monkeypatch):
     """A desktop decision without a signed-in owner stays in the chat and does not open a card."""
+    monkeypatch.setattr("backend.processors.agent.approval_aliases", lambda: [])
     name = "documents__approve_reconciliation_test"
     arguments = {"run_id": "test-id", "decision": "approve", "reason": "Lo apruebo."}
     script = [([tool_use("decision", name, arguments)], "tool_use"), ([text("OK")], "end_turn")]
@@ -235,8 +237,9 @@ async def test_desktop_chat_refuses_a_decision_without_an_owner(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_named_reviewer_votes_without_a_card(tmp_path):
+async def test_named_reviewer_votes_without_a_card(tmp_path, monkeypatch):
     """The user named in the chat is the voter when that saved credential matches."""
+    monkeypatch.setattr("backend.processors.agent.approval_aliases", lambda: [])
     name = "documents__approve_reconciliation_test"
     arguments = {"run_id": "test-id", "decision": "approve", "reason": "Lo confirmo.", "reviewer": "razor", "actor": "forged"}
     script = [([tool_use("decision", name, arguments)], "tool_use"), ([text("OK")], "end_turn")]
@@ -249,8 +252,9 @@ async def test_named_reviewer_votes_without_a_card(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_reviewer_queue_uses_the_verified_user(tmp_path):
+async def test_reviewer_queue_uses_the_verified_user(tmp_path, monkeypatch):
     """The queue is loaded for the verified user and does not open an approval card."""
+    monkeypatch.setattr("backend.processors.agent.approval_aliases", lambda: [])
     name = "documents__reviewer_queue"
     script = [([tool_use("queue", name, {"reviewer": "razor"})], "tool_use"), ([text("OK")], "end_turn")]
     runner, _, host = make_runner(tmp_path, script, {name: Risk.READ})
@@ -259,6 +263,23 @@ async def test_reviewer_queue_uses_the_verified_user(tmp_path):
     await asyncio.wait_for(runner.execute(run, RunRequest(text="soy razor")), timeout=5)
     assert EventType.APPROVAL_REQUIRED not in types_of(run)
     assert host.calls == [(name, {"reviewer": "razor"})]
+
+
+@pytest.mark.asyncio
+async def test_named_reviewer_sees_only_their_queue(tmp_path, monkeypatch):
+    """A verified Razor message loads Razor's queue and does not tell the model to use another session."""
+    monkeypatch.setattr("backend.processors.agent.approval_aliases", lambda: ["julian", "razor"])
+    script = [([text("Revisa estas propuestas.")], "end_turn")]
+    runner, claude, host = make_runner(tmp_path, script, {"documents__reviewer_queue": Risk.READ})
+    runner.owner_resolver = lambda reviewer="": "razor" if reviewer == "razor" else ""
+    run = Run("thr_razor_queue")
+    await asyncio.wait_for(runner.execute(run, RunRequest(text="Como razor, revisa lo que Julian aprobó.")), timeout=5)
+    sent = claude.requests[0]["messages"][-1]["content"]
+    assert "Verified reviewer: razor" in sent and "another session" in sent
+    assert host.calls == [("documents__reviewer_queue", {"reviewer": "razor"})]
+    thread = runner.threads.load(run.thread_id)
+    assert thread["reviewer"] == "razor"
+    assert thread["transcript"][0]["text"] == "Como razor, revisa lo que Julian aprobó."
 
 
 @pytest.mark.asyncio

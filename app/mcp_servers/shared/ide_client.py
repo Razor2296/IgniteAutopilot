@@ -27,9 +27,10 @@ try:
     import win32api
     import win32con
     import win32cred
+    import win32timezone
     from pywintypes import error as WindowsCredentialError
 except ImportError:
-    win32api = win32con = win32cred = None
+    win32api = win32con = win32cred = win32timezone = None
     WindowsCredentialError = OSError
 
 logger = get_logger("ide_client")
@@ -48,6 +49,9 @@ APIM_ENV = "AUTOPILOT_APIM_AUTOPILOT_KEY"
 
 OWNER_TARGET = module_value("ide_client", "owner_target")
 """Generic credential scoped to the signed-in Windows user."""
+
+CREDENTIAL_TIMEZONE = win32timezone
+"""pywin32 imports this module only while decoding a saved credential timestamp."""
 
 AGENT_URL = module_value("ide_client", "agent_url")
 """APIM route for agent tools only."""
@@ -75,12 +79,12 @@ def reviewer_credential(alias: str) -> str:
 
 def _read_credential(target: str) -> str:
     """Read one generic credential. Missing or unreadable entries become an empty value."""
-    if win32cred is None:
+    if win32cred is None or CREDENTIAL_TIMEZONE is None:
         return ""
     try:
         saved = win32cred.CredRead(target, win32cred.CRED_TYPE_GENERIC, 0)
         return saved["CredentialBlob"].decode("utf-16-le").strip()
-    except (WindowsCredentialError, UnicodeError, KeyError, AttributeError):
+    except (WindowsCredentialError, UnicodeError, KeyError, AttributeError, ImportError):
         logger.info("No usable approval credential for the requested reviewer")
         return ""
 
