@@ -4,6 +4,7 @@ import asyncio
 import ctypes
 import json
 import os
+import re
 import sys
 from contextlib import asynccontextmanager
 from typing import Any
@@ -57,11 +58,30 @@ def personal_token() -> str:
     injected = os.getenv(OWNER_ENV, "").strip()
     if injected or win32cred is None:
         return injected
+    return _read_credential(OWNER_TARGET)
+
+
+def reviewer_credential(alias: str) -> str:
+    """Return the saved credential for one enrolled alias. Never log the value.
+
+    A named reviewer is read from that alias's own credential first. The signed-in credential is
+    returned only when no separate one exists, so the caller can reject a different person.
+    """
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", alias):
+        return ""
+    specific = _read_credential(f"{OWNER_TARGET}/{alias}")
+    return specific or personal_token()
+
+
+def _read_credential(target: str) -> str:
+    """Read one generic credential. Missing or unreadable entries become an empty value."""
+    if win32cred is None:
+        return ""
     try:
-        saved = win32cred.CredRead(OWNER_TARGET, win32cred.CRED_TYPE_GENERIC, 0)
+        saved = win32cred.CredRead(target, win32cred.CRED_TYPE_GENERIC, 0)
         return saved["CredentialBlob"].decode("utf-16-le").strip()
-    except (WindowsCredentialError, UnicodeError):
-        logger.info("No usable personal approval credential for this profile")
+    except (WindowsCredentialError, UnicodeError, KeyError, AttributeError):
+        logger.info("No usable approval credential for the requested reviewer")
         return ""
 
 

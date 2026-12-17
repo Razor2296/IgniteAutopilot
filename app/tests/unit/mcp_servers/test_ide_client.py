@@ -65,6 +65,28 @@ def test_first_install_windows_lookup_and_cancel(monkeypatch):
     assert ide_client.personal_token() == ""
 
 
+def test_named_reviewer_reads_that_credential_without_logging_it(monkeypatch, caplog):
+    """A named reviewer uses that alias's saved credential, and the value stays out of the log."""
+    monkeypatch.delenv(ide_client.OWNER_ENV, raising=False)
+    cred = Mock(CRED_TYPE_GENERIC=1)
+
+    def read(target, _kind, _flags):
+        """Return a different credential for the named reviewer than for the signed-in user."""
+        blob = "razor-secret" if str(target).endswith("/razor") else "julian-secret"
+        return {"CredentialBlob": blob.encode("utf-16-le")}
+
+    cred.CredRead.side_effect = read
+    monkeypatch.setattr(ide_client, "win32cred", cred)
+    monkeypatch.setattr(ide_client, "OWNER_TARGET", "IgniteAutopilot/ApprovalOwner")
+    with caplog.at_level(logging.INFO):
+        assert ide_client.reviewer_credential("razor") == "razor-secret"
+    assert "razor-secret" not in caplog.text
+    cred.CredRead.side_effect = ide_client.WindowsCredentialError(1168, "CredRead", "Element not found")
+    monkeypatch.setenv(ide_client.OWNER_ENV, "signed-in")
+    assert ide_client.reviewer_credential("julian") == "signed-in"
+    assert ide_client.reviewer_credential("not a user") == ""
+
+
 def test_saved_owner_token_is_published_without_being_logged(monkeypatch, caplog):
     """The installer writes the enrolled credential for the existing HTTP header and does not log it."""
     class Registry:

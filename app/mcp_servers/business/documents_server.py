@@ -2440,6 +2440,38 @@ async def reconcile_pending() -> str:
     return text
 
 
+def reviewer_assignments(rows: list[dict], reviewer: str) -> dict[str, list[dict]]:
+    """Split waiting proposals into this reviewer's first vote, confirmation, or vote already saved."""
+    groups: dict[str, list[dict]] = {"approve_or_reject": [], "confirm_or_reject": [], "already_voted": []}
+    for row in rows:
+        if not row.get("approval_call"):
+            continue
+        first = str(row.get("first_approver") or "")
+        raw_items = row.get("decision_items") or []
+        if isinstance(raw_items, str):
+            try:
+                raw_items = json.loads(raw_items)
+            except ValueError:
+                logger.info("Reviewer queue skipped unreadable proposal items")
+                raw_items = []
+        item = {
+            "reconciliation_id": str(row.get("id") or ""),
+            "pending_decision": {"run_id": f"proposal_{row['id']}", "call_id": row["approval_call"]},
+            "is_test": bool(row.get("is_test")),
+            "matched": row.get("matched"), "review": row.get("review"),
+            "pending": row.get("pending"), "unidentified": row.get("unidentified"),
+            "first_approver": first, "started_at": row.get("started_at"),
+            "invoices": decision_items(raw_items if isinstance(raw_items, list) else []),
+        }
+        if not first:
+            groups["approve_or_reject"].append(item)
+        elif first.lower() == reviewer.lower():
+            groups["already_voted"].append(item)
+        else:
+            groups["confirm_or_reject"].append(item)
+    return groups
+
+
 def reconciliation_message(row: dict[str, Any], language: str = "") -> str:
     """Keep payment outcomes separate from report availability and publication."""
     text = REPORT_TEXT[report_language(language)]
@@ -2470,6 +2502,36 @@ def reconciliation_message(row: dict[str, Any], language: str = "") -> str:
             elif pending is True:
                 parts.append(text["mirror_pending"])
     return " ".join(parts)
+
+
+@server.tool(annotations=READ)
+async def reviewer_queue(reviewer: str, language: str = "") -> str:
+    """List the waiting reconciliations for the user who identified in the Ignite chat.
+
+    approve_or_reject is a first vote. confirm_or_reject checks another person's approval.
+    already_voted must not be voted again by this user.
+    """
+    alias = reviewer.strip()
+    text = REPORT_TEXT[report_language(language)]
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", alias):
+        raise ToolError(text["reviewer_unknown"])
+    try:
+        conn = await asyncio.to_thread(open_flow)
+        try:
+            rows = await asyncio.to_thread(flow_store.reconciliation_history, conn, None, 20, True)
+        finally:
+            conn.close()
+    except (psycopg.Error, RuntimeError) as exc:
+        logger.warning("Reviewer queue unavailable (%s)", type(exc).__name__)
+        raise ToolError(text["status_unknown"]) from exc
+    return json.dumps({
+        "reviewer": alias,
+        "approve_or_reject_intro": text["reviewer_first"].format(reviewer=alias),
+        "confirm_or_reject_intro": text["reviewer_confirm"].format(reviewer=alias),
+        "already_voted_intro": text["reviewer_waiting"].format(reviewer=alias),
+        "empty": text["reviewer_empty"].format(reviewer=alias),
+        **reviewer_assignments(rows, alias),
+    }, ensure_ascii=False, default=str)
 
 
 @server.tool(annotations=READ)

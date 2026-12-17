@@ -110,6 +110,7 @@
       "payments__process_payment_inbox",
       "documents__decide_reconciliation",
       "documents__reconciliation_status",
+      "documents__reviewer_queue",
       "mirror__publish_reconciliation_mirrors",
       "documents__publish_reconciliation_mirrors",
       "mirror__retry_reconciliation_test_mirror",
@@ -347,6 +348,7 @@
   "agent": {
     "owner_decision_tools": ["documents__record_reconciliation_review", "documents__approve_reconciliation_test", "documents__decide_reconciliation", "agent__decide_task"],
     "test_decision_tool": "documents__approve_reconciliation_test",
+    "reviewer_queue_tool": "documents__reviewer_queue",
     "history_max_messages": 60,
     "recall_limit": 4,
     "preview_chars": 600,
