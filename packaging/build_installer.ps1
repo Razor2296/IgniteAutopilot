@@ -57,7 +57,7 @@ $pyiArgs = @(
     '--add-data', "$(Join-Path $app 'dbt_objects\sql\conciliacion_pagos');dbt_objects\sql\conciliacion_pagos",
     '--add-data', "$(Join-Path $app 'desktop\icon.ico');.",
     '--collect-submodules', 'backend', '--collect-submodules', 'server', '--collect-submodules', 'mcp_servers',
-    '--hidden-import', 'desktop.launcher',
+    '--hidden-import', 'desktop.launcher', '--hidden-import', 'win32timezone',
     # mcp is followed through the servers' imports (collect-all would pull its CLI, which needs typer);
     # webview and pythonnet ship PyInstaller hooks.
     '--collect-submodules', 'uvicorn',

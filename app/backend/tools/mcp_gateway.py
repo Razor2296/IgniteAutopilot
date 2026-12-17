@@ -54,6 +54,18 @@ OWNER_TOOLS = frozenset(module_value("agent", "owner_decision_tools"))
 approval_actor: ContextVar[str] = ContextVar("approval_actor", default="")
 
 
+def approval_aliases() -> list[str]:
+    """Return the configured approval aliases. The credential digests stay inside this function."""
+    try:
+        owners = json.loads(get_secret(module_value("mcp_gateway", "owner_secret")) or "{}")
+    except ValueError:
+        logger.warning("Invalid approval owner configuration")
+        return []
+    if not isinstance(owners, dict):
+        return []
+    return [name for name in owners if re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", name)]
+
+
 def owner_identity(headers: list, engine_token: str) -> str:
     """Resolve one credential to a configured pseudonymous owner. Never trust caller-supplied names."""
     tokens = [value for key, value in headers if key.lower() == OWNER_HEADER]

@@ -85,6 +85,8 @@ def test_named_reviewer_reads_that_credential_without_logging_it(monkeypatch, ca
     monkeypatch.setenv(ide_client.OWNER_ENV, "signed-in")
     assert ide_client.reviewer_credential("julian") == "signed-in"
     assert ide_client.reviewer_credential("not a user") == ""
+    cred.CredRead.side_effect = ModuleNotFoundError("win32timezone")
+    assert ide_client.reviewer_credential("razor") == "signed-in"
 
 
 def test_saved_owner_token_is_published_without_being_logged(monkeypatch, caplog):

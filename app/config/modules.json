@@ -349,6 +349,8 @@
     "owner_decision_tools": ["documents__record_reconciliation_review", "documents__approve_reconciliation_test", "documents__decide_reconciliation", "agent__decide_task"],
     "test_decision_tool": "documents__approve_reconciliation_test",
     "reviewer_queue_tool": "documents__reviewer_queue",
+    "reviewer_chat_pattern": "concili|aprob|rechaz|factura|propuesta",
+    "reviewer_prefixes": ["como", "soy", "as", "i am"],
     "history_max_messages": 60,
     "recall_limit": 4,
     "preview_chars": 600,
