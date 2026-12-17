@@ -132,7 +132,9 @@ async def lifespan(_app: FastAPI):
     engine.notifier = EmailNotifier()
     engine.activity = ActivityLog(engine.memory, engine.notifier)
     engine.host.on_decision = engine.activity.record_decision
-    engine.runner = AgentRunner(engine.host, engine.threads, engine.activity, engine.memory)
+    engine.runner = AgentRunner(
+        engine.host, engine.threads, engine.activity, engine.memory, owner_resolver=lambda: desktop_owner(engine.token),
+    )
     engine.watchers = WatcherManager(engine.activity, engine.host)
     exposed = get_settings().expose_mcp_servers
     if exposed:
