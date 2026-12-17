@@ -206,6 +206,35 @@ async def test_proposal_requires_explicit_decision(tmp_path, choice):
 
 
 @pytest.mark.asyncio
+async def test_desktop_chat_records_the_owner_decision_without_a_card(tmp_path):
+    """The Ignite chat message is the decision. The desktop must not open a second card."""
+    name = "documents__approve_reconciliation_test"
+    arguments = {"run_id": "test-id", "decision": "approve", "reason": "Lo apruebo.", "actor": "forged"}
+    script = [([tool_use("decision", name, arguments)], "tool_use"), ([text("OK")], "end_turn")]
+    runner, _, host = make_runner(tmp_path, script, {name: Risk.DESTRUCTIVE})
+    runner.owner_resolver = lambda: "julian"
+    run = Run("thr_chat_decision")
+    await asyncio.wait_for(runner.execute(run, RunRequest(text="Lo apruebo.", approve_for_me=True)), timeout=5)
+    assert EventType.APPROVAL_REQUIRED not in types_of(run)
+    assert host.calls == [(name, {"run_id": "test-id", "decision": "approve", "reason": "Lo apruebo.", "actor": "julian"})]
+
+
+@pytest.mark.asyncio
+async def test_desktop_chat_refuses_a_decision_without_an_owner(tmp_path):
+    """A desktop decision without a signed-in owner stays in the chat and does not open a card."""
+    name = "documents__approve_reconciliation_test"
+    arguments = {"run_id": "test-id", "decision": "approve", "reason": "Lo apruebo."}
+    script = [([tool_use("decision", name, arguments)], "tool_use"), ([text("OK")], "end_turn")]
+    runner, _, host = make_runner(tmp_path, script, {name: Risk.DESTRUCTIVE})
+    runner.owner_resolver = lambda: ""
+    run = Run("thr_chat_owner")
+    await asyncio.wait_for(runner.execute(run, RunRequest(text="Lo apruebo.")), timeout=5)
+    assert not host.calls and EventType.APPROVAL_REQUIRED not in types_of(run)
+    result = next(event for event in run.events if event.type == EventType.TOOL_RESULT)
+    assert result.data["status"] == "denied"
+
+
+@pytest.mark.asyncio
 async def test_foundry_review_always_waits_for_owner_decision(tmp_path):
     """Approve for me cannot record a human reconciliation decision."""
     name = "documents__record_reconciliation_review"

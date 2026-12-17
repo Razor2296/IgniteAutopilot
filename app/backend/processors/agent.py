@@ -1,5 +1,6 @@
 """Agent loop: plan, call MCP tools under the approval policy, answer, log activity (any provider)."""
 
+import asyncio
 import json
 import platform
 import re
@@ -201,6 +202,7 @@ class AgentRunner:
         activity: ActivityLog | None = None,
         memory: MemoryStore | None = None,
         brain_factory: Callable[[str], Any] | None = None,
+        owner_resolver: Callable[[], str] | None = None,
     ) -> None:
         """Wire the collaborators; `brain_factory(provider)` lets tests inject a fake model."""
         self.host = host
@@ -208,6 +210,7 @@ class AgentRunner:
         self.activity = activity
         self.memory = memory
         self.brain_factory = brain_factory or brain_for
+        self.owner_resolver = owner_resolver
 
     async def _recall(self, text: str) -> str:
         """Return a system-prompt block with relevant memories ('' when unavailable)."""
@@ -324,7 +327,11 @@ class AgentRunner:
             arguments.pop("actor", None)
         release = name in (TEST_DECISION_TOOL, "documents__decide_reconciliation") and arguments.get("decision") == "approve"
         redirect = request._from_mcp and name in OWNER_DECISION_TOOLS and name in RECONCILIATION_TOOLS
-        gated = not redirect and (name in OWNER_DECISION_TOOLS or needs_approval(risk, request.approve_for_me))
+        chat_decision = (
+            self.owner_resolver is not None and not request._from_mcp
+            and name in OWNER_DECISION_TOOLS and name in RECONCILIATION_TOOLS
+        )
+        gated = not redirect and not chat_decision and (name in OWNER_DECISION_TOOLS or needs_approval(risk, request.approve_for_me))
         started = time.monotonic()
         run.emit(
             EventType.TOOL_CALL, call_id=call_id, name=name, server=info.server if info else "?",
@@ -345,6 +352,17 @@ class AgentRunner:
                 "and use decide_task for the exact proposal the owner selected. Do not retry this tool, start another task, "
                 "ask for a second confirmation or claim that a decision was saved.", False
             )
+        elif chat_decision:
+            try:
+                actor = await asyncio.to_thread(self.owner_resolver)
+            except (OSError, ValueError) as exc:
+                logger.warning("Desktop owner could not be resolved: %s", type(exc).__name__)
+                actor = ""
+            if not actor:
+                status = "denied"
+                text, is_error = tr("owner_required"), True
+            else:
+                arguments["actor"] = actor
         elif gated:
             servers = (getattr(self.host, "registry", None) or {}).get("servers", {})
             server_id = info.server if info else name.split("__")[0]
