@@ -191,14 +191,16 @@ def ide_server(headers: dict[str, str]) -> Server:
     async def call_tool(_ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
         """Use a private owner header for one explicit decision. Never retry a write."""
         request_headers = headers.copy()
+        arguments = dict(params.arguments or {})
         if params.name == "decide_task":
-            token = personal_token()
+            reviewer = str(arguments.get("reviewer") or "").strip()
+            token = reviewer_credential(reviewer) if reviewer else personal_token()
             if not token or token == headers["X-Autopilot-Token"]:
                 return error_result(tr("ide_owner_missing"))
             request_headers["X-Autopilot-Owner-Token"] = token
         try:
             async with remote(request_headers) as session:
-                return await session.call_tool(params.name, dict(params.arguments or {}))
+                return await session.call_tool(params.name, arguments)
         except Exception as exc:
             logger.warning("MCP request unconfirmed (%s)", type(exc).__name__)
             return error_result(tr("ide_connection_error"))

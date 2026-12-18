@@ -156,3 +156,32 @@ async def test_only_explicit_decisions_receive_owner_header(monkeypatch):
     await server.on_call_tool(None, types.CallToolRequestParams(name="get_task"))
     assert calls == [{"X-Autopilot-Token": "engine", "X-Autopilot-Owner-Token": "personal"},
                      {"X-Autopilot-Token": "engine"}]
+
+
+@pytest.mark.asyncio
+async def test_named_reviewer_decision_uses_that_saved_credential(monkeypatch):
+    """decide_task with reviewer= selects that alias's credential for the owner header."""
+    calls = []
+
+    @asynccontextmanager
+    async def remote(headers):
+        """Collect a snapshot of request headers without contacting a server."""
+        calls.append(dict(headers))
+        yield SimpleNamespace(call_tool=call)
+
+    async def call(name, arguments):
+        """Return an empty tool response for the mocked client."""
+        return types.CallToolResult(content=[])
+
+    monkeypatch.setattr(ide_client, "remote", remote)
+    monkeypatch.setattr(ide_client, "Server", lambda name, **kwargs: SimpleNamespace(**kwargs))
+    monkeypatch.setattr(ide_client, "reviewer_credential",
+                        lambda alias: "razor-secret" if alias == "razor" else "")
+    monkeypatch.setattr(ide_client, "personal_token", lambda: "julian-secret")
+    server = ide_client.ide_server({"X-Autopilot-Token": "engine"})
+    named = types.CallToolRequestParams(
+        name="decide_task",
+        arguments={"run_id": "proposal_x", "call_id": "call_x", "approved": True, "reviewer": "razor"},
+    )
+    assert not (await server.on_call_tool(None, named)).is_error
+    assert calls == [{"X-Autopilot-Token": "engine", "X-Autopilot-Owner-Token": "razor-secret"}]
