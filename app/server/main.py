@@ -149,8 +149,17 @@ async def lifespan(_app: FastAPI):
             "cancel_task": _mcp_cancel_task,
         }
         server_ids = [name for name in exposed if name == "agent" or name in engine.host.connections]
-        engine.gateway = MCPGateway(engine.host, server_ids, lambda: engine.token,
-                                    agent_handlers=agent_handlers if "agent" in server_ids else None)
+        def local_owner(reviewer: str = "") -> str:
+            """Resolve a saved approval credential only on the loopback desktop engine."""
+            if get_settings().host not in ("127.0.0.1", "localhost", "::1"):
+                return ""
+            return desktop_owner(engine.token, reviewer)
+
+        engine.gateway = MCPGateway(
+            engine.host, server_ids, lambda: engine.token,
+            agent_handlers=agent_handlers if "agent" in server_ids else None,
+            local_owner=local_owner,
+        )
         await engine.gateway.start()
     delivery_task = asyncio.create_task(engine.activity.deliver_decisions())
     memory_task = asyncio.create_task(engine.memory.ensure_schema())

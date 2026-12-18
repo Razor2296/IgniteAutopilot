@@ -99,11 +99,17 @@ class MCPGateway:
     """ASGI app that routes `/mcp/<server>` to one streamable-HTTP MCP server per exposed registry server."""
 
     def __init__(self, host: MCPHost, server_ids: list[str], token: Callable[[], str],
-                 agent_handlers: dict[str, Callable[..., Any]] | None = None) -> None:
-        """Bind the host and the servers to expose; `token` returns the engine token at request time."""
+                 agent_handlers: dict[str, Callable[..., Any]] | None = None,
+                 local_owner: Callable[[str], str] | None = None) -> None:
+        """Bind the host and the servers to expose; `token` returns the engine token at request time.
+
+        `local_owner` is only for a loopback desktop engine: when the HTTP owner header is absent it may
+        resolve an enrolled alias from the machine's saved credentials. Cloud nodes leave it unset.
+        """
         self.host = host
         self.token = token
         self.agent_handlers = agent_handlers or {}
+        self.local_owner = local_owner
         self.managers = {server_id: StreamableHTTPSessionManager(self._server(server_id), json_response=True, stateless=True)
                          for server_id in server_ids}
         self._stack = AsyncExitStack()
@@ -214,10 +220,13 @@ class MCPGateway:
                                 "records one vote, false rejects it. Check is_test first. A first approval leaves the draft "
                                 "waiting for a different person at the same level. Never repeat a vote or reuse a stale call ID. "
                                 "Only final confirmation releases a report. Review cases record advice only. "
+                                "Optional reviewer selects which enrolled local credential to present (julian, razor, …); "
+                                "the server still authenticates by token digest only. "
                                 "Poll status for the final result before reporting success.",
                     inputSchema={**MCPDecideTaskRequest.model_json_schema(), "additionalProperties": False},
                     annotations=types.ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False),
                 ),
+
                 types.Tool(
                     name="cancel_task",
                     description="Cancel a running Autopilot task and deny its pending approvals.",
@@ -234,8 +243,16 @@ class MCPGateway:
             if handler is None:
                 return error_result(f"Autopilot agent has no tool {params.name}")
             arguments = dict(params.arguments or {})
+            owner_token = None
             if params.name == "decide_task" and not approval_actor.get():
-                return error_result(tr("owner_required"))
+                reviewer = str(arguments.get("reviewer") or "").strip()
+                local = ""
+                if self.local_owner is not None:
+                    local = await asyncio.to_thread(self.local_owner, reviewer)
+                if not local:
+                    return error_result(tr("owner_required"))
+                owner_token = approval_actor.set(local)
+                logger.info("Resolved loopback MCP decision actor from a saved approval credential")
             try:
                 result = handler(arguments)
                 if hasattr(result, "__await__"):
@@ -247,11 +264,16 @@ class MCPGateway:
             except Exception as exc:
                 if params.name == "decide_task":
                     logger.warning("Decision request failed (%s)", type(exc).__name__)
+                    if isinstance(exc, PermissionError):
+                        return error_result(tr("owner_required"))
                     return error_result(tr("reconciliation_unavailable" if isinstance(exc, RuntimeError) else "approval_expired"))
                 logger.error("Autopilot agent MCP tool %s failed: %s", params.name, exc, exc_info=True)
                 if params.name == "reconciliation_status":
                     return error_result(tr_language(arguments.get("language") or current_language(), "reconciliation_unavailable"))
                 return error_result(f"Autopilot agent tool {params.name} failed: {type(exc).__name__}")
+            finally:
+                if owner_token is not None:
+                    approval_actor.reset(owner_token)
 
         return Server("autopilot-agent", on_list_tools=list_tools, on_call_tool=call_tool)
 

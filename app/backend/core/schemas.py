@@ -95,6 +95,13 @@ class MCPDecideTaskRequest(BaseModel):
     approved: bool = Field(description="True to run the waiting tool, False to deny it.")
     reason: str = Field(default="", max_length=module_value("foundry_reconciliation", "max_decision_reason_chars"),
                         description="Owner's reason for the decision, if supplied.")
+    reviewer: str = Field(
+        default="",
+        max_length=48,
+        pattern=r"^$|^[a-zA-Z0-9_-]{1,48}$",
+        description="Optional enrolled alias so the local MCP client selects that person's saved credential. "
+                    "Identity still comes only from the verified owner token digest, never from this name alone.",
+    )
 
 
 class LanguageRequest(BaseModel):

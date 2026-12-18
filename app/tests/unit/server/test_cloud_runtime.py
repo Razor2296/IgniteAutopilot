@@ -351,12 +351,64 @@ def test_gateway_exposes_autopilot_agent_tools_with_policy_annotations(monkeypat
     assert by_name["decide_task"].annotations.destructive_hint is True
     assert by_name["decide_task"].annotations.open_world_hint is False
     assert "approve_for_me" not in by_name["decide_task"].input_schema["properties"]
+    assert "reviewer" in by_name["decide_task"].input_schema["properties"]
     assert by_name["cancel_task"].annotations.destructive_hint is True
     assert "approve_for_me" not in by_name["start_task"].input_schema["properties"]
     assert all(not result.is_error for result in results)
     assert [name for name, _ in calls] == ["start_task", "list_tasks", "get_task", "decide_task", "cancel_task"]
     assert calls[0][1] == {"task": "resume a report"}
     assert calls[2][1] == {"run_id": "run_123456", "after": 2}
+
+
+def test_loopback_decide_task_uses_local_owner_when_header_missing():
+    """A desktop MCP client without an owner header can still vote via the saved local credential."""
+    host = FakeHost()
+    calls = []
+
+    async def decide_task(arguments):
+        """Record the decision once a local owner was resolved."""
+        calls.append(("decide_task", arguments, mcp_gateway.approval_actor.get()))
+        return {"run_id": arguments["run_id"], "call_id": arguments["call_id"], "approved": True}
+
+    gateway = MCPGateway(
+        host, ["agent"], lambda: "t" * 43,
+        agent_handlers={"decide_task": decide_task},
+        local_owner=lambda reviewer: "julian" if reviewer in ("", "julian") else "",
+    )
+    app = Starlette(routes=[Mount("/mcp", app=gateway)])
+
+    async def scenario():
+        """Call decide_task with only the engine token and a named reviewer."""
+        await gateway.start()
+        try:
+            client = httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=app),
+                headers={"X-Autopilot-Token": "t" * 43},
+                timeout=30,
+            )
+            async with client, streamable_http_client("http://cloud/mcp/agent", http_client=client) as (read, write), \
+                    ClientSession(read, write) as session:
+                await session.initialize()
+                denied = await session.call_tool(
+                    "decide_task",
+                    {"run_id": "proposal_x", "call_id": "call_x", "approved": True, "reviewer": "razor"},
+                )
+                ok = await session.call_tool(
+                    "decide_task",
+                    {"run_id": "proposal_x", "call_id": "call_x", "approved": True, "reviewer": "julian",
+                     "reason": "Checked"},
+                )
+            return denied, ok
+        finally:
+            await gateway.stop()
+
+    denied, ok = asyncio.run(scenario())
+    assert denied.is_error
+    assert not ok.is_error
+    assert calls == [("decide_task",
+                      {"run_id": "proposal_x", "call_id": "call_x", "approved": True, "reviewer": "julian",
+                       "reason": "Checked"},
+                      "julian")]
 
 
 def test_mcp_agent_start_cannot_auto_approve(monkeypatch):
