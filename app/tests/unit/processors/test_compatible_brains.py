@@ -29,6 +29,7 @@ def capture(monkeypatch):
     real_client = httpx.AsyncClient
     monkeypatch.setattr(brains.httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw))
     monkeypatch.setenv("GROK_API_KEY", "xai-test")
+    monkeypatch.setenv("PERPLEXITY_API_KEY", "pplx-test")
     monkeypatch.setenv("DEEPSEEK_API_KEY", "ds-test")
     monkeypatch.setenv("KIMI_API_KEY", "kimi-test")
     monkeypatch.setenv("MSFT_API_KEY", "msft-test")
@@ -46,6 +47,22 @@ def test_parse_model_accepts_new_providers():
     assert brains.parse_model("msft:MAI-Thinking-1") == ("msft", "MAI-Thinking-1")
     assert brains.parse_model("zhipu:glm-5.3-flashx") == ("zhipu", "glm-5.3-flashx")
     assert isinstance(brains.brain_for("grok"), brains.CompatibleBrain)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["perplexity/auto", "perplexity/glm-5.3-flash"])
+async def test_perplexity_orchestrator(capture, model):
+    """Preserve the catalog prefix and round-trip an MCP tool call."""
+    seen, _ = capture
+    provider, name = brains.parse_model(f"perplexity:{model}")
+    reply = await brains.brain_for(provider).step(name, "sys", TOOLS, [{"role": "user", "content": "games"}], 1000)
+    request = seen[0]
+    assert str(request.url) == "https://api.perplexity.ai/orchestrator/v1/chat/completions"
+    assert request.headers["Authorization"] == "Bearer pplx-test"
+    body = json.loads(request.content)
+    assert body["model"] == model
+    assert body["tools"][0]["function"]["name"] == "steam__owned_games"
+    assert reply.stop_reason == "tool_use"
 
 
 @pytest.mark.asyncio

@@ -64,6 +64,7 @@
       "DEEPSEEK_API_KEY": "DEEPSEEK-API-KEY",
       "KIMI_API_KEY": "KIMI-API-KEY",
       "MSFT_API_KEY": "MSFT-API-KEY",
+      "PERPLEXITY_API_KEY": "PERPLEXITY-API-KEY",
       "ZHIPU_API_KEY": "ZHIPU-API-KEY"
     }
   },
@@ -79,6 +80,7 @@
       "deepseek": "DeepSeek",
       "kimi": "Kimi",
       "msft": "Microsoft Foundry",
+      "perplexity": "Perplexity",
       "zhipu": "Zhipu"
     },
     "winget_azure_cli": [
@@ -387,6 +389,12 @@
         "MSFT_API_KEY",
         "Microsoft Foundry"
       ],
+      "perplexity": [
+        "AUTOPILOT_PERPLEXITY_BASE_URL",
+        "https://api.perplexity.ai/orchestrator/v1",
+        "PERPLEXITY_API_KEY",
+        "Perplexity"
+      ],
       "zhipu": [
         "AUTOPILOT_ZHIPU_BASE_URL",
         "https://api.z.ai/api/paas/v4",
@@ -429,6 +437,8 @@
       "gemini-3.8-flash": "Gemini 3.8 Flash",
       "grok-4.7": "Grok 4.7",
       "grok-4.6": "Grok 4.6",
+      "perplexity/auto": "Perplexity Auto",
+      "perplexity/glm-5.3-flash": "Perplexity GLM 5.3 Flash",
       "deepseek-flash": "DeepSeek V4.1 Flash",
       "deepseek-v4-pro": "DeepSeek V4 Pro",
       "kimi-k3.1-pro": "Kimi K3.1 Pro",

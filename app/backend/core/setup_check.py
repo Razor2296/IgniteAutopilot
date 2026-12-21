@@ -15,11 +15,15 @@ from backend.core.i18n import tr
 from backend.core.logging_setup import get_logger
 from backend.core.module_config import module_value
 from backend.core.settings import (
+    ANTHROPIC_KEY_ENV,
     AZURE_OPENAI_KEY_ENV,
+    DEEPSEEK_KEY_ENV,
     GEMINI_KEY_ENV,
+    GROK_KEY_ENV,
     KIMI_KEY_ENV,
     MSFT_KEY_ENV,
     NO_WINDOW,
+    PERPLEXITY_KEY_ENV,
     ZHIPU_KEY_ENV,
     az_path,
     get_secret,
@@ -29,11 +33,17 @@ from backend.core.settings import (
 logger = get_logger("setup")
 
 PROVIDER_SECRETS = {
-    "anthropic": "ANTHROPIC_API_KEY", "openai": AZURE_OPENAI_KEY_ENV, "gemini": GEMINI_KEY_ENV,
-    "grok": "GROK_API_KEY", "deepseek": "DEEPSEEK_API_KEY",
-    "kimi": KIMI_KEY_ENV, "msft": MSFT_KEY_ENV, "zhipu": ZHIPU_KEY_ENV,
+    "anthropic": ANTHROPIC_KEY_ENV,
+    "openai": AZURE_OPENAI_KEY_ENV,
+    "gemini": GEMINI_KEY_ENV,
+    "grok": GROK_KEY_ENV,
+    "deepseek": DEEPSEEK_KEY_ENV,
+    "kimi": KIMI_KEY_ENV,
+    "msft": MSFT_KEY_ENV,
+    "perplexity": PERPLEXITY_KEY_ENV,
+    "zhipu": ZHIPU_KEY_ENV,
 }
-"""Secret that enables each model provider."""
+"""API key environment variable for each supported model provider."""
 
 PROVIDER_NAMES = module_value("setup_check", "provider_names")
 """Provider names shown in the setup card."""

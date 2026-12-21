@@ -1,4 +1,4 @@
-"""Model providers for the agent loop: Anthropic, Azure OpenAI, Google Gemini, xAI, DeepSeek, Kimi, MAI and Zhipu.
+"""Model providers for the agent loop: Anthropic, Azure OpenAI, Google Gemini, xAI, DeepSeek, Kimi, MAI, Zhipu and Perplexity.
 
 The thread history is stored in Anthropic's block format (text / tool_use / tool_result).
 Each brain converts that history to its provider's format, calls the model with the MCP
@@ -30,11 +30,11 @@ from backend.core.settings import (
 
 logger = get_logger("brains")
 
-PROVIDERS = ("anthropic", "openai", "gemini", "grok", "deepseek", "kimi", "msft", "zhipu")
-"""Supported provider prefixes in model ids (`provider:model`)."""
-
 COMPATIBLE_PROVIDERS = module_value("brains", "compatible_providers")
 """OpenAI-compatible providers (same as Ignite Chat): base-URL env var, default URL, secret env name, display name."""
+
+PROVIDERS = ("anthropic", "openai", "gemini", *COMPATIBLE_PROVIDERS)
+"""Supported provider prefixes in model ids (`provider:model`)."""
 
 COMPATIBLE_PROVIDER_OPTIONS = module_value("brains", "compatible_provider_options")
 """Provider-specific OpenAI-compatible API settings (headers, token key and optional GLM thinking)."""
@@ -394,7 +394,7 @@ GEMINI_UNSUPPORTED_SCHEMA_KEYS = frozenset(module_value("brains", "gemini_unsupp
 
 
 def gemini_schema(schema: Any) -> Any:
-    """Reduce a JSON schema to the subset Gemini's `parameters` accepts (nullable anyOf → nullable)."""
+    """Reduce a JSON schema to the subset Gemini's `parameters` accepts (nullable anyOf â†’ nullable)."""
     if isinstance(schema, list):
         return [gemini_schema(item) for item in schema]
     if not isinstance(schema, dict):
