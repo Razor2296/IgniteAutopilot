@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from backend.core import settings, setup_check
 from backend.core.runs import RunStore, ThreadStore
+from backend.processors import brains
 from desktop import launcher
 from server import main as server
 
@@ -18,6 +19,16 @@ logger = logging.getLogger(__name__)
 
 TOKEN = "t" * 43
 """Engine token used by the route tests."""
+
+
+def test_provider_configuration_consistency():
+    """Every selectable provider has matching setup, runtime and vault configuration."""
+    assert set(brains.PROVIDERS) == set(setup_check.PROVIDER_NAMES) == set(setup_check.PROVIDER_SECRETS)
+    assert set(brains.PROVIDERS) == {"anthropic", "openai", "gemini", *brains.COMPATIBLE_PROVIDERS}
+    for provider, key in setup_check.PROVIDER_SECRETS.items():
+        assert settings.SECRET_ENV_TO_VAULT[key] == key.replace("_", "-")
+        if provider in brains.COMPATIBLE_PROVIDERS:
+            assert brains.COMPATIBLE_PROVIDERS[provider][2] == key
 
 
 def completed(args: list[str], code: int = 0, out: str = "", err: str = "") -> subprocess.CompletedProcess:

@@ -58,6 +58,7 @@ The model is chosen in the composer (Codex-style picker). Each provider translat
 | Azure OpenAI | GPT-4.1 Mini (GPT-6.1 Terra and Sol pending quota; Sol goes through the Responses API) | `AZURE-OPENAI-API-KEY`, `AZURE-OPENAI-ENDPOINT` |
 | Google Gemini | Gemini 4 Argon, Gemini 3.8 Flash (default) | `GEMINI-API-KEY` |
 | xAI Grok | Grok 4.7, Grok 4.6 | `GROK-API-KEY` |
+| Perplexity Orchestrator | Auto, GLM 5.3 Flash | `PERPLEXITY-API-KEY` |
 | DeepSeek | DeepSeek V4.1 Flash, DeepSeek V4 Pro | `DEEPSEEK-API-KEY` |
 
 ## What is connected

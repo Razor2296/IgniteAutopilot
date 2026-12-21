@@ -60,6 +60,7 @@ $map = [ordered]@{
     'AUTOPILOT-ENGINE-TOKEN' = 'autopilot-engine-token'; 'ANTHROPIC-API-KEY' = 'autopilot-anthropic-api-key'
     'GEMINI-API-KEY' = 'autopilot-gemini-api-key'; 'AZURE-OPENAI-API-KEY' = 'autopilot-azure-openai-api-key'
     'AZURE-OPENAI-ENDPOINT' = 'autopilot-azure-openai-endpoint'; 'GROK-API-KEY' = 'autopilot-grok-api-key'
+    'PERPLEXITY-API-KEY' = 'autopilot-perplexity-api-key'
     'DEEPSEEK-API-KEY' = 'autopilot-deepseek-api-key'; 'AUTOPILOT-DATABASE-URL' = 'autopilot-database-url'
     'IGNITE-API-KEY' = 'autopilot-ignite-api-key'; 'AUTOPILOT-SMTP-PASSWORD' = 'autopilot-smtp-password'
     'AUTOPILOT-APIM-IGNITE-KEY' = 'autopilot-apim-ignite-key'

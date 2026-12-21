@@ -4,7 +4,7 @@ description: >-
   Ignite Autopilot run-email notification rules: Autopilot as a multi-use-case
   operational framework (not reconciliation-only), general vs reconciliation
   templates, RunNotification.module, email_modules registry in modules.json,
-  i18n labels, Excel-only attachment CTA, footer placement. Use when changing
+  i18n labels, decision_mail queue, reviewer state transitions, approved report attachments and footer placement. Use when changing
   notifier.py, run_email*.html, activity_email.html, RunNotification, agent
   finish/email tagging, modules.json notifier section, i18n run_email_* keys,
   adding a new operational email module, or notification tests.
@@ -59,11 +59,11 @@ agent._finish → ActivityRecord(kind=run, run_notification=RunNotification)
 | Mode | `module` | Template | Content |
 |---|---|---|---|
 | **General** | `general` (default) | `templates/run_email.html` | Same visual chrome (brand, header, status pill, KPIs, cards, footer). Summary from the user **request**. Generic KPIs (actions / ok / failed). Result card from the agent answer. **No** reconciliation document cards, lote chip, or Excel download CTA. |
-| **Reconciliation** | `reconciliation` | `templates/run_email_reconciliation.html` | Title **Conciliador de Pagos** / Payment reconciler, lote chip + date, reconciliation KPIs, document cards (incl. unidentified payments), downloadable Excel attachment block, then footer. |
+| **Reconciliation** | `reconciliation` | `templates/run_email_reconciliation.html` | Decision status, batch details, KPIs and document cards. Show the Excel block only when an eligible workbook is attached. Keep the footer last. |
 
 ### Selection
 
-1. Agent tags `email_module=reconciliation` only when a tool in `notifier.reconciliation_tools` succeeds (`documents__reconcile_payments`, `documents__reconcile_flow`).
+1. A successful tool in `notifier.reconciliation_tools` tags the action for reconciliation. Read the full configured list, including intake, decisions, status, reviewer and mirror tools. Keep this classification separate from delivery eligibility.
 2. `_finish` copies that into `RunNotification.module` (else `default_email_module` = `general`).
 3. `resolve_email_module()` uses the field; if missing/unknown, fall back to reconciliation **only** when metrics/documents/batch_id clearly look like a reconcile payload, else `general`.
 4. Never hardcode "Conciliador de Pagos" for non-reconciliation runs.
@@ -78,6 +78,13 @@ agent._finish → ActivityRecord(kind=run, run_notification=RunNotification)
 
 New module types must be registered in `email_modules` + i18n + a template before use
 (see **Framework principle** — extend the registry; never fork the notification stack).
+
+## Decision delivery and retries
+
+1. Trace the event through `app/backend/core/activity.py` → `ActivityLog.record_decision`. Validate the originating tool for the event type. Pending intake, operational decisions, test decisions and advisory reviews use different branches. Preserve `process_hash`, batch, invoices, item details, language and report digest.
+2. Keep activity recording separate from sending. `EmailNotifier.notify` suppresses reconciliation summaries without `decision_status`. Successful tool tagging alone does not send mail. Check `notify_activity`, the caller's email flag and the configured recipient.
+3. With a process hash, decision state and recipient, eligible notices enter the SQLite `decision_mail` queue. Preserve uniqueness by process, recipient and state. Suppress stale pending notices after confirmation begins and obsolete notices after a terminal outcome. Use `deliver_next` to retry saved payloads and recover expired leases. Never repeat the business action to resend mail.
+4. Treat `pending` and `confirming` as waiting for approval. Only an `approved` event with a report and no advisory flag supplies files through `record_decision`. Keep rejected and advisory notices free of release attachments. Preserve report hash verification and distinguish mirror status from the vote.
 
 ## Content rules
 
@@ -97,9 +104,10 @@ In `app/tests/unit/integrations/test_notifier.py` (and agent tagging where neede
 2. Reconciliation run → Conciliador mockup, KPIs, document cards, Excel download, footer after download.
 3. `resolve_email_module` / explicit `module` selects the right template.
 4. Attachment note order: CTA before adjuntos note before footer `Solicitud`.
-5. Existing tests must not assume Conciliador for every run.
+5. Cover suppressed summaries, pending and confirming transitions, rejection, advisory decisions, approved workbook integrity and missing files.
+6. Run `app/tests/unit/server/test_cloud_runtime.py` for decision persistence, duplicate suppression and retry behavior. Check agent tagging in `app/tests/unit/processors/test_action_tracking.py`. Use fake delivery and temporary activity storage.
 
 ## Related
 
 - `autopilot-coding` — no hardcoding, i18n, config resources.
-- `autopilot-core` — activity emailed, MCP documents reconcile tools.
+- `autopilot-core` — activity delivery policy and MCP reconciliation tools.

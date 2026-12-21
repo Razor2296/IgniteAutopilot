@@ -34,11 +34,20 @@ ANTHROPIC_KEY_ENV = "ANTHROPIC_API_KEY"
 GEMINI_KEY_ENV = "GEMINI_API_KEY"
 """Secret: Gemini API key for embeddings, voice notes and documents (Key Vault GEMINI-API-KEY)."""
 
+GROK_KEY_ENV = "GROK_API_KEY"
+"""Secret: xAI Grok API key (Key Vault GROK-API-KEY)."""
+
+DEEPSEEK_KEY_ENV = "DEEPSEEK_API_KEY"
+"""Secret: DeepSeek API key (Key Vault DEEPSEEK-API-KEY)."""
+
 KIMI_KEY_ENV = "KIMI_API_KEY"
 """Secret: Moonshot Kimi API key (Key Vault KIMI-API-KEY)."""
 
 MSFT_KEY_ENV = "MSFT_API_KEY"
 """Secret: Microsoft Foundry MAI API key (Key Vault MSFT-API-KEY)."""
+
+PERPLEXITY_KEY_ENV = "PERPLEXITY_API_KEY"
+"""Secret: Perplexity API key (Key Vault PERPLEXITY-API-KEY)."""
 
 ZHIPU_KEY_ENV = "ZHIPU_API_KEY"
 """Secret: Zhipu GLM API key (Key Vault ZHIPU-API-KEY)."""
@@ -52,7 +61,7 @@ AZURE_OPENAI_KEY_ENV = "AZURE_OPENAI_API_KEY"
 DATABASE_URL_ENV = "AUTOPILOT_DATABASE_URL"
 """Secret: Neon connection string (Key Vault AUTOPILOT-DATABASE-URL)."""
 
-SMTP_PASSWORD_ENV = "AUTOPILOT_SMTP_PASSWORD"  # noqa: S105 — an env var name, not a password
+SMTP_PASSWORD_ENV = "AUTOPILOT_SMTP_PASSWORD"  # noqa: S105 â€” an env var name, not a password
 """Secret: Gmail app password for SMTP/IMAP (Key Vault AUTOPILOT-SMTP-PASSWORD)."""
 
 logger = get_logger("settings")

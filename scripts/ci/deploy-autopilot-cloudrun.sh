@@ -17,6 +17,7 @@ OPTIONAL=(
   "AZURE_OPENAI_API_KEY:autopilot-azure-openai-api-key"
   "AZURE_OPENAI_ENDPOINT:autopilot-azure-openai-endpoint"
   "GROK_API_KEY:autopilot-grok-api-key"
+  "PERPLEXITY_API_KEY:autopilot-perplexity-api-key"
   "DEEPSEEK_API_KEY:autopilot-deepseek-api-key"
   "AUTOPILOT_DATABASE_URL:autopilot-database-url"
   "IGNITE_API_KEY:autopilot-ignite-api-key"
