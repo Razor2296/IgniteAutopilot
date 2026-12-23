@@ -3,6 +3,11 @@ version: 2
 # Primary key of every Neon model (unique + not_null); natural keys are enforced by Autopilot's DDL
 # (documents by sha256, messages by Message-ID, one extraction per document) and tested here too.
 models:
+  - name: int_flow_mirror_outcomes
+    description: "Ordered outcomes for each completed report-ready run before publication filters."
+    columns:
+      - name: run_id
+        data_tests: [unique, not_null]
   - name: rpt_flow_aprobaciones
     description: "One row per operational proposal, including first and final actors. Excludes technical waits and practice runs."
     columns:

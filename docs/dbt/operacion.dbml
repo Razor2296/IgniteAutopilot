@@ -515,6 +515,13 @@ Table rpt_conciliacion.rpt_flow_aprobaciones {
   Note: 'Operational proposals only. Technical waits, practice runs and decision tokens are excluded.'
 }
 
+Table rpt_conciliacion.int_flow_mirror_outcomes {
+  run_id uuid [pk]
+  outcomes jsonb [not null, note: 'Resultados ordenados con extracción y revisión Foundry para pruebas y producción.']
+}
+
+Ref: rpt_conciliacion.int_flow_mirror_outcomes.run_id - ignite_flow.reconciliation_runs.id
+
 Table rpt_conciliacion.rpt_flow_lotes_publicables {
   run_id text [pk]
   finished_at timestamptz
@@ -727,6 +734,7 @@ TableGroup flujo_reportes [note: 'dbt marts: lo que leen las personas e Ignite C
 }
 
 TableGroup flujo_intermedio {
+  rpt_conciliacion.int_flow_mirror_outcomes
   rpt_conciliacion.int_flow_factura_versiones
   rpt_conciliacion.int_flow_calidad_extraccion
 }

@@ -186,7 +186,7 @@ PRIMARY_KEYS = {
              "rpt_flow_cruce_erp": "cruce_id", "rpt_flow_lotes": "lote_id",
              "stg_flow__estadisticas": "estadistica_id", "rpt_flow_archivos": "documento_id",
              "rpt_flow_aprobaciones": "corrida_id", "rpt_flow_lotes_publicables": "run_id", "int_flow_calidad_extraccion": "document_id",
-             "int_flow_factura_versiones": "documento_version_id"},
+             "int_flow_factura_versiones": "documento_version_id", "int_flow_mirror_outcomes": "run_id"},
 }
 """Primary key every model must expose and test (unique), so a duplicated row fails dbt build."""
 
