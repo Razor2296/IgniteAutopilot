@@ -223,6 +223,9 @@ def _publish_dbt(stage: str, payload: str, *, retry: bool = True) -> None:
 def publish_invoice_extractions(neon: psycopg.Connection, run_id: str) -> None:
     """Publish both Neon dbt extraction projections via one Azure dbt transaction.
 
+    Cache-only tests may omit extraction IDs. Those runs still resolve through the
+    saved invoice hash or invoice number before the Azure write.
+
     Raises:
         RuntimeError: The dbt operation could not complete.
         psycopg.Error: The Neon export views could not be read.
@@ -233,6 +236,12 @@ def publish_invoice_extractions(neon: psycopg.Connection, run_id: str) -> None:
                select id, case when es_prueba then summary::jsonb->'invoice_inputs' end as inputs
                from ignite_flow.reconciliation_runs
                where id = %s::uuid and product = 'autopilot' and status = 'done' and report_ready
+           ), inputs as (
+               select entry
+               from target t
+               cross join lateral jsonb_array_elements(
+                   case when jsonb_typeof(t.inputs) = 'array' then t.inputs else '[]'::jsonb end
+               ) entry
            ), linked as (
                select x.ignite_extraction_id::text as ref
                from target t join ignite_flow.reconciliation_matches m on m.run_id = t.id
@@ -241,10 +250,43 @@ def publish_invoice_extractions(neon: psycopg.Connection, run_id: str) -> None:
                select m.details->>'ignite_extraction_id'
                from target t join ignite_flow.reconciliation_matches m on m.run_id = t.id
                union
-               select entry->>'ignite_extraction_id' from target t
-               cross join lateral jsonb_array_elements(
-                   case when jsonb_typeof(t.inputs) = 'array' then t.inputs else '[]'::jsonb end
-               ) entry
+               select entry->>'ignite_extraction_id' from inputs
+               union
+               select x.ignite_extraction_id::text
+               from inputs
+               join ignite_flow.documents d on d.sha256 = entry->>'sha256'
+               join ignite_flow.extractions x on x.document_id = d.id
+               where nullif(entry->>'sha256', '') is not null
+               union
+               select x.ignite_extraction_id::text
+               from inputs
+               join lateral (
+                   select ignite_extraction_id
+                   from ignite_flow.extractions
+                   where doc_kind = 'factura'
+                     and ignite_extraction_id is not null
+                     and doc_number = entry->>'invoice_number'
+                   order by created_at desc
+                   limit 1
+               ) x on true
+               where nullif(entry->>'ignite_extraction_id', '') is null
+                 and nullif(entry->>'invoice_number', '') is not null
+               union
+               select x.ignite_extraction_id::text
+               from target t
+               join ignite_flow.reconciliation_matches m on m.run_id = t.id
+               join lateral (
+                   select ignite_extraction_id
+                   from ignite_flow.extractions
+                   where doc_kind = 'factura'
+                     and ignite_extraction_id is not null
+                     and doc_number = m.invoice_number
+                   order by created_at desc
+                   limit 1
+               ) x on true
+               where m.invoice_document_id is null
+                 and nullif(m.details->>'ignite_extraction_id', '') is null
+                 and nullif(m.invoice_number, '') is not null
            ), invoices as (
                select e.extraction_id, e.payload from rpt_conciliacion.rpt_azure_invoice_extractions e
                join linked on linked.ref = e.extraction_id::text

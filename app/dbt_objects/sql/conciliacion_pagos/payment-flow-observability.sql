@@ -45,3 +45,16 @@ from ignite_flow.service_resources
 where service_name in ('payment_ingestion_function', 'payment_blob_storage', 'payment_event_grid', 'payment_application_insights',
                        'foundry_reconciliation_agent')
 order by service_name;
+
+-- Run-level advisory audit. Matched advice does not open an owner review.
+select r.id, r.started_at, r.start_mode, r.es_prueba, r.status, r.azure_mirror_pending,
+       r.mirror_version, m.outcome, m.score, m.invoice_number,
+       m.details->'foundry'->>'status' as foundry_status,
+       m.details->'foundry'->>'agent' as foundry_agent,
+       m.details->'foundry'->>'recommendation' as recommendation,
+       m.details->'foundry'->>'confidence' as confidence
+from ignite_flow.reconciliation_runs r
+left join ignite_flow.reconciliation_matches m on m.run_id = r.id
+where r.product = 'autopilot'
+order by r.started_at desc, m.id
+limit 100;

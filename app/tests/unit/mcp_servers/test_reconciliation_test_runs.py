@@ -499,6 +499,62 @@ def test_named_run_excludes_unrelated_invoices_and_items(reconciliation_dsn, mon
             db.rollback()
 
 
+def test_cached_invoice_without_extraction_id_still_publishes_items(reconciliation_dsn, monkeypatch):
+    """A cache-only test keeps its invoice items in Azure even when the saved IDs are empty.
+
+    Raises:
+        psycopg.Error: The disposable PostgreSQL fixture could not execute the query.
+    """
+    run_id, extraction_id, document_id = (str(uuid.uuid4()) for _ in range(3))
+    publish = Mock()
+    monkeypatch.setattr(reconciliation_mirror, "_publish_dbt", publish)
+    with psycopg.connect(reconciliation_dsn, row_factory=dict_row) as db:
+        try:
+            flow_store.ensure_schema(db)
+            db.execute("create temporary table rpt_azure_invoice_extractions (extraction_id uuid, payload text)")
+            db.execute("create temporary table rpt_azure_invoice_extraction_items (extraction_id uuid, item_number int)")
+            db.execute("insert into rpt_azure_invoice_extractions values (%s, %s)",
+                       (extraction_id, json.dumps({"id": extraction_id})))
+            db.execute("insert into rpt_azure_invoice_extraction_items values (%s, 1)", (extraction_id,))
+            db.execute(
+                """insert into ignite_flow.documents
+                       (id, sha256, file_name, origin, product, status)
+                   values (%s, %s, %s, 'manual', 'autopilot', 'extracted')""",
+                (document_id, "ignite:" + extraction_id, "cached-invoice.pdf"),
+            )
+            flow_store.save_extraction(db, document_id, {
+                "ignite_extraction_id": extraction_id, "template": "Invoice_Standard",
+                "doc_kind": "factura", "doc_number": "RZR-2026-904", "rows": [{"Descripcion": "Chair"}],
+            })
+            neon = Mock()
+            neon.execute.side_effect = lambda query, args: db.execute(query.replace("rpt_conciliacion.", "pg_temp."), args)
+            monkeypatch.setattr(flow_store, "connect", lambda: nullcontext(db))
+            flow_store.start_reconciliation_test(run_id, "Cached", [], "hash")
+            inputs = [{"sha256": "71f7d99bad963ed5b25082b6a53474635a751c12948c8658b832a8fc76887446",
+                       "invoice_number": "RZR-2026-904", "ignite_extraction_id": None}]
+            register_voters(db)
+            outcomes = [{"outcome": "matched", "invoice_number": "RZR-2026-904", "score": 100}]
+            documents_server.record_foundry_outcomes(outcomes, {
+                "status": "completed", "agent": "advisor", "recommendations": [
+                    {"case_id": "matched-1", "recommendation": "suggested_match", "confidence": 0.85}]})
+            token = flow_store.stage_reconciliation_test(run_id, outcomes, inputs, "report.xlsx")
+            flow_store.finish_reconciliation_test(run_id, "completed", [], actor="reviewer", reason="Checked",
+                                                  call_id=token, report_path="report.xlsx")
+            token = flow_store.staged_reconciliation_test(run_id)["approval_call"]
+            flow_store.finish_reconciliation_test(run_id, "completed", outcomes, actor="owner", invoice_inputs=inputs,
+                                                  call_id=token, report_path="report.xlsx", reason="Checked")
+            saved = flow_store.reconciliation_history(db, run_id, 1)[0]
+            assert saved["foundry_results"] == [outcomes[0]["foundry"]]
+            assert saved["azure_mirror_pending"] and not saved["review_cases"]
+            reconciliation_mirror.publish_invoice_extractions(neon, run_id)
+            publish.assert_called_once()
+            payload = json.loads(publish.call_args.args[1])
+            assert payload == {"extractions": [{"id": extraction_id}],
+                               "items": [{"extraction_id": extraction_id, "item_number": 1}]}
+        finally:
+            db.rollback()
+
+
 def test_azure_mirror_uses_dbt_virtual_environment(monkeypatch, tmp_path):
     """The cloud dbt command links to a different environment than the application."""
     command = tmp_path / "bin" / "dbt"
@@ -1003,3 +1059,19 @@ def test_dbt_purges_only_expired_handoffs(reconciliation_sql):
                where id in ('10000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000002')"""
         ).fetchall()
         assert remaining == [{"id": "10000000-0000-0000-0000-000000000002"}]
+
+
+def test_matched_foundry_audit_is_independent_of_review_queue():
+    """Preserve the deterministic score and distinguish cases omitted by the advisory limit."""
+    rows = [{"outcome": "matched", "score": 100}, {"outcome": "review", "details": {}},
+            {"outcome": "matched", "details": {"validated_outcome": True}}]
+    advice = {"status": "completed", "agent": "agent", "recommendations": [
+        {"case_id": "matched-1", "recommendation": "suggested_match", "confidence": 0.85, "evidence": ["private"]}]}
+    documents_server.record_foundry_outcomes(rows, advice)
+    assert rows[0]["score"] == 100
+    assert documents_server.decision_items(rows)[0]["foundry"] == {
+        "case_id": "matched-1", "agent": "agent", "status": "completed",
+        "recommendation": "suggested_match", "confidence": 0.85}
+    assert rows[1]["details"]["foundry"]["case_id"] == "review-1"
+    assert rows[2]["details"]["foundry"]["status"] == "not_selected"
+    assert rows[2]["details"]["validated_outcome"]

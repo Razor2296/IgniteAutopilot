@@ -1043,6 +1043,9 @@ def reconciliation_history(conn: psycopg.Connection, reconciliation_id: str | No
                            then coalesce(summary::jsonb->>'approval_call', id::text) end
                   when not es_prueba and status='waiting' then owner_proposal->>'approval_call'
                   end as approval_call, outstanding.cases as review_cases,
+                  (select jsonb_agg(m.details->'foundry' order by m.id)
+                     from ignite_flow.reconciliation_matches m
+                    where m.run_id = reconciliation_runs.id and m.details ? 'foundry') as foundry_results,
                   case when es_prueba and %s::uuid is not null
                        then nullif(summary, '')::jsonb->'invoice_inputs' end as invoice_inputs
            from ignite_flow.reconciliation_runs
