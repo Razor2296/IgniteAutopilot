@@ -151,7 +151,7 @@ def test_audit_preserves_a_formatted_invoice_number(monkeypatch):
 
 
 @pytest.fixture
-def test_inputs(tmp_path, monkeypatch):
+def cached_inputs(tmp_path, monkeypatch):
     """Create local fixtures with a cached invoice and make any Ignite API call fail."""
     monkeypatch.setenv("AUTOPILOT_WORKSPACE_ROOTS", str(tmp_path))
     invoice = tmp_path / "invoice.pdf"
@@ -168,14 +168,20 @@ def test_inputs(tmp_path, monkeypatch):
     monkeypatch.setattr(documents_server, "load_ledger", Mock(return_value=ledger))
     monkeypatch.setattr(documents_server, "save_ledger", Mock(side_effect=AssertionError("Test touched the live ledger")))
     monkeypatch.setattr(ignite_client, "extract", Mock(side_effect=AssertionError("Test uploaded to Ignite")))
+    return {"invoices": [str(invoice)], "payments": [str(payments)], "output_path": str(tmp_path / "report.xlsx"),
+            "test_label": "Invoice smoke test", "language": "en"}
+
+
+@pytest.fixture
+def test_inputs(cached_inputs, monkeypatch):
+    """Use fixed model rows for tests that do not require PostgreSQL."""
     rows = [
         {"outcome": "matched", "invoice_index": 0, "payment_index": 0,
          "score": 90, "reasons": ["amount", "invoice number", "date"], "confidence": "high"},
     ]
     invoice_evidence = [{"idx": 0, "amounts": [100.0], "lines": 1, "missing_required_fields": False}]
     monkeypatch.setattr(reconciliation, "_execute_dbt", Mock(side_effect=[invoice_evidence, rows]))
-    return {"invoices": [str(invoice)], "payments": [str(payments)], "output_path": str(tmp_path / "report.xlsx"),
-            "test_label": "Invoice smoke test", "language": "en"}
+    return cached_inputs
 
 
 @pytest.mark.asyncio
@@ -1075,3 +1081,53 @@ def test_matched_foundry_audit_is_independent_of_review_queue():
     assert rows[1]["details"]["foundry"]["case_id"] == "review-1"
     assert rows[2]["details"]["foundry"]["status"] == "not_selected"
     assert rows[2]["details"]["validated_outcome"]
+
+
+@pytest.mark.asyncio
+async def test_local_perfect_match_advisory_and_mirror_retry(cached_inputs, reconciliation_sql, monkeypatch):
+    """Exercise real SQL, workbook, approvals and snapshot generation without calling cloud services.
+
+    Raises:
+        psycopg.Error: The disposable local database could not execute the reconciliation.
+        OSError: The temporary payment fixture could not be written.
+    """
+    db = reconciliation_sql
+    Path(cached_inputs["payments"][0]).write_text(
+        "Date,Amount,Reference,Currency,Description\n2025-10-02,-100.00,F001-123,PEN,Supplier\n", encoding="utf-8")
+    advisory = Mock(return_value={"status": "completed", "agent": "local-advisor", "recommendations": [
+        {"case_id": "matched-1", "recommendation": "suggested_match", "confidence": 0.85}]})
+    monkeypatch.setattr(documents_server.foundry_reconciliation, "review_candidates", advisory)
+    monkeypatch.setattr(reconciliation_mirror, "enabled", lambda: True)
+    monkeypatch.setattr(reconciliation_mirror, "publishes_locally", lambda: True)
+    monkeypatch.setattr(reconciliation_mirror, "start_warmup", Mock())
+    monkeypatch.setattr(reconciliation_mirror, "publish_invoice_extractions", Mock())
+    publish = Mock(side_effect=[RuntimeError("Simulated Azure outage"), None])
+    monkeypatch.setattr(reconciliation_mirror, "_publish_dbt", publish)
+    run_id = str(uuid.uuid4())
+    with db.transaction(force_rollback=True):
+        flow_store.ensure_schema(db)
+        register_voters(db)
+        await documents_server.reconcile_payments(**cached_inputs, test_run_id=run_id)
+        assert advisory.call_args.args[0][0]["case_id"] == "matched-1"
+        for actor in ("reviewer", "owner"):
+            proposal = flow_store.staged_reconciliation_test(run_id)
+            assert proposal["outcomes"][0]["score"] == 100
+            publish.assert_not_called()
+            reply = await documents_server.approve_reconciliation_test(
+                run_id, "approve", "Verified payment", call_id=proposal["approval_call"], actor=actor, language="en")
+        assert "AUTOPILOT_AZURE_MIRROR=pending" in reply
+        saved = flow_store.reconciliation_history(db, run_id, 1)[0]
+        assert saved["report_ready"] and saved["azure_mirror_pending"] and not saved["review_cases"]
+        evidence, = saved["foundry_results"]
+        assert evidence == {"status": "completed", "agent": "local-advisor", "case_id": "matched-1",
+                            "recommendation": "suggested_match", "confidence": 0.85}
+        retry = await documents_server.retry_reconciliation_test_mirror(run_id, language="en")
+        assert "AUTOPILOT_AZURE_MIRROR=confirmed" in retry
+        assert not flow_store.reconciliation_history(db, run_id, 1)[0]["azure_mirror_pending"]
+        advisory.assert_called_once()
+        assert publish.call_count == 2 and publish.call_args_list[0] == publish.call_args_list[1]
+        stage, payload = publish.call_args.args
+        snapshot, = json.loads(payload)
+        assert stage == "runs" and snapshot["id"] == run_id and snapshot["is_test"]
+        match, = snapshot["outcomes"]
+        assert match["outcome"] == "matched" and match["score"] == 100 and match["foundry"] == evidence
