@@ -25,7 +25,8 @@ IF COL_LENGTH(N'mirror.reconciliation_runs', N'mirror_version') IS NULL
 GO
 
 CREATE OR ALTER VIEW mirror.reconciliation_outcomes AS
-SELECT r.run_id, r.finished_at, o.outcome, o.score, o.invoice_number, o.invoice_total, o.payment_amount
+SELECT r.run_id, r.finished_at, o.outcome, o.score, o.invoice_number, o.invoice_total, o.payment_amount,
+       o.extraction_id, o.foundry_status, o.foundry_agent, o.recommendation, o.confidence
 FROM mirror.reconciliation_runs AS r
 CROSS APPLY OPENJSON(r.outcomes) WITH (
     outcome nvarchar(100),
@@ -33,6 +34,11 @@ CROSS APPLY OPENJSON(r.outcomes) WITH (
     invoice_number nvarchar(200),
     invoice_total decimal(18, 2),
     payment_amount decimal(18, 2),
+    extraction_id uniqueidentifier,
+    foundry_status nvarchar(100) '$.foundry.status',
+    foundry_agent nvarchar(200) '$.foundry.agent',
+    recommendation nvarchar(200) '$.foundry.recommendation',
+    confidence decimal(10, 4) '$.foundry.confidence',
     superseded_by_run_id uniqueidentifier
 ) AS o
 WHERE r.is_test = 0 AND o.superseded_by_run_id IS NULL;
@@ -91,22 +97,14 @@ ranked AS (
         ) AS version_rank
     FROM normalized AS n
 ),
+latest AS (
+    SELECT n.*, COUNT(*) OVER (PARTITION BY n.invoice_key) AS candidate_count
+    FROM ranked AS n
+    WHERE n.version_rank = 1
+),
 current_outcomes AS (
-    SELECT
-        o.invoice_number,
-        o.outcome,
-        o.score,
-        o.invoice_total,
-        o.payment_amount,
-        o.finished_at,
-        o.run_id,
-        NULLIF(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(LTRIM(RTRIM(o.invoice_number))), N' ', N''), N'-', N''), N'.', N''), N'/', N''), N'_', N''), N'') AS invoice_key,
-        ROW_NUMBER() OVER (
-            PARTITION BY NULLIF(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(LTRIM(RTRIM(o.invoice_number))), N' ', N''), N'-', N''), N'.', N''), N'/', N''), N'_', N''), N'')
-            ORDER BY o.finished_at DESC, o.run_id DESC
-        ) AS outcome_rank
+    SELECT o.*, NULLIF(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(LTRIM(RTRIM(o.invoice_number))), N' ', N''), N'-', N''), N'.', N''), N'/', N''), N'_', N''), N'') AS invoice_key
     FROM mirror.reconciliation_outcomes AS o
-    WHERE NULLIF(o.invoice_number, N'') IS NOT NULL
 )
 SELECT
     r.extraction_id,
@@ -127,12 +125,21 @@ SELECT
     o.finished_at AS reconciled_at,
     o.outcome,
     o.score,
-    o.payment_amount
-FROM ranked AS r
-LEFT JOIN current_outcomes AS o
-    ON o.invoice_key = r.invoice_key
-   AND o.outcome_rank = 1
-WHERE r.version_rank = 1;
+    o.payment_amount,
+    o.foundry_status,
+    o.foundry_agent,
+    o.recommendation,
+    o.confidence
+FROM latest AS r
+OUTER APPLY (
+    SELECT TOP (1) c.*
+    FROM current_outcomes AS c
+    WHERE c.extraction_id = r.extraction_id
+       OR (c.extraction_id IS NULL AND r.candidate_count = 1
+           AND r.invoice_key <> N'NOENCONTRADO' AND c.invoice_key = r.invoice_key)
+    ORDER BY CASE WHEN c.extraction_id IS NOT NULL THEN 0 ELSE 1 END,
+             c.finished_at DESC, c.run_id DESC
+) AS o;
 GO
 
 CREATE OR ALTER VIEW mirror.latest_invoice_items AS

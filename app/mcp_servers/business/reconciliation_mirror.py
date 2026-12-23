@@ -242,6 +242,18 @@ def publish_invoice_extractions(neon: psycopg.Connection, run_id: str) -> None:
                cross join lateral jsonb_array_elements(
                    case when jsonb_typeof(t.inputs) = 'array' then t.inputs else '[]'::jsonb end
                ) entry
+           ), unresolved as (
+               select entry->>'invoice_number' as number from inputs
+               where nullif(entry->>'ignite_extraction_id', '') is null
+                 and not exists (
+                     select 1 from ignite_flow.documents d
+                     join ignite_flow.extractions x on x.document_id = d.id
+                     where d.sha256 = entry->>'sha256' and x.ignite_extraction_id is not null
+                 )
+               union
+               select m.invoice_number from target t
+               join ignite_flow.reconciliation_matches m on m.run_id = t.id
+               where m.invoice_document_id is null and nullif(m.details->>'ignite_extraction_id', '') is null
            ), linked as (
                select x.ignite_extraction_id::text as ref
                from target t join ignite_flow.reconciliation_matches m on m.run_id = t.id
@@ -258,35 +270,14 @@ def publish_invoice_extractions(neon: psycopg.Connection, run_id: str) -> None:
                join ignite_flow.extractions x on x.document_id = d.id
                where nullif(entry->>'sha256', '') is not null
                union
-               select x.ignite_extraction_id::text
-               from inputs
-               join lateral (
-                   select ignite_extraction_id
-                   from ignite_flow.extractions
-                   where doc_kind = 'factura'
-                     and ignite_extraction_id is not null
-                     and doc_number = entry->>'invoice_number'
-                   order by created_at desc
-                   limit 1
-               ) x on true
-               where nullif(entry->>'ignite_extraction_id', '') is null
-                 and nullif(entry->>'invoice_number', '') is not null
-               union
-               select x.ignite_extraction_id::text
-               from target t
-               join ignite_flow.reconciliation_matches m on m.run_id = t.id
-               join lateral (
-                   select ignite_extraction_id
-                   from ignite_flow.extractions
-                   where doc_kind = 'factura'
-                     and ignite_extraction_id is not null
-                     and doc_number = m.invoice_number
-                   order by created_at desc
-                   limit 1
-               ) x on true
-               where m.invoice_document_id is null
-                 and nullif(m.details->>'ignite_extraction_id', '') is null
-                 and nullif(m.invoice_number, '') is not null
+               -- A number alone cannot choose between suppliers or versions.
+               select min(x.ignite_extraction_id::text)
+               from unresolved u
+               join ignite_flow.extractions x on x.doc_number = u.number
+               where nullif(u.number, '') is not null and x.doc_kind = 'factura'
+                 and x.ignite_extraction_id is not null
+               group by u.number
+               having count(distinct x.ignite_extraction_id) = 1
            ), invoices as (
                select e.extraction_id, e.payload from rpt_conciliacion.rpt_azure_invoice_extractions e
                join linked on linked.ref = e.extraction_id::text
@@ -329,12 +320,10 @@ def publish_test_runs(neon: psycopg.Connection, run_id: str | None = None, *, re
         runs = neon.execute(
             """select r.id::text as id, coalesce(r.finished_at, r.started_at) as finished_at,
                       r.matched, r.review, r.pending, r.unidentified, r.mirror_version,
-                      coalesce((select jsonb_agg(m.details || jsonb_build_object(
-                          'outcome', m.outcome, 'score', m.score, 'invoice_number', m.invoice_number,
-                          'invoice_total', m.invoice_total, 'payment_amount', m.payment_amount
-                      ) order by m.id) from ignite_flow.reconciliation_matches m where m.run_id = r.id), '[]'::jsonb) as outcomes
+                      p.outcomes
                from ignite_flow.reconciliation_runs r
-               where r.id = %(id)s::uuid and r.es_prueba and r.status = 'done' and r.report_ready
+               join rpt_conciliacion.int_flow_mirror_outcomes p on p.run_id = r.id
+               where r.id = %(id)s::uuid and r.es_prueba
                order by r.finished_at, r.id limit 1""",
             {"id": run_id},
         ).fetchall()
