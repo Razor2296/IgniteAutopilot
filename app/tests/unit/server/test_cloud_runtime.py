@@ -770,3 +770,26 @@ def test_cloud_connectors_and_engine_import_on_linux():
     for module in modules:
         bad = _module_imports(module) & WINDOWS_ONLY_MODULES
         assert not bad, f"{module} imports Windows-only {bad}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operational", [True, False])
+@pytest.mark.parametrize("confirmed", [True, False])
+async def test_approval_mirrors_without_notification_handler(monkeypatch, operational, confirmed):
+    """Publish once and expose the cloud result even on a host without mail."""
+    host = MCPHost({})
+    monkeypatch.setattr(host, "tool", lambda name: True)
+    publish = AsyncMock(return_value=("AUTOPILOT_AZURE_MIRROR=confirmed" if confirmed else "pending", False))
+    monkeypatch.setattr(host, "call", publish)
+    event = {"publish_id": "one", "state": "approved", "language": "en", "operational": operational,
+             "mirror_copy": ["waiting", "published"]}
+    body = "waiting\nAUTOPILOT_AZURE_MIRROR=pending\nAUTOPILOT_DECISION_EVENT=" + json.dumps(event)
+    response = mcp_types.CallToolResult(content=[mcp_types.TextContent(type="text", text=body)],
+                                        structuredContent={"result": body})
+    tool = "documents__decide_reconciliation" if operational else "documents__approve_reconciliation_test"
+    for _ in range(2):
+        await host._dispatch_decision(SimpleNamespace(config={}), tool, response)
+    mirror = "mirror__publish_reconciliation_mirrors" if operational else "mirror__retry_reconciliation_test_mirror"
+    publish.assert_awaited_once_with(mirror, {"run_id": "one", "language": "en"})
+    expected = "published\nAUTOPILOT_AZURE_MIRROR=confirmed" if confirmed else "waiting\nAUTOPILOT_AZURE_MIRROR=pending"
+    assert response.content[0].text == response.structured_content["result"] == expected

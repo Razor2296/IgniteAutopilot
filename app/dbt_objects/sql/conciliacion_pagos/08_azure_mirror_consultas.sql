@@ -1,0 +1,37 @@
+/* Ignite · 08 · Latest conciliation invoices and their line items in Azure SQL.
+   Apply 04_neon_mirror.sql first so the mirror views exist. Select a block and press F5 in SSMS. */
+
+-- 1. Latest invoice headers, with the current operational reconciliation outcome when one exists
+SELECT invoice_number, invoice_date, issuer, invoice_total, currency, item_count,
+       outcome, payment_amount, file_name, processed_at, extraction_id
+FROM mirror.latest_invoices
+ORDER BY processed_at DESC, invoice_number;
+
+-- 2. Latest invoices with each of their own line items
+SELECT invoice_number, issuer, invoice_total, currency, outcome,
+       item_number, Codigo_Item, Descripcion, Cantidad, Precio_Unitario, Importe_Total
+FROM mirror.latest_invoice_items
+ORDER BY processed_at DESC, invoice_number, item_number;
+
+-- 3. One invoice and its items (change the number)
+DECLARE @invoice nvarchar(200) = N'OAI-2026-8844';
+SELECT invoice_number, issuer, invoice_total, currency, outcome, item_count
+FROM mirror.latest_invoices
+WHERE REPLACE(invoice_number, N' ', N'') = REPLACE(@invoice, N' ', N'');
+
+SELECT item_number, Descripcion, Cantidad, Precio_Unitario, Importe_Total, Moneda
+FROM mirror.latest_invoice_items
+WHERE REPLACE(invoice_number, N' ', N'') = REPLACE(@invoice, N' ', N'')
+ORDER BY item_number;
+
+-- 4. Audit approved tests and live runs without changing operational views.
+SELECT TOP (100) r.run_id, r.finished_at, r.is_test, r.mirror_version,
+       o.outcome, o.score, o.invoice_number, o.foundry_status, o.agent,
+       o.recommendation, o.confidence
+FROM mirror.reconciliation_runs AS r
+OUTER APPLY OPENJSON(r.outcomes) WITH (
+    outcome nvarchar(100), score int, invoice_number nvarchar(200),
+    foundry_status nvarchar(50) '$.foundry.status', agent nvarchar(200) '$.foundry.agent',
+    recommendation nvarchar(100) '$.foundry.recommendation', confidence decimal(8, 6) '$.foundry.confidence'
+) AS o
+ORDER BY r.finished_at DESC, r.run_id;

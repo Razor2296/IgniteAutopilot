@@ -637,6 +637,59 @@ Table mirror.invoice_extraction_items [note: 'Detalle Invoice Standard en Azure 
 Ref: rpt_conciliacion.rpt_azure_invoice_extraction_items.extraction_id > rpt_conciliacion.rpt_azure_invoice_extractions.extraction_id [note: 'Linaje lógico de dbt.']
 Ref: mirror.invoice_extraction_items.extraction_id > mirror.invoice_extractions.extraction_id
 
+Table mirror.latest_invoices [note: 'Vista Azure SQL: la extracción vigente de cada factura de proveedor, con el resultado operativo actual si existe.'] {
+  extraction_id uniqueidentifier [pk]
+  file_name nvarchar
+  processed_at datetimeoffset
+  template_used nvarchar
+  invoice_number nvarchar
+  invoice_date nvarchar
+  issuer nvarchar
+  issuer_tax_id nvarchar
+  recipient nvarchar
+  subtotal nvarchar
+  tax_amount nvarchar
+  invoice_total nvarchar
+  currency nvarchar
+  item_count int
+  reconciliation_run_id uniqueidentifier
+  reconciled_at datetimeoffset
+  outcome nvarchar
+  score int
+  payment_amount decimal
+}
+
+Table mirror.latest_invoice_items [note: 'Vista Azure SQL: renglones de la extracción vigente de cada factura.'] {
+  extraction_id uniqueidentifier [not null]
+  invoice_number nvarchar
+  invoice_date nvarchar
+  issuer nvarchar
+  invoice_total nvarchar
+  currency nvarchar
+  outcome nvarchar
+  reconciliation_run_id uniqueidentifier
+  file_name nvarchar
+  processed_at datetimeoffset
+  item_number bigint [not null]
+  Codigo_Item "nvarchar(max)"
+  Descripcion "nvarchar(max)"
+  Cantidad "nvarchar(max)"
+  Precio_Unitario "nvarchar(max)"
+  Importe_Total "nvarchar(max)"
+  Subtotal "nvarchar(max)"
+  IVA "nvarchar(max)"
+  Moneda "nvarchar(max)"
+  fields "nvarchar(max)"
+
+  indexes {
+    (extraction_id, item_number) [pk]
+  }
+}
+
+Ref: mirror.latest_invoices.extraction_id - mirror.invoice_extractions.extraction_id
+Ref: mirror.latest_invoice_items.extraction_id > mirror.latest_invoices.extraction_id
+Ref: mirror.latest_invoice_items.(extraction_id, item_number) - mirror.invoice_extraction_items.(extraction_id, item_number)
+
 TableGroup flujo_fuentes [note: 'ignite_flow: escrito por Ignite Autopilot'] {
   ignite_flow.batches
   ignite_flow.inbound_messages

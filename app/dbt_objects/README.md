@@ -136,7 +136,11 @@ exposes the metadata as typed computed columns and the full extracted document
 as `extracted_info`, derived from the stored payload on every read.
 `mirror.invoice_extraction_items` stores one record per Invoice Standard source
 row, keyed by extraction ID and source item number. It exposes the template
-fields as columns and keeps their original text representations. The
+fields as columns and keeps their original text representations.
+`mirror.latest_invoices` keeps the current extraction of each supplier invoice,
+and `mirror.latest_invoice_items` lists that invoice's own line items. Apply
+`sql/conciliacion_pagos/04_neon_mirror.sql` to create those views, then query
+them with `sql/conciliacion_pagos/08_azure_mirror_consultas.sql`. The
 publisher upserts by extraction ID, verifies the Azure snapshot before committing,
 and publishes eligible pending operational reconciliation runs through the existing
 publisher. Test runs continue to use the explicit test publication workflow.

@@ -729,13 +729,14 @@ def summarize(result: dict[str, list[Any]], report: Path, validation: tuple[list
 
 def decision_items(rows: list[dict]) -> list[dict]:
     """Keep only business fields. Never put paths, prompts or tool output in a decision notice."""
-    keys = ("outcome", "needs_attention", "invoice_number", "invoice_total", "currency", "payment_amount", "payment_date", "payment_reference")
+    keys = ("outcome", "foundry", "needs_attention", "invoice_number", "invoice_total", "currency", "payment_amount", "payment_date", "payment_reference")
     return [{key: item[key] for key in keys if key in item} for item in rows if isinstance(item, dict)]
 
 
 def decision_event(state: str, language: str, invoices: list[dict], *, run_id: str, started_at: datetime | str | None = None,
                    review: bool = False, report: str = "", batch_id: str = "", case_id: str = "", report_sha256: str = "",
-                   operational: bool = False, mirrored: bool | None = None, publish_id: str = "") -> str:
+                   operational: bool = False, mirrored: bool | None = None, publish_id: str = "",
+                   mirror_copy: tuple[str, str] | None = None) -> str:
     """Append a single machine-readable event only after a new owner state was saved."""
     numbers = list(dict.fromkeys(str(item["invoice_number"]) for item in invoices if item.get("invoice_number")))
     return "\nAUTOPILOT_DECISION_EVENT=" + json.dumps({
@@ -744,6 +745,7 @@ def decision_event(state: str, language: str, invoices: list[dict], *, run_id: s
         "case_id": case_id, "run_id": run_id, "report_sha256": report_sha256,
         "review": review, "report": report, "operational": operational, "items": decision_items(invoices),
         "mirrored": mirrored, "publish_id": publish_id,
+        "mirror_copy": mirror_copy,
     }, default=str)
 
 
@@ -797,7 +799,7 @@ async def run_reconciliation(entries: list[dict[str, Any]], output: Path, tolera
                              language: str = "", settled: dict[str, list[str]] | None = None, check_shared: bool = False,
                              *, write_output: bool = True, scope_test_payments: bool = False,
                              ) -> tuple[dict[str, list[Any]], Path, dict[str, Any]]:
-    """Reconcile entries, ask Foundry to advise on uncertain pairs and write the final report."""
+    """Reconcile entries, request advice on eligible outcomes and write the final report."""
     unreadable_invoices: list[str] = []
     invoices = reconciliation.dedupe_invoices(await asyncio.to_thread(ledger_invoices, entries, unreadable_invoices))
     payments = reconciliation.dedupe_payments(ledger_payments(entries))
@@ -901,6 +903,25 @@ async def extract_document(path: str, doc_type: str = "auto", refresh: bool = Fa
     extraction_id = entry.get("ignite_extraction_id")
     reference = f"\nIgnite extraction ID: {extraction_id}" if extraction_id else ""
     return f"{target.name} → {entry['type']} ({entry['via']}):{reference}\n" + rows_text(entry.get("rows") or [])
+
+
+def record_foundry_outcomes(rows: list[dict[str, Any]], foundry: dict[str, Any]) -> None:
+    """Attach bounded advisory evidence in original case order before filtering a targeted run."""
+    advice = {item["case_id"]: item for item in foundry.get("recommendations", [])}
+    counts: dict[str, int] = {}
+    for row in rows:
+        outcome = row["outcome"]
+        if outcome not in ("review", "pending", "unidentified", "matched"):
+            continue
+        counts[outcome] = counts.get(outcome, 0) + 1
+        case_id = f"{outcome}-{counts[outcome]}"
+        item = advice.get(case_id)
+        status = foundry.get("status", "error")
+        evidence = {"case_id": case_id, "agent": foundry.get("agent", ""),
+                    "status": "not_selected" if status == "completed" and not item else status}
+        if item:
+            evidence.update({key: item[key] for key in ("recommendation", "confidence") if key in item})
+        row.get("details", row)["foundry"] = evidence
 
 
 def reconciliation_test_outcomes(result: dict[str, list[Any]]) -> list[dict[str, Any]]:
@@ -1050,6 +1071,7 @@ async def reconcile_payment_test(label: str, invoices: list[str], payments: list
         result, report, foundry = await run_reconciliation(entries, output, tolerance, days_window, language,
                                                           write_output=False, scope_test_payments=len(invoice_paths) == 1)
         outcomes = reconciliation_test_outcomes(result)
+        record_foundry_outcomes(outcomes, foundry)
         invoice_numbers = {row["invoice_sha256"]: row["invoice_number"] for row in outcomes if row.get("invoice_sha256")}
         invoice_inputs = [
             {"sha256": entry["sha"], "invoice_number": invoice_numbers.get(entry["sha"]),
@@ -1190,7 +1212,8 @@ async def approve_reconciliation_test(run_id: str, decision: Literal["approve", 
             + decision_event("approved", language, staged.get("outcomes") or staged.get("invoice_inputs") or [],
                              run_id=run_id, started_at=staged.get("started_at"),
                              report_sha256=(staged.get("artifact") or {}).get("sha256", ""),
-                             report=report_path, mirrored=mirrored, publish_id=run_id if not mirrored else ""))
+                             report=report_path, mirrored=mirrored, publish_id=run_id if not mirrored else "",
+                             mirror_copy=(text["test_approved_mirror_pending"], text["test_approved"])))
 
 
 @server.tool(annotations=REVERSIBLE_WRITE)
@@ -1248,6 +1271,7 @@ async def reconcile_payments(invoices: list[str] | None = None, payments: list[s
         summary = summarize(result, report, language=language, foundry_status=foundry_result.get("status", "error"),
                             foundry_agent=foundry_result.get("agent", ""))
         outcomes = reconciliation_test_outcomes(result)
+        record_foundry_outcomes(outcomes, foundry_result)
         extraction_ids = {entry["sha"]: str(entry["ignite_extraction_id"]) for entry in entries
                           if entry.get("type") == "factura" and entry.get("sha") and entry.get("ignite_extraction_id")}
         for item in outcomes:
@@ -1352,7 +1376,8 @@ async def decide_reconciliation(run_id: str, call_id: str, decision: Literal["ap
                                     run_id=run_id, batch_id=proposal.get("batch_id", ""), started_at=proposal.get("started_at"),
                                     report_sha256=proposal.get("artifact", {}).get("sha256", "") if approved else "",
                                     report=path if approved else "", mirrored=mirrored if reconciliation_mirror.enabled() else None,
-                                    publish_id=run_id if approved and not mirrored else "")
+                                    publish_id=run_id if approved and not mirrored else "",
+                                    mirror_copy=(text["mirror_pending"], text["mirror_confirmed"]))
 
 
 def contract_record(entry: dict[str, Any], path: Path) -> dict[str, Any]:
@@ -2176,8 +2201,6 @@ async def _reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, 
     ] + [{"outcome": "not_in_registry", **invoice_refs(i)} for i in not_registered] + [
         {"outcome": "no_charge", **invoice_refs(i)} for i in result.get("no_charge", [])
     ] + unusable_outcomes(unusable)
-    if target:
-        matches = [match for match in matches if match.get("invoice_document_id") == invoice_document_id]
     for match in matches:
         match["details"] = {"validated_outcome": True, "invoice_revision": revisions.get(match.get("invoice_document_id")),
                             "payment_revision": revisions.get(match.get("payment_document_id"))}
@@ -2196,6 +2219,9 @@ async def _reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, 
             logger.info("Foundry reconciliation advisory status=%s persisted=%d", foundry_result.get("status"), updated)
         except (psycopg.Error, RuntimeError) as exc:
             logger.warning("Foundry advisory could not be persisted; deterministic reconciliation remains complete (%s)", type(exc).__name__)
+    record_foundry_outcomes(matches, foundry_result)
+    if target:
+        matches = [match for match in matches if match.get("invoice_document_id") == invoice_document_id]
     report = default_report(language)
     summary = summarize(
         result, report, (validated, not_registered) if has_invoice_source and batch_has_invoices else None, language,
@@ -2207,7 +2233,9 @@ async def _reconcile_in_flow(conn: Any, batch_id: str | None, ledger: dict[str, 
                         if str(doc.get("batch_id")) == batch_id and doc.get("batch_created_at")), None)
     if batch_start and not target:
         started_at = batch_start.isoformat()
-    proposal = await operational_proposal(report, reconciliation_test_outcomes(result), language, started_at)
+    outcomes = reconciliation_test_outcomes(result)
+    record_foundry_outcomes(outcomes, foundry_result)
+    proposal = await operational_proposal(report, outcomes, language, started_at)
     proposal["batch_id"] = batch_id or ""
     proposal["revisions"] = revisions
     run_id = await asyncio.to_thread(flow_store.save_run, conn, {

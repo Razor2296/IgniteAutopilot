@@ -211,3 +211,7 @@ Tray icon, App Insights telemetry, more desktop ↔ cloud hand-offs beyond the p
 
 - `autopilot-coding` — coding rules and mandatory tests.
 - `autopilot-notifications` — run-email templates (general vs reconciliation), module registry, i18n and footer/attachment rules.
+
+## Extraction through Azure API Management
+
+The shared gateway is `ignite-autopilot-apim.azure-api.net`. Autopilot uses its own `AUTOPILOT-APIM-IGNITE-KEY` for `/ignite` and `AUTOPILOT-APIM-AUTOPILOT-KEY` for `/autopilot`. Cloud Chat has its own subscription for `/ignite`. The website backend uses `/ignite-demo` and its own policy. Never share subscription values between consumers. Autopilot's Gemini adapter uses the Gemini Developer API directly with `GEMINI_API_KEY`. Distinguish those model calls from APIM extraction when investigating costs.
