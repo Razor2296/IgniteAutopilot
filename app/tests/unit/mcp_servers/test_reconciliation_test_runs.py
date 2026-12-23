@@ -1106,6 +1106,13 @@ async def test_local_perfect_match_advisory_and_mirror_retry(cached_inputs, reco
     run_id = str(uuid.uuid4())
     with db.transaction(force_rollback=True):
         flow_store.ensure_schema(db)
+        # CI starts with an empty PostgreSQL service. Render the real projection in this transaction.
+        model = reconciliation.DBT_PROJECT / "models/conciliacion_pagos/neon/intermediate/int_flow_mirror_outcomes.sql"
+        projection = model.read_text(encoding="utf-8")
+        for table in ("reconciliation_matches", "extractions", "reconciliation_runs"):
+            projection = projection.replace("{{ source('ignite_flow', '" + table + "') }}", "ignite_flow." + table)
+        db.execute("create schema if not exists rpt_conciliacion")
+        db.execute("create or replace view rpt_conciliacion.int_flow_mirror_outcomes as " + projection)
         register_voters(db)
         await documents_server.reconcile_payments(**cached_inputs, test_run_id=run_id)
         assert advisory.call_args.args[0][0]["case_id"] == "matched-1"
