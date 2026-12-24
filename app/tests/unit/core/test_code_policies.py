@@ -232,7 +232,6 @@ CODE_INVARIANTS = {
     ("mcp_servers/business/flow_store.py", "DOCUMENT_STATUSES"): "data contract: CHECK constraint of ignite_flow.documents",
     ("mcp_servers/business/flow_store.py", "REJECT_REASONS"): "data contract: CHECK constraints of ignite_flow",
     ("mcp_servers/business/flow_store.py", "PAYMENT_KINDS"): "data contract: kinds stored in ignite_flow and read by dbt",
-    ("mcp_servers/business/flow_store.py", "SEARCH_PATH"): "data contract: the Neon schemas of the flow",
     ("mcp_servers/business/flow_store.py", "FLOW_DBT_SQL_DIR"): "repository layout: dbt-owned runtime DDL directory",
     ("mcp_servers/business/flow_store.py", "TABLE_SCHEMA_SQL"): "runtime database bootstrap: schema/table DDL maintained under dbt",
     ("mcp_servers/business/flow_store.py", "CONSTRAINTS_SQL"): "runtime database bootstrap: relational constraints maintained separately under dbt",

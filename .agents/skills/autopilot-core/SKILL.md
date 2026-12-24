@@ -5,6 +5,12 @@ description: "Ignite Autopilot architecture and product scope: local engine (Fas
 
 # Skill: Ignite Autopilot core
 
+## Reconciliation database ownership
+
+Keep the existing business modules and transaction boundaries. In flow_store.py and reconciliation_mirror.py, Python selects named statements, binds values and handles workflow decisions. Keep SQL, table references, search paths and bootstrap views in app/dbt_objects/sql/conciliacion_pagos/. The runtime/ catalogs are packaged SQL resources executed by psycopg. The schema bootstrap owns v_batch_summary.
+
+Bind model-backed Neon views by config.meta.runtime_view in models/conciliacion_pagos/neon/schema.yml. The runtime uses the literal project target schema and model alias or name. Preserve output columns and role names across renames. Deploy matching SQL and YAML and restart consumers to refresh their caches. Group input models by business or metadata purpose and retain the corresponding tags through intermediate and reporting layers.
+
 ## Product (owner decisions, 2026-11-01)
 
 - Autopilot is the **agent** of the Ignite family (Ignite Chat is the assistant, frozen as POC). It does Codex-style tasks on the user's folders and code, personalized to the programs installed on the PC, and acts on its own within the approval policy.

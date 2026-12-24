@@ -2,7 +2,7 @@ with recursive nodes as (
     select extraction_id, array[]::bigint[] as ordinal_path,
            payload::jsonb -> 'extracted_info' as node
     from {{ ref('rpt_azure_invoice_extractions') }}
-    where lower(payload::jsonb ->> 'template_used') = 'invoice_standard'
+    where payload::jsonb ->> 'item_projection' = 'projected_items'
 
     union all
 

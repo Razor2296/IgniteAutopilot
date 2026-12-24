@@ -186,13 +186,15 @@ PRIMARY_KEYS = {
              "rpt_flow_cruce_erp": "cruce_id", "rpt_flow_lotes": "lote_id",
              "stg_flow__estadisticas": "estadistica_id", "rpt_flow_archivos": "documento_id",
              "rpt_flow_aprobaciones": "corrida_id", "rpt_flow_lotes_publicables": "run_id", "int_flow_calidad_extraccion": "document_id",
-             "int_flow_factura_versiones": "documento_version_id", "int_flow_mirror_outcomes": "run_id"},
+             "int_flow_factura_versiones": "documento_version_id", "int_flow_mirror_outcomes": "run_id",
+             "rpt_flow_resumen_historico": "corrida_id", "rpt_flow_resumen_vigente": "estado"},
 }
 """Primary key every model must expose and test (unique), so a duplicated row fails dbt build."""
 
 COMPOSITE_KEYS = {"erp": {"rpt_antiguedad_saldos": "[ruc, moneda]"},
                   "neon": {"rpt_flow_estadisticas": "[dia, servicio, proveedor, modelo, paso]",
                            "rpt_flow_duplicados_confirmados": "[item_type, identity]",
+                           "int_flow_publication_dependencies": "[run_id, prior_id]",
                            "rpt_flow_factura_detalle": "[documento_id, renglon]",
                            "rpt_azure_invoice_extraction_items": "[extraction_id, item_number]"}}
 """Models keyed by several columns (tested with unique_combination)."""

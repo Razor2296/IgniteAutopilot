@@ -5,6 +5,11 @@ select
         'file_name', file_name,
         'processed_at', created_at,
         'template_used', template_used,
+        'item_projection', case
+            when lower(trim(template_used)) not in ('invoice_standard', 'factura', 'invoice_custom') then 'unsupported_template'
+            when extracted_info::jsonb in ('[]'::jsonb, '{}'::jsonb) then 'empty_items'
+            when jsonb_typeof(extracted_info::jsonb) in ('array','object') then 'projected_items'
+            else 'incomplete_items' end,
         'file_type', file_type,
         'file_size_bytes', file_size_bytes,
         'llm_provider', llm_provider,
