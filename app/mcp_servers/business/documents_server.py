@@ -1111,9 +1111,9 @@ async def reconcile_payment_test(label: str, invoices: list[str], payments: list
 
 @server.tool(annotations=REVERSIBLE_WRITE)
 async def publish_reconciliation_mirrors(run_id: str = "", language: str = "") -> str:
-    """Publish one Neon result to the Azure SQL dashboard by explicit run id. Use es or en.
+    """Publish a Neon result and its pending correction ancestors to Azure SQL. Use es or en.
 
-    Call after a desktop reconciliation left the dashboard pending. Requires run_id; never sweeps other lots.
+    Call after a desktop reconciliation left the dashboard pending. Requires run_id and excludes unrelated lots.
     Empty queue and synchronization failure are distinct. Does not repeat matching or change payments.
     """
     text = REPORT_TEXT[report_language(language)]
@@ -2378,7 +2378,7 @@ async def replace_invoice_extraction(document_id: str, ignite_extraction_id: str
             async with flow_lease(conn) as taken:
                 if not taken:
                     raise ToolError("A payment-flow pass is running. Retry after it finishes.")
-                source = await asyncio.to_thread(flow_store.invoice_reprocess_source, conn, ignite_extraction_id)
+                source = await asyncio.to_thread(flow_store.invoice_reprocess_source, conn, ignite_extraction_id, document_id)
                 if not source or TEMPLATE_KINDS.get(source["template_used"]) != "factura":
                     raise ToolError("The selected Ignite extraction is not an invoice.")
                 rows = normalize_rows(source["extracted_info"])
@@ -2386,7 +2386,7 @@ async def replace_invoice_extraction(document_id: str, ignite_extraction_id: str
                 if not fields.get("doc_number") or fields.get("amount") is None:
                     raise ToolError("The new extraction must contain an invoice number and a valid amount.")
                 data = {"template": source["template_used"], "doc_kind": "factura", "via": "ignite",
-                        "rows": rows, "insights": insights("factura", rows, fields), **fields}
+                        "rows": rows, "insights": insights("factura", rows, fields), "expected_revision": source["expected_revision"], **fields}
                 result = await asyncio.to_thread(flow_store.overwrite_invoice_extraction, conn, document_id, ignite_extraction_id, data)
                 if result not in ("replaced", "already_current"):
                     raise ToolError(f"Invoice extraction was not replaced: {result}.")

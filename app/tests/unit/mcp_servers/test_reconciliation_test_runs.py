@@ -500,7 +500,7 @@ def test_named_run_excludes_unrelated_invoices_and_items(reconciliation_dsn, mon
             reconciliation_mirror.publish_invoice_extractions(neon, str(uuid.uuid4()))
             publish.assert_called_once()
             payload = json.loads(publish.call_args.args[1])
-            assert payload == {"extractions": [{"id": selected}], "items": [{"extraction_id": selected, "item_number": 1}]}
+            assert payload == {"extractions": [{"id": selected, "item_count": 1}], "items": [{"extraction_id": selected, "item_number": 1}]}
         finally:
             db.rollback()
 
@@ -555,7 +555,7 @@ def test_cached_invoice_without_extraction_id_still_publishes_items(reconciliati
             reconciliation_mirror.publish_invoice_extractions(neon, run_id)
             publish.assert_called_once()
             payload = json.loads(publish.call_args.args[1])
-            assert payload == {"extractions": [{"id": extraction_id}],
+            assert payload == {"extractions": [{"id": extraction_id, "item_count": 1}],
                                "items": [{"extraction_id": extraction_id, "item_number": 1}]}
         finally:
             db.rollback()
@@ -678,6 +678,7 @@ def test_operational_mirror_updates_a_superseded_run_in_place(monkeypatch):
     neon = Mock()
     neon.execute.return_value.fetchall.return_value = [run]
     neon.execute.return_value.rowcount = 1
+    neon.transaction.return_value = nullcontext()
     events.attach_mock(neon.execute, "neon")
 
     assert reconciliation_mirror.publish_pending(neon, run_id=run["id"]) == {run["id"]}

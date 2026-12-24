@@ -131,6 +131,31 @@ CROSS APPLY OPENJSON(item.fields) WITH (
     Moneda nvarchar(max) '$.Moneda'
 ) AS template;
 
+-- Only a complete per-extraction snapshot can retire an old line. A missing
+-- array, an unknown parent or a truncated sequence aborts the entire transaction.
+IF @payloads IS NULL OR LEFT(LTRIM(@payloads), 1) <> N'['
+   OR (SELECT COUNT_BIG(*) FROM OPENJSON(@payloads)) <> (SELECT COUNT_BIG(*) FROM #invoice_extraction_item_source)
+   OR EXISTS (
+       SELECT 1 FROM #invoice_extraction_item_source AS i
+       LEFT JOIN @source AS s ON s.extraction_id = i.extraction_id
+       WHERE s.extraction_id IS NULL OR i.item_number IS NULL OR i.item_number < 1
+          OR i.fields IS NULL OR LEFT(LTRIM(i.fields), 1) <> N'{'
+   )
+   OR EXISTS (
+       SELECT 1 FROM @source AS s
+       CROSS APPLY (SELECT JSON_VALUE(s.payload, '$.item_projection') AS mode_name,
+                           TRY_CONVERT(bigint, JSON_VALUE(s.payload, '$.item_count')) AS expected) AS p
+       CROSS APPLY (SELECT COUNT_BIG(*) AS actual, MAX(i.item_number) AS last_item,
+                           COUNT_BIG(DISTINCT i.item_number) AS unique_items
+                    FROM #invoice_extraction_item_source AS i WHERE i.extraction_id = s.extraction_id) AS n
+       WHERE p.expected IS NULL OR p.expected <> n.actual OR n.actual <> n.unique_items
+          OR p.mode_name IS NULL OR p.mode_name NOT IN (N'projected_items', N'empty_items', N'unsupported_template', N'incomplete_items')
+          OR (p.mode_name = N'projected_items' AND (n.actual = 0 OR n.last_item <> n.actual))
+          OR (p.mode_name <> N'projected_items' AND n.actual <> 0)
+          OR (p.mode_name = N'empty_items' AND COALESCE(JSON_QUERY(s.payload, '$.extracted_info'), N'') NOT IN (N'[]', N'{}'))
+   )
+    THROW 50004, 'Incomplete or inconsistent invoice item snapshot.', 1;
+
 MERGE mirror.invoice_extraction_items WITH (HOLDLOCK) AS target
 USING #invoice_extraction_item_source AS source
     ON target.extraction_id = source.extraction_id AND target.item_number = source.item_number
@@ -156,6 +181,15 @@ WHEN NOT MATCHED BY TARGET THEN
     INSERT (extraction_id, item_number, fields, Codigo_Item, Descripcion, Cantidad, Precio_Unitario, Importe_Total, Numero_Factura, Fecha_Factura, Emisor, Receptor, RFC_Emisor, Subtotal, IVA, Total_Factura, Moneda)
     VALUES (source.extraction_id, source.item_number, source.fields,
             source.Codigo_Item, source.Descripcion, source.Cantidad, source.Precio_Unitario, source.Importe_Total, source.Numero_Factura, source.Fecha_Factura, source.Emisor, source.Receptor, source.RFC_Emisor, source.Subtotal, source.IVA, source.Total_Factura, source.Moneda);
+
+DELETE old_item
+FROM mirror.invoice_extraction_items AS old_item
+JOIN @source AS s ON s.extraction_id = old_item.extraction_id
+WHERE JSON_VALUE(s.payload, '$.item_projection') IN (N'projected_items', N'empty_items')
+  AND NOT EXISTS (
+      SELECT 1 FROM #invoice_extraction_item_source AS i
+      WHERE i.extraction_id = old_item.extraction_id AND i.item_number = old_item.item_number
+  );
 
 IF EXISTS (
     SELECT 1 FROM #invoice_extraction_item_source AS source

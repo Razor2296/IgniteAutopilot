@@ -35,3 +35,14 @@ OUTER APPLY OPENJSON(r.outcomes) WITH (
     recommendation nvarchar(100) '$.foundry.recommendation', confidence decimal(8, 6) '$.foundry.confidence'
 ) AS o
 ORDER BY r.finished_at DESC, r.run_id;
+
+-- 5. Raw invoices without a current line projection or awaiting a refreshed snapshot.
+SELECT extraction_id, template_used, projection_status, expected_items
+FROM mirror.invoice_projection_status
+WHERE projection_status <> N'projected_items'
+ORDER BY projection_status, extraction_id;
+
+-- 6. Active outcome counts exclude practice and superseded rows.
+SELECT outcome, COUNT_BIG(*) AS active_outcomes
+FROM mirror.reconciliation_outcomes
+GROUP BY outcome;

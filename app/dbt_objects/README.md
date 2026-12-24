@@ -13,13 +13,52 @@ A new use case is a sibling folder in each of those directories plus its block i
 dbt_project.yml · profiles.yml · run_dbt.ps1 · scripts/ (SQL Server infra)
 macros/comunes/                  generate_schema_name, report_language (rpt_text / rpt_column), unique_combination
 macros/<caso>/                   use-case macros (DDL, stored procedures)
-models/<caso>/<target>/          staging → intermediate → marts, per database
+models/<caso>/<target>/          business/ and metadata/ inputs → intermediate/ → marts/
 seeds/<caso>/                    reference data
 tests/<caso>/<target>/           singular tests
 sql/<caso>/                      base scripts, examples and ready-to-run queries
 ```
 
 ## conciliacion_pagos — payment reconciliation
+
+Each target groups inputs by purpose. The existing `intermediate/` and `marts/` paths stay stable for consumers that read SQL files directly. Use tags to select by purpose across all layers.
+
+| Target | `business/` | `metadata/` |
+|---|---|---|
+| ERP | Staging for suppliers, accounts, invoices, movements and payments | Properties and tests for matching criteria and bank-charge keywords. The CSVs remain in `seeds/`. |
+| Neon | Staging for documents, extractions and reconciliation outcomes | Staging for batches, messages, source configuration and processing statistics |
+
+Business models answer financial questions, including approval and duplicate checks. Metadata models track provenance, quality, processing and publication. The tags describe the primary purpose of each object. Dependencies can cross these groups within a target.
+
+From `app/dbt_objects`, inspect the groups without building database objects:
+
+```powershell
+dbt ls --profiles-dir . --target erp --select tag:business --resource-type model
+dbt ls --profiles-dir . --target erp --select tag:metadata --resource-type seed
+dbt ls --profiles-dir . --target neon --select tag:metadata --resource-type model
+```
+
+Use `+tag:business` to include upstream dependencies. The request-only model still requires a reconciliation request ID. Folder-based selectors for the old staging paths should use `path:models/conciliacion_pagos/*/*/staging/*` or select models by name.
+
+### Neon runtime views
+
+The six views used by invoice corrections and Azure publication declare a stable
+`config.meta.runtime_view` role in `models/conciliacion_pagos/neon/schema.yml`.
+Python resolves each role from its model name and the target's `+schema` in
+`dbt_project.yml`. Set a literal `config.alias` or `config.schema` on that model
+to override the defaults. Use lowercase PostgreSQL identifiers and preserve the
+output columns. The runtime reads bundled YAML without evaluating Jinja or
+model-local SQL config. Deploy the views and restart the application with the
+matching dbt files when changing a binding.
+
+The [flow store](sql/conciliacion_pagos/runtime/flow_store.sql) and
+[publication](sql/conciliacion_pagos/runtime/reconciliation_mirror.sql) catalogs
+hold named SQL statements for psycopg. Each statement starts with `-- name: key`.
+Use `{{ runtime_view(role) }}` for model-backed views and bind values with psycopg
+placeholders. The application resolves these markers at runtime. The bootstrap
+view `v_batch_summary` is defined in `ignite_flow_schema.sql` and read by the
+`batch_summaries` statement. These SQL resources ship with the app and run on
+its existing connection, outside a normal dbt build.
 
 Two databases, each folder enabled only on its own target (one dbt run talks to one database):
 
@@ -33,7 +72,7 @@ Two databases, each folder enabled only on its own target (one dbt run talks to 
 - `models/conciliacion_pagos/neon` — Autopilot's flow (`ignite_flow.*`) and Ignite API's RAG (`ignite.extractions`) → `rpt_flow_documentos`, `rpt_flow_cruce_erp` (latest reconciliation), `rpt_flow_lotes` (per batch).
 - `macros/conciliacion_pagos/crear_llaves_erp.sql` — natural keys of the ERP tables, idempotent. `crear_procedimientos_erp.sql` — the stored procedures (upsert by natural key): `ap.usp_registrar_proveedor`, `usp_registrar_factura`, `usp_registrar_facturas_lote` (JSON), `usp_registrar_movimiento`, `usp_registrar_pago`, `usp_anular_factura`, `usp_conciliar`.
 - `seeds/conciliacion_pagos/` — cross criteria and their score (English and Spanish), bank-charge words.
-- `seeds/conciliacion_pagos/neon/` — synthetic E2E invoices and payments in the isolated Neon schema `autopilot_e2e`; `registrar_fuentes_e2e_neon` registers them in Autopilot's source catalog and the test asserts all three invoice/payment pairs.
+- `seeds/conciliacion_pagos/neon/` contains four synthetic pairs in `autopilot_e2e`. Three match exactly. FAC-2026-004 exercises review with a PEN 500 invoice and PEN 480 payment. The registration macro keeps the sources disabled.
 - Tests: primary key (unique / not_null) on every model, natural keys (`unique_combination`), relationships and accepted values, plus `tests/conciliacion_pagos/erp` (reconciled invoices match the bank amount; the report covers every invoice and unused movement).
 - `sql/conciliacion_pagos/02_ejemplo_nuevas_facturas.sql` — new invoices arrive (JSON batch, one with an invalid RUC), bank movements (one repeated), preview and apply the reconciliation; safe to run twice.
 - `sql/conciliacion_pagos/03_consultas_reporte.sql` — ready-to-run queries straight to the report.
@@ -116,6 +155,19 @@ Autopilot registers the two ERP report models as reconciliation sources:
 
 What Autopilot concludes lands in Neon (`ignite_flow`); `models/conciliacion_pagos/neon` turns it into readable reports and Ignite Chat reads the latest run to talk about it.
 
+### Invoice identity and counters
+
+Automatic linking requires one candidate in both directions by size, extension,
+template and time. Ambiguous candidates remain unlinked and are excluded from
+external adoption. Supply the verified Ignite extraction ID for manual review.
+Corrections compare the invoice number and issuer. When either side has a usable
+RFC_Emisor, both sides need the same single ID. Otherwise both normalized supplier
+names must agree. A stale row revision requires a fresh review.
+
+Use `rpt_flow_resumen_historico` for original per-run counters and
+`rpt_flow_resumen_vigente` for counts by current business state. Replaced
+outcomes remain in history. Neither report includes practice runs.
+
 ### Duplicate quality control and Azure SQL publication
 
 To refresh the Azure invoice extraction mirror, build the Neon export model and invoke
@@ -126,15 +178,16 @@ desktop Entra identity or the hosted managed identity.
 
 ```powershell
 # From the repository root
-& ./app/dbt_objects/run_dbt.ps1 -Target neon -Command "build --select +rpt_azure_invoice_extraction_items"
+& ./app/dbt_objects/run_dbt.ps1 -Target neon -Command "build --select +rpt_azure_invoice_extraction_items +rpt_flow_lotes_publicables int_flow_publication_dependencies +rpt_flow_resumen_vigente"
 $env:PYTHONPATH = (Resolve-Path ./app).Path
-& "$env:LOCALAPPDATA/IgniteAutopilot/venv/Scripts/python.exe" -m dbt_objects.scripts.publish_neon_mirrors
+$runId = [guid](Read-Host "Approved run UUID")
+& "$env:LOCALAPPDATA/IgniteAutopilot/venv/Scripts/python.exe" -m dbt_objects.scripts.publish_neon_mirrors --run-id $runId
 ```
 
 The export includes the complete extraction JSON and processing metadata. Azure
 exposes the metadata as typed computed columns and the full extracted document
 as `extracted_info`, derived from the stored payload on every read.
-`mirror.invoice_extraction_items` stores one record per Invoice Standard source
+`mirror.invoice_extraction_items` stores one record per supported source
 row, keyed by extraction ID and source item number. It exposes the template
 fields as columns and keeps their original text representations.
 `mirror.latest_invoices` keeps the current extraction of each supplier invoice,
@@ -147,10 +200,28 @@ publisher. Test runs continue to use the explicit test publication workflow.
 With the Azure SQL mirror configured, completed file, test, scheduled and single-invoice
 correction runs queue their results after the workbook is ready. Publication refreshes
 the extraction tables and verifies the run version before acknowledging it in Neon.
-Build the export views before deploying the updated app.
+Deploy the Neon views before restarting clients with the updated SQL catalogs.
+The publisher includes pending ancestors of the requested correction, never an
+unrelated batch. It commits their snapshots together in Azure SQL and acknowledges
+all versions together in Neon. Retry the requested ID after a failed commit or
+acknowledgment. For older corrections already acknowledged, retry each outstanding
+historical ID explicitly. Invoice refresh and run publication remain separate transactions.
+
+Invoice_Standard, Factura and Invoice_Custom use the standard field names.
+`mirror.invoice_projection_status` identifies unsupported templates and incomplete
+payloads. Their raw records remain available. Only a complete item snapshot or an
+explicit empty array/object retires lines for that extraction. Apply the updated
+Azure views after the invoice tables exist. Previously published data requires a
+fresh snapshot to acquire the new status and item count.
+
+The integration tests in `app/tests/unit/mcp_servers/test_reconciliation_integrity.py`
+use the disposable local `autopilot_test` database selected by `RECONCILIATION_TEST_DSN`.
+Set `AUTOPILOT_TEST_LOCAL_SQLSERVER=1` to also exercise the Azure macros against a
+unique schema in localhost's SQL Server tempdb using ODBC Driver 18 and Windows
+authentication. The test rolls back the outer transaction and verifies cleanup.
 
 - Deploy the Neon views before updating the Azure publisher:
-  `.\run_dbt.ps1 -Target neon -Command "run --select +rpt_flow_lotes_publicables"`.
+  `.\run_dbt.ps1 -Target neon -Command "run --select +rpt_flow_lotes_publicables int_flow_publication_dependencies +rpt_azure_invoice_extraction_items"`.
 - The publisher reads `rpt_conciliacion.rpt_flow_lotes_publicables`. A pending run with a finding in
   `rpt_flow_duplicados_confirmados` stays queued while compliant runs proceed. The audit view lists the affected run IDs.
 - Schedule `.\run_dbt.ps1 -DuplicateAudit -EmailOnFailure` from a machine with the existing ERP and Neon credentials and

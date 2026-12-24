@@ -1,0 +1,17 @@
+version: 2
+
+seeds:
+  - name: criterios_cruce
+    config:
+      tags: [metadata]
+    description: "Invoice ↔ movement cross criteria and their score, in English (criterion) and Spanish (criterio)."
+    columns:
+      - name: puntaje
+        data_tests: [unique, not_null]
+  - name: palabras_gasto_bancario
+    config:
+      tags: [metadata]
+    description: "Words that mark an outgoing movement without an invoice as a bank charge (uppercase, no accents)."
+    columns:
+      - name: palabra
+        data_tests: [unique, not_null]

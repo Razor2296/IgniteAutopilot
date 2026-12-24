@@ -4,6 +4,8 @@ version: 2
 # (unique_combination), so a duplicated row fails `dbt build` instead of reaching the report.
 models:
   - name: stg_erp__proveedores
+    config:
+      tags: [business]
     description: "Proveedores con la palabra clave de su razón social."
     columns:
       - name: proveedor_id
@@ -11,6 +13,8 @@ models:
       - name: ruc
         data_tests: [unique, not_null]
   - name: stg_erp__cuentas_bancarias
+    config:
+      tags: [business]
     description: "Cuentas bancarias propias."
     columns:
       - name: cuenta_id
@@ -18,6 +22,8 @@ models:
       - name: numero_cuenta
         data_tests: [unique, not_null]
   - name: stg_erp__facturas
+    config:
+      tags: [business]
     description: "Facturas vigentes (sin anuladas) con número normalizado."
     data_tests:
       - unique_combination:
@@ -29,6 +35,8 @@ models:
       - name: total
         data_tests: [not_null]
   - name: stg_erp__movimientos
+    config:
+      tags: [business]
     description: "Movimientos bancarios con banco y cuenta."
     data_tests:
       - unique_combination:
@@ -38,6 +46,8 @@ models:
       - name: movimiento_id
         data_tests: [unique, not_null]
   - name: stg_erp__pagos
+    config:
+      tags: [business]
     description: "Pagos de facturas."
     data_tests:
       - unique_combination:
@@ -50,6 +60,8 @@ models:
         data_tests: [unique]
 
   - name: int_cruce_conciliacion
+    config:
+      tags: [business]
     description: >
       Cada factura con el egreso que la paga (uno a uno) y el criterio: 3 pago vinculado en el ERP,
       2 monto + n° de factura en el banco, 1 monto + proveedor. Lo usa ap.usp_conciliar para aplicar la conciliación.
@@ -78,6 +90,8 @@ models:
                 quote: false
 
   - name: rpt_conciliacion
+    config:
+      tags: [business]
     description: "The reconciliation report: matched, to review (future payment date), overdue, pending, unidentified payments and bank charges."
     columns:
       - name: factura_id
@@ -103,16 +117,22 @@ models:
                 to: ref('palabras_gasto_bancario')
                 field: palabra
   - name: rpt_resumen_conciliacion
+    config:
+      tags: [business]
     description: "Count and amounts per result."
     columns:
       - name: resultado_codigo
         data_tests: [unique, not_null]
   - name: rpt_facturas_por_vencer
+    config:
+      tags: [business]
     description: "Unpaid invoices with the days left until they fall due (negative = overdue)."
     columns:
       - name: factura_id
         data_tests: [unique, not_null]
   - name: rpt_antiguedad_saldos
+    config:
+      tags: [business]
     description: "Outstanding debt per supplier and currency in 0-30, 31-60, 61-90 and +90 day buckets."
     data_tests:
       - unique_combination:
@@ -126,6 +146,8 @@ models:
                 to: ref('stg_erp__proveedores')
                 field: ruc
   - name: rpt_facturas_para_conciliar
+    config:
+      tags: [business]
     description: "Ignite Autopilot's 'invoices' source: what the ERP says is owed."
     columns:
       - name: factura_id
@@ -133,19 +155,9 @@ models:
       - name: numero_factura
         data_tests: [not_null]
   - name: rpt_movimientos_para_conciliar
+    config:
+      tags: [business]
     description: "Ignite Autopilot's 'payments' source: what left the bank."
     columns:
       - name: movimiento_id
-        data_tests: [unique, not_null]
-
-seeds:
-  - name: criterios_cruce
-    description: "Invoice ↔ movement cross criteria and their score, in English (criterion) and Spanish (criterio)."
-    columns:
-      - name: puntaje
-        data_tests: [unique, not_null]
-  - name: palabras_gasto_bancario
-    description: "Words that mark an outgoing movement without an invoice as a bank charge (uppercase, no accents)."
-    columns:
-      - name: palabra
         data_tests: [unique, not_null]

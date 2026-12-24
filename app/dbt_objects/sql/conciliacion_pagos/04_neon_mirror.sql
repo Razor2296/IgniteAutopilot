@@ -44,6 +44,13 @@ CROSS APPLY OPENJSON(r.outcomes) WITH (
 WHERE r.is_test = 0 AND o.superseded_by_run_id IS NULL;
 GO
 
+CREATE OR ALTER VIEW mirror.invoice_projection_status AS
+SELECT extraction_id, template_used,
+       COALESCE(JSON_VALUE(payload, '$.item_projection'), N'legacy') AS projection_status,
+       TRY_CONVERT(bigint, JSON_VALUE(payload, '$.item_count')) AS expected_items
+FROM mirror.invoice_extractions;
+GO
+
 CREATE OR ALTER VIEW mirror.latest_invoices AS
 WITH item_headers AS (
     SELECT
@@ -81,6 +88,7 @@ normalized AS (
         NULLIF(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(LTRIM(RTRIM(h.issuer))), N' ', N''), N'-', N''), N'.', N''), N'/', N''), N'_', N''), N'') AS issuer_key
     FROM mirror.invoice_extractions AS e
     INNER JOIN item_headers AS h ON h.extraction_id = e.extraction_id
+    WHERE COALESCE(JSON_VALUE(e.payload, '$.item_projection'), N'legacy') IN (N'projected_items', N'legacy')
 ),
 ranked AS (
     SELECT

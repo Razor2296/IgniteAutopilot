@@ -7,6 +7,14 @@ description: "Ignite Autopilot coding standards (aligned with Ignite Chat's buen
 
 Most rules are enforced by `app/tests/unit/core/test_code_policies.py` over every layer (`backend`, `server`, `mcp_servers`, `desktop`, `tests`); a violation fails the suite with the exact `file:line`.
 
+## SQL boundaries for flow_store.py and reconciliation_mirror.py
+
+Keep both modules free of hardcoded view identifiers, schema-qualified relations and inline SQL. Use runtime_sql("statement_key") with a unique -- name: entry in app/dbt_objects/sql/conciliacion_pagos/runtime/. The only direct schema execution is the packaged SCHEMA_SQL bootstrap. Keep psycopg value placeholders and the existing connection, locking and transaction scope.
+
+In the catalogs use {{ runtime_view(role) }} for dbt model references. Declare the role in the Neon model config.meta.runtime_view. This marker is resolved by the application, not by a dbt Jinja run. Never interpolate user values or accept a caller-supplied identifier. Keep bootstrap-only views in the dbt SQL resources.
+
+Extend app/tests/unit/dbt_objects/test_runtime_views.py when changing these boundaries. Check both modules, catalog coverage, role resolution, invalid identifiers, JSON literals and parameter binding. Parse the ERP and Neon targets and run the affected reconciliation tests.
+
 ## Critical rules
 
 0. **Git** — **never** invent branches or open PRs unless the user **explicitly** asks for a named branch / PR in that message. Default: commit and push **directly on the branch the user names** (normally **`Develop`**). Do not create `fix/…`, `feat/…`, `ci/…`, `cursor/…`, etc. “to be tidy”. After a requested feature branch is merged, delete the remote and local branch and continue on `Develop`. Releases reach `main` only through a PR (`Develop` → `main`), which deploys the cloud node.
