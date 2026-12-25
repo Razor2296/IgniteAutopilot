@@ -1,0 +1,216 @@
+version: 2
+
+unit_tests:
+  # Staging — Business
+  - name: account_numbers_preserve_leading_zeroes
+    model: stg_erp__cuentas_bancarias
+    given:
+      - input: source('erp', 'cuentas_bancarias')
+        format: sql
+        rows: |
+          select 1 cuenta_id, 'Bank' banco, '001' numero_cuenta, 'USD' moneda, 'ACME' titular
+    expect:
+      rows:
+        - {cuenta_id: 1, numero_cuenta: '001', moneda: USD, titular: ACME}
+
+  - name: normalize_invoice_numbers_and_drop_cancellations
+    model: stg_erp__facturas
+    given:
+      - input: source('erp', 'facturas')
+        format: sql
+        rows: |
+          select 1 factura_id, 7 proveedor_id, ' f01 ' numero, cast('20240101' as date) fecha_emision,
+                 cast('20240201' as date) fecha_vencimiento, 'PEN' moneda, 100 subtotal, 18 igv, 118 total, 'pendiente' estado
+          union all select 2,7,'F02',null,null,'PEN',100,18,118,'anulada'
+    expect:
+      rows:
+        - {factura_id: 1, numero: F01, total: 118}
+
+  - name: movement_inherits_currency_from_matching_account
+    model: stg_erp__movimientos
+    given:
+      - input: source('erp', 'movimientos_bancarios')
+        format: sql
+        rows: |
+          select movimiento_id, cuenta_id, null fecha, 'TRANSFER' descripcion, null referencia, 50 monto,
+                 'egreso' tipo, 0 conciliado, 'TRANSFER' clave_movimiento
+          from (values (1,5),(2,6)) as t(movimiento_id,cuenta_id)
+      - input: ref('stg_erp__cuentas_bancarias')
+        format: sql
+        rows: |
+          select 5 cuenta_id, 'Bank' banco, '007' numero_cuenta, 'USD' moneda
+    expect:
+      rows:
+        - {movimiento_id: 1, moneda: USD, numero_cuenta: '007', clave_movimiento: TRANSFER}
+
+  - name: payment_retains_fallback_key_without_reference
+    model: stg_erp__pagos
+    given:
+      - input: source('erp', 'pagos')
+        format: sql
+        rows: |
+          select 1 pago_id, 7 factura_id, null movimiento_id, cast('20240101' as date) fecha_pago,
+                 50 monto, 'cash' metodo, cast(null as varchar(20)) referencia, 'aplicado' estado, 'cash' clave_pago
+    expect:
+      rows:
+        - {pago_id: 1, factura_id: 7, referencia: null, clave_pago: cash, monto: 50}
+
+  - name: supplier_keyword_handles_single_and_multiple_words
+    model: stg_erp__proveedores
+    given:
+      - input: source('erp', 'proveedores')
+        format: sql
+        rows: |
+          select id proveedor_id, '123' ruc, nombre razon_social, null email, null banco, null cuenta_bancaria, 1 activo
+          from (values (1,'ACME SAC'),(2,'Solo')) as t(id,nombre)
+    expect:
+      rows:
+        - {proveedor_id: 1, palabra_clave: ACME}
+        - {proveedor_id: 2, palabra_clave: Solo}
+
+  # Intermediate — Business
+  - name: prioritize_link_then_number_then_supplier_and_respect_window
+    model: int_cruce_conciliacion
+    overrides: {vars: {report_language: en, ventana_dias_antes: 5, ventana_dias_despues: 60}}
+    given:
+      - input: ref('stg_erp__facturas')
+        format: sql
+        rows: |
+          select id factura_id, 7 proveedor_id, numero, total, cast('20240101' as date) fecha_emision
+          from (values (1,'F01',100),(2,'F02',200),(3,'F03',300),(4,'F04',400)) as t(id,numero,total)
+      - input: ref('stg_erp__proveedores')
+        format: sql
+        rows: |
+          select 7 proveedor_id, '123' ruc, 'ACME SAC' razon_social, 'ACME' palabra_clave
+      - input: ref('stg_erp__pagos')
+        format: sql
+        rows: |
+          select 1 factura_id, 2 movimiento_id
+      - input: ref('stg_erp__movimientos')
+        format: sql
+        rows: |
+          select id movimiento_id, dateadd(day,offset_days,cast('20240101' as date)) fecha, monto,
+                 detalle descripcion, '' referencia, tipo
+          from (values (1,0,100,'F01','egreso'),(2,0,100,'other','egreso'),
+                       (3,0,200,'ACME','egreso'),(4,60,200,'F02','egreso'),
+                       (5,-5,300,'ACME','egreso'),(6,61,400,'F04','egreso'),
+                       (7,-6,400,'F04','egreso'),(8,0,400,'F04','ingreso')) as t(id,offset_days,monto,detalle,tipo)
+      - input: ref('criterios_cruce')
+        format: sql
+        rows: |
+          select * from (values (1,'supplier'),(2,'number'),(3,'link')) as t(puntaje,criterion)
+    expect:
+      rows:
+        - {factura_id: 1, movimiento_id: 2, puntaje: 3, fecha_futura: 0}
+        - {factura_id: 2, movimiento_id: 4, puntaje: 2, fecha_futura: 0}
+        - {factura_id: 3, movimiento_id: 5, puntaje: 1, fecha_futura: 0}
+
+  # Marts — Business
+  - name: future_payment_keeps_balance_and_bank_fees_are_separate
+    model: rpt_conciliacion
+    given:
+      - input: ref('stg_erp__facturas')
+        format: sql
+        rows: |
+          select 1 factura_id, 7 proveedor_id, 'F01' numero, cast('20240101' as date) fecha_emision,
+                 cast('20240201' as date) fecha_vencimiento, 'PEN' moneda, 100 subtotal, 18 igv, 118 total, 'pendiente' estado
+      - input: ref('stg_erp__proveedores')
+        format: sql
+        rows: |
+          select 7 proveedor_id, '123' ruc, 'ACME SAC' razon_social, 'ACME' palabra_clave
+      - input: ref('stg_erp__movimientos')
+        format: sql
+        rows: |
+          select id movimiento_id, cast('20240102' as date) fecha, 118 monto, detalle descripcion,
+                 'F01' referencia, 'Bank' banco, '001' numero_cuenta, tipo, 'PEN' moneda
+          from (values (1,'ACME','egreso'),(2,'COMISION','egreso'),(3,'Other','ingreso'),(4,'Other','egreso')) as t(id,detalle,tipo)
+      - input: ref('int_cruce_conciliacion')
+        format: sql
+        rows: |
+          select 1 factura_id, 1 movimiento_id, 1 fecha_futura, 'link' criterio
+      - input: ref('palabras_gasto_bancario')
+        format: sql
+        rows: |
+          select 'COMISION' palabra union all select 'COM'
+    expect:
+      rows:
+        - {movimiento_id: 1, resultado_codigo: REVIEW_FUTURE_DATE, saldo_pendiente: 118, palabra_gasto: null}
+        - {movimiento_id: 2, resultado_codigo: BANK_CHARGE, saldo_pendiente: 0, palabra_gasto: COMISION}
+        - {movimiento_id: 4, resultado_codigo: UNIDENTIFIED, saldo_pendiente: 0, palabra_gasto: null}
+
+  - name: invoice_export_joins_supplier_identity
+    model: rpt_facturas_para_conciliar
+    given:
+      - input: ref('stg_erp__facturas')
+        format: sql
+        rows: |
+          select 1 factura_id, 7 proveedor_id, 'F01' numero, cast('20240101' as date) fecha_emision,
+                 cast('20240201' as date) fecha_vencimiento, 'PEN' moneda, 100 subtotal, 18 igv, 118 total, 'pendiente' estado
+      - input: ref('stg_erp__proveedores')
+        format: sql
+        rows: |
+          select 7 proveedor_id, '123' ruc, 'ACME SAC' razon_social, 'ACME' palabra_clave
+    expect:
+      rows:
+        - {factura_id: 1, numero_factura: F01, ruc: '123', proveedor: ACME SAC, moneda: PEN, total: 118}
+
+  - name: export_only_outgoing_movements
+    model: rpt_movimientos_para_conciliar
+    given:
+      - input: ref('stg_erp__movimientos')
+        format: sql
+        rows: |
+          select id movimiento_id, cast('20240102' as date) fecha, 118 monto, detalle descripcion,
+                 'F01' referencia, 'Bank' banco, '001' numero_cuenta, tipo, 'PEN' moneda
+          from (values (1,'ACME','egreso'),(2,'COMISION','egreso'),(3,'Other','ingreso'),(4,'Other','egreso')) as t(id,detalle,tipo)
+    expect:
+      rows:
+        - {movimiento_id: 1, cuenta: '001', tipo: egreso, moneda: PEN}
+        - {movimiento_id: 2, cuenta: '001', tipo: egreso, moneda: PEN}
+        - {movimiento_id: 4, cuenta: '001', tipo: egreso, moneda: PEN}
+
+  - name: age_open_balances_at_boundaries_by_currency
+    model: rpt_antiguedad_saldos
+    given:
+      - input: ref('rpt_conciliacion')
+        format: sql
+        rows: |
+          select '123' ruc, 'ACME' proveedor, moneda, 10 total, dateadd(day,-dias,cast(getdate() as date)) fecha_emision,
+                 codigo resultado_codigo
+          from (values (30,'PEN','PENDING'),(31,'PEN','OVERDUE'),(60,'PEN','OVERDUE'),
+                       (61,'PEN','OVERDUE'),(90,'PEN','OVERDUE'),(91,'PEN','OVERDUE'),
+                       (1,'USD','PENDING'),(1,'USD','MATCHED')) as t(dias,moneda,codigo)
+    expect:
+      rows:
+        - {moneda: PEN, de_0_a_30: 10, de_31_a_60: 20, de_61_a_90: 20, mas_de_90: 10, total_pendiente: 60, facturas: 6}
+        - {moneda: USD, de_0_a_30: 10, de_31_a_60: 0, de_61_a_90: 0, mas_de_90: 0, total_pendiente: 10, facturas: 1}
+
+  - name: due_dates_include_today_and_day_seven
+    model: rpt_facturas_por_vencer
+    overrides: {vars: {report_language: en}}
+    given:
+      - input: ref('rpt_conciliacion')
+        format: sql
+        rows: |
+          select '123' ruc, 'ACME' proveedor, 'F01' factura, null fecha_emision, 'PEN' moneda, 10 total,
+                 dateadd(day,dias,cast(getdate() as date)) fecha_vencimiento, id factura_id, codigo resultado_codigo
+          from (values (1,-1,'OVERDUE'),(2,0,'PENDING'),(3,7,'PENDING'),(4,8,'PENDING'),(5,1,'MATCHED')) as t(id,dias,codigo)
+    expect:
+      rows:
+        - {factura_id: 1, dias_para_vencer: -1, situacion: Overdue}
+        - {factura_id: 2, dias_para_vencer: 0, situacion: Due this week}
+        - {factura_id: 3, dias_para_vencer: 7, situacion: Due this week}
+        - {factura_id: 4, dias_para_vencer: 8, situacion: On time}
+
+  - name: group_totals_and_treat_missing_bank_amounts_as_zero
+    model: rpt_resumen_conciliacion
+    given:
+      - input: ref('rpt_conciliacion')
+        format: sql
+        rows: |
+          select * from (values ('PENDING','Pending',40,null,40),('PENDING','Pending',60,null,60),
+                                ('BANK_CHARGE','Fee',null,5,0)) as t(resultado_codigo,resultado,total,monto_banco,saldo_pendiente)
+    expect:
+      rows:
+        - {resultado_codigo: PENDING, cantidad: 2, total_facturas: 100, total_banco: 0, saldo_pendiente: 100}
+        - {resultado_codigo: BANK_CHARGE, cantidad: 1, total_facturas: 0, total_banco: 5, saldo_pendiente: 0}

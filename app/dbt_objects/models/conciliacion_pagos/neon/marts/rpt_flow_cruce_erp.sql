@@ -1,3 +1,8 @@
+{{ config(
+    materialized='view',
+    alias='rpt_flow_cruce_erp'
+) }}
+
 -- The latest completed reconciliation per invoice or payment, in plain words
 -- (English unless the project runs with report_language: es; resultado_codigo is the stable code).
 with cruces as (
@@ -24,7 +29,8 @@ with cruces as (
     join {{ source('ignite_flow', 'reconciliation_runs') }} r on r.id = c.corrida_id
     join {{ source('ignite_flow', 'reconciliation_matches') }} m on m.id = c.cruce_id
     left join {{ ref('int_flow_factura_versiones') }} v on v.documento_version_id = c.documento_factura_id
-    where r.status = 'done' and m.superseded_by_run_id is null
+    -- A newer run without a ready report must not displace a reportable result.
+    where r.status = 'done' and r.report_ready and m.superseded_by_run_id is null
 ),
 vigentes as (
     select *,

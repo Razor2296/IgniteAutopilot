@@ -1,3 +1,8 @@
+{{ config(
+    materialized='view',
+    alias='stg_erp__movimientos'
+) }}
+
 -- Bank movements with their bank and account. Primary key movimiento_id; natural key
 -- (cuenta_id, fecha, tipo, monto, clave_movimiento), clave_movimiento = reference or, without one, the description.
 select

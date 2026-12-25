@@ -1,3 +1,8 @@
+{{ config(
+    materialized='view',
+    alias='rpt_antiguedad_saldos'
+) }}
+
 -- Deuda pendiente por proveedor en tramos de antigüedad desde la emisión.
 with pendientes as (
     select ruc, proveedor, moneda, total, datediff(day, fecha_emision, cast(getdate() as date)) as dias

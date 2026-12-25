@@ -1,3 +1,8 @@
+{{ config(
+    materialized='view',
+    alias='stg_flow__fuentes'
+) }}
+
 select
     id as fuente_id,
     kind as tipo,

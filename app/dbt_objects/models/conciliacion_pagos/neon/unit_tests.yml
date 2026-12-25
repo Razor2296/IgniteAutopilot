@@ -1,0 +1,525 @@
+version: 2
+
+unit_tests:
+  # Staging — Business
+  - name: retain_rejection_and_repeated_delivery_metadata
+    model: stg_flow__documentos
+    given:
+      - input: source('ignite_flow', 'documents')
+        format: sql
+        rows: |
+          select id, 'abc' sha256, 'a.pdf' file_name, '.pdf' file_extension, 'file' media_category,
+                 'application/pdf' mime_type, 512 size_bytes, 0.5 size_mb, 'mail' origin, 'autopilot' product,
+                 2 message_id, 3 batch_id, 'rejected' status, 'size' reject_reason, 3 times_received,
+                 10 created_at, 11 last_received_at, 12 updated_at from (values (1)) t(id)
+    expect:
+      rows:
+        - {documento_id: 1, lote_id: 3, mensaje_id: 2, estado: rejected, motivo_rechazo: size, veces_recibido: 3, ultima_recepcion: 11}
+
+  - name: retain_document_and_ignite_keys_with_amount
+    model: stg_flow__extracciones
+    given:
+      - input: source('ignite_flow', 'extractions')
+        format: sql
+        rows: |
+          select 1 id, 2 document_id, 3 ignite_extraction_id, 'Factura' template, 'factura' doc_kind,
+                 12.5 amount, 'PEN' currency, date '2025-01-01' doc_date, 'ACME' counterparty, 'F01' doc_number,
+                 'api' via, '{}'::jsonb insights, 10 created_at
+    expect:
+      rows:
+        - {extraccion_id: 1, documento_id: 2, ignite_extraction_id: 3, monto: 12.5, moneda: PEN, numero_documento: F01}
+
+  - name: preserve_ignite_processing_details
+    model: stg_ignite__extracciones
+    given:
+      - input: source('ignite', 'extractions')
+        format: sql
+        rows: |
+          select id, 'a.pdf' file_name, 10 created_at, template_used, 'pdf' file_type, 100 file_size_bytes,
+                 'provider' llm_provider, 'model' model_used, 2 duration_seconds, 4 prompt_tokens, 3 completion_tokens,
+                 7 total_tokens, '[]'::jsonb extracted_info
+          from (values (1,'Invoice_Standard'),(2,'Receipt'),(3,'factura')) t(id,template_used)
+    expect:
+      rows:
+        - {ignite_extraction_id: 1, plantilla_ignite: Invoice_Standard, modelo: model, duracion_segundos: 2, total_tokens: 7}
+        - {ignite_extraction_id: 2, plantilla_ignite: Receipt, modelo: model, duracion_segundos: 2, total_tokens: 7}
+        - {ignite_extraction_id: 3, plantilla_ignite: factura, modelo: model, duracion_segundos: 2, total_tokens: 7}
+
+  - name: latest_operational_run_ignores_newer_practice_runs
+    model: stg_flow__cruces
+    given:
+      - input: source('ignite_flow', 'reconciliation_runs')
+        format: sql
+        rows: |
+          select *, null::text report_path from (values (1,10,false),(2,20,false),(3,30,true)) t(id,started_at,es_prueba)
+      - input: source('ignite_flow', 'reconciliation_matches')
+        format: sql
+        rows: |
+          select id, id run_id, 'pending' outcome, 0 score, 'A' invoice_number, 10 invoice_total, null payment_amount,
+                 null payment_reference, '' reasons, id invoice_document_id, null payment_document_id,
+                 null invoice_source_id, null payment_source_id from generate_series(1,3) t(id)
+    expect:
+      rows:
+        - {cruce_id: 1, corrida_id: 1, es_ultima_corrida: false}
+        - {cruce_id: 2, corrida_id: 2, es_ultima_corrida: true}
+
+  # Staging — Metadata
+  - name: attribute_tokens_to_processing_day
+    model: stg_flow__estadisticas
+    given:
+      - input: source('ignite_flow', 'processing_stats')
+        format: sql
+        rows: |
+          select 1 id, 2 document_id, 'autopilot' product, 'read' step, 'ai' service, 'p' provider, 'm' model,
+                 'error' status, 4 input_tokens, 2 output_tokens, 6 total_tokens, 120 duration_ms, 100 service_duration_ms,
+                 'timeout' error, timestamp '2025-02-03 23:59:59' created_at
+    expect:
+      rows:
+        - {estadistica_id: 1, documento_id: 2, dia: '2025-02-03', estado: error, tokens_total: 6, duracion_servicio_ms: 100}
+
+  - name: disabled_source_retains_role
+    model: stg_flow__fuentes
+    given:
+      - input: source('ignite_flow', 'reconciliation_sources')
+        format: sql
+        rows: |
+          select 1 id, 'db' kind, 'local' location, 'ERP' label, 'invoices' role, false enabled
+    expect:
+      rows:
+        - {fuente_id: 1, rol: invoices, etiqueta: ERP, activa: false}
+
+  - name: open_batch_preserves_missing_close_time
+    model: stg_flow__lotes
+    given:
+      - input: source('ignite_flow', 'batches')
+        format: sql
+        rows: |
+          select 1 id, 'mail' origin, 'autopilot' product, 'Inbox' label, 'open' status, 12 created_at, null::int closed_at
+    expect:
+      rows:
+        - {lote_id: 1, origen: mail, estado: open, creado_en: 12, cerrado_en: null}
+
+  - name: distinguish_message_headers_from_internal_ids
+    model: stg_flow__mensajes
+    given:
+      - input: source('ignite_flow', 'inbound_messages')
+        format: sql
+        rows: |
+          select 1 id, 'mail-01' message_id, 'sender' sender, 'subject' subject, 10 received_at, 'rejected' status, 'size' reject_reason, 3 batch_id
+    expect:
+      rows:
+        - {mensaje_id: 1, message_id: mail-01, lote_id: 3, estado: rejected, motivo_rechazo: size}
+
+  # Intermediate — Metadata
+  - name: classify_empty_incomplete_and_valid_extractions
+    model: int_flow_calidad_extraccion
+    given:
+      - input: source('ignite_flow', 'extractions')
+        format: sql
+        rows: |
+          select id document_id, kind doc_kind, payload::jsonb as rows, 'F01' doc_number, 'ACME' counterparty,
+                 'PEN' currency, date '2025-01-01' doc_date, amount, 'Invoice_Standard' template
+          from (values (1,'factura','[]',10),(2,'factura','[{}]',10),
+                       (3,'factura','[{"Descripcion":"A","Cantidad":"1","Precio_Unitario":"0","Importe_Total":"0"}]',0),
+                       (4,'comprobante_pago','[{}]',null),(5,'estado_cuenta','[{"Fecha_Movimiento":"1","Retiro":"N/A"}]',10),
+                       (6,'other','[{}]',10)) t(id,kind,payload,amount)
+    expect:
+      rows:
+        - {document_id: 1, motivo_calidad: invalid_extraction}
+        - {document_id: 2, motivo_calidad: missing_required_fields}
+        - {document_id: 3, motivo_calidad: null}
+        - {document_id: 4, motivo_calidad: missing_required_fields}
+        - {document_id: 5, motivo_calidad: missing_required_fields}
+        - {document_id: 6, motivo_calidad: invalid_extraction}
+
+  - name: normalize_issuer_and_number_without_merging_unknowns
+    model: int_flow_factura_versiones
+    given:
+      - input: source('ignite_flow', 'extractions')
+        format: sql
+        rows: |
+          select id document_id, id ignite_extraction_id, '[]'::jsonb as rows, number doc_number, issuer counterparty,
+                 'factura' doc_kind, id created_at
+          from (values (1,'F-01','Acme S.A.'),(2,'f01',' ACME SA '),(3,'F01','Other'),
+                       (4,'NO_ENCONTRADO','ACME'),(5,'NO_ENCONTRADO','ACME')) t(id,number,issuer)
+      - input: source('ignite_flow', 'documents')
+        format: sql
+        rows: |
+          select id, id batch_id, id created_at from generate_series(1,5) t(id)
+      - input: source('ignite', 'extractions')
+        format: sql
+        rows: |
+          select 2 id, 10 created_at
+    expect:
+      rows:
+        - {documento_version_id: 1, documento_original_id: 1, es_version_vigente: false}
+        - {documento_version_id: 2, documento_original_id: 1, es_version_vigente: true}
+        - {documento_version_id: 3, documento_original_id: 3, es_version_vigente: true}
+        - {documento_version_id: 4, documento_original_id: 4, es_version_vigente: true}
+        - {documento_version_id: 5, documento_original_id: 5, es_version_vigente: true}
+
+  - name: mirror_only_completed_ready_runs_even_without_matches
+    model: int_flow_mirror_outcomes
+    given:
+      - input: source('ignite_flow', 'reconciliation_runs')
+        format: sql
+        rows: |
+          select * from (values (1,'done',true),(2,'done',false),(3,'failed',true)) t(id,status,report_ready)
+      - input: source('ignite_flow', 'reconciliation_matches')
+        format: sql
+        rows: |
+          select 1 id, 2 run_id, 1 invoice_document_id, 'matched' outcome, 80 score, 'F1' invoice_number,
+                 10 invoice_total, 10 payment_amount, '{}'::jsonb details, null::int superseded_by_run_id
+      - input: source('ignite_flow', 'extractions')
+        format: sql
+        rows: |
+          select 1 document_id, 2 ignite_extraction_id
+    expect:
+      rows:
+        - {run_id: 1, outcomes: '[]'}
+
+  - name: distinct_direct_edges_require_two_eligible_runs
+    config:
+      tags: [sqlite]
+    model: int_flow_publication_dependencies
+    given:
+      - input: source('ignite_flow', 'reconciliation_runs')
+        format: sql
+        rows: |
+          select 'a' id, 'done' status, true report_ready, false es_prueba
+          union all select 'b', 'done',   true,  false
+          union all select 'c', 'done',   true,  false
+          union all select 'p', 'done',   true,  true
+          union all select 'd', 'done',   false, false
+          union all select 'f', 'failed', true,  false
+      - input: source('ignite_flow', 'reconciliation_matches')
+        format: sql
+        rows: |
+          select 'a' run_id, 'b' superseded_by_run_id
+          union all select 'a', 'b'
+          union all select 'b', 'c'
+          union all select 'a', 'a'
+          union all select 'a', null
+          union all select 'a', 'p'
+          union all select 'p', 'b'
+          union all select 'a', 'd'
+          union all select 'd', 'b'
+          union all select 'a', 'f'
+          union all select 'f', 'b'
+    expect:
+      rows:
+        - {run_id: b, prior_id: a}
+        - {run_id: c, prior_id: b}
+
+  # Marts — Business
+  - name: approval_stages_exclude_practice_and_non_owner_runs
+    model: rpt_flow_aprobaciones
+    given:
+      - input: source('ignite_flow', 'reconciliation_runs')
+        format: sql
+        rows: |
+          select id, 7 batch_id, 10 started_at, 11 finished_at, 'auto' start_mode, 'owner' initiated_by,
+                 status, log::jsonb approval_log, proposal::jsonb owner_proposal, false report_ready,
+                 false azure_mirror_pending, 'autopilot' product, practice es_prueba
+          from (values (1,'waiting','{}','{"approval_call":1}',false),
+                       (2,'waiting','{"first":{"alias":"A"}}','{"approval_call":1}',false),
+                       (3,'done','{}','{"approval_call":1}',false),
+                       (4,'failed','{}','{"approval_call":1,"owner_decision":"reject"}',false),
+                       (5,'done','{}','{"approval_call":1}',true),(6,'done','{}','{}',false)) t(id,status,log,proposal,practice)
+      - input: source('ignite_flow', 'batches')
+        format: sql
+        rows: |
+          select 7 id, 'mail' origin
+    expect:
+      rows:
+        - {corrida_id: 1, approval_stage: awaiting_approval, first_approver: null}
+        - {corrida_id: 2, approval_stage: awaiting_confirmation, first_approver: A}
+        - {corrida_id: 3, approval_stage: proposal_approved, first_approver: null}
+        - {corrida_id: 4, approval_stage: proposal_rejected, first_approver: null}
+
+  - name: ignore_superseded_practice_and_unconfirmed_duplicates
+    model: rpt_flow_duplicados_confirmados
+    given:
+      - input: source('ignite_flow', 'reconciliation_matches')
+        format: sql
+        rows: |
+          select id run_id, 'same' invoice_identity, null::text payment_identity, null::int invoice_document_id,
+                 null::int payment_document_id, '' invoice_number, outcome, replacement superseded_by_run_id
+          from (values (1,'matched',null),(2,'matched',null),(3,'matched',2),(4,'review',null),(5,'matched',null)) t(id,outcome,replacement)
+      - input: source('ignite_flow', 'reconciliation_runs')
+        format: sql
+        rows: |
+          select id, 'done' status, id = 5 es_prueba from generate_series(1,5) t(id)
+      - input: source('ignite_flow', 'extractions')
+        format: sql
+        rows: |
+          select 1 document_id, 'factura' doc_kind, '[]'::jsonb as rows
+    expect:
+      rows:
+        - {item_type: invoice, identity: same, matches: 2}
+
+  - name: use_current_lines_and_fallback_to_total_for_missing_amounts
+    model: rpt_flow_factura_detalle
+    given:
+      - input: ref('int_flow_factura_versiones')
+        format: sql
+        rows: |
+          select 1 documento_original_id, 3 lote_original_id, 'F01' factura_original, 20 extraido_en,
+                 id documento_version_id, vigente es_version_vigente from (values (1,false),(2,true)) t(id,vigente)
+      - input: source('ignite_flow', 'extractions')
+        format: sql
+        rows: |
+          select id document_id, 7 ignite_extraction_id, 'PEN' currency,
+                 '[{"Importe_Individual":"N/A","Importe_Total":"10"},{"Importe_Individual":"5","Importe_Total":"20"}]'::jsonb as rows
+          from (values (1),(2)) t(id)
+      - input: ref('rpt_flow_documentos')
+        format: sql
+        rows: |
+          select 1 documento_id, 'pending' estado_negocio, 'awaiting_payment' motivo_estado_negocio
+    expect:
+      rows:
+        - {documento_id: 1, documento_extraccion_id: 2, renglon: 1, monto_individual: '10'}
+        - {documento_id: 1, documento_extraccion_id: 2, renglon: 2, monto_individual: '5'}
+
+  - name: rejection_and_quality_override_matches_and_keep_pending_files
+    model: rpt_flow_documentos
+    given:
+      - input: ref('stg_flow__documentos')
+        format: sql
+        rows: |
+          select id documento_id, 'a.pdf' archivo, 'pdf' extension, 'file' categoria_medio, 'pdf' mime_type, 1 peso_mb,
+                 100 size_bytes, 'abc' sha256, 'mail' origen, 'autopilot' producto, estado, null::text motivo_rechazo,
+                 3 veces_recibido, 10 recibido_en, 11 ultima_recepcion, 4 mensaje_id, 5 lote_id
+          from (values (1,'extracted'),(2,'rejected'),(3,'received')) t(id,estado)
+      - input: ref('stg_flow__mensajes')
+        format: sql
+        rows: |
+          select 4 mensaje_id, 'A' remitente, 'B' asunto
+      - input: ref('stg_flow__lotes')
+        format: sql
+        rows: |
+          select 5 lote_id, 'L' etiqueta
+      - input: ref('stg_ignite__extracciones')
+        format: sql
+        rows: |
+          select 7 ignite_extraction_id, 10 procesado_en, 'M' modelo
+      - input: ref('int_flow_factura_versiones')
+        format: sql
+        rows: |
+          select 1 documento_original_id, 3 lote_original_id, 'F01' factura_original, 20 extraido_en,
+                 id documento_version_id, vigente es_version_vigente from (values (1,false),(2,true)) t(id,vigente) where false
+      - input: ref('stg_flow__extracciones')
+        format: sql
+        rows: |
+          select 1 documento_id, 'factura' tipo_documento, 'F1' numero_documento, 'A' contraparte, 10 monto,
+                 'PEN' moneda, 11 fecha_documento, 'api' via, 7 ignite_extraction_id
+      - input: ref('int_flow_calidad_extraccion')
+        format: sql
+        rows: |
+          select 1 document_id, 'missing_required_fields' motivo_calidad
+      - input: ref('rpt_flow_cruce_erp')
+        format: sql
+        rows: |
+          select 1 documento_factura_id, 2 documento_pago_id, 'conciliated' estado_negocio,
+                 'matched' motivo_estado_negocio, 10 conciliado_en, 1 cruce_id
+    expect:
+      rows:
+        - {documento_id: 1, motivo_estado_negocio: missing_required_fields, estado_negocio: review}
+        - {documento_id: 2, motivo_estado_negocio: invalid_extraction, estado_negocio: rejected}
+        - {documento_id: 3, motivo_estado_negocio: awaiting_processing, estado_negocio: pending}
+
+  - name: rank_ready_runs_and_recheck_revision_and_quality
+    model: rpt_flow_cruce_erp
+    given:
+      - input: ref('stg_flow__cruces')
+        format: sql
+        rows: |
+          select id cruce_id, id corrida_id, id conciliado_en, 'matched' resultado, 99 puntaje, 'F' factura,
+                 10 total_factura, 10 monto_pago, 'R' referencia_pago, '' motivos, null::text reporte_excel,
+                 doc documento_factura_id, null::int documento_pago_id, 1 fuente_factura_id, null::int fuente_pago_id
+          from (values (1,1),(2,1),(3,3),(4,4),(5,5)) t(id,doc)
+      - input: source('ignite_flow', 'reconciliation_runs')
+        format: sql
+        rows: |
+          select id, id finished_at, 'done' status, id <> 2 report_ready from generate_series(1,5) t(id)
+      - input: source('ignite_flow', 'reconciliation_matches')
+        format: sql
+        rows: |
+          select id, case when id = 3 then '{"invoice_revision":"old"}' else '{}' end::jsonb details,
+                 case when id = 5 then 1 end superseded_by_run_id from generate_series(1,5) t(id)
+      - input: ref('int_flow_factura_versiones')
+        format: sql
+        rows: |
+          select 3 documento_version_id, 3 documento_original_id, 'F3' factura_original, true es_version_vigente,
+                 'new' extraction_revision, 0 extraido_en
+      - input: ref('int_flow_calidad_extraccion')
+        format: sql
+        rows: |
+          select 4 document_id, 'invalid_extraction' motivo_calidad
+      - input: ref('stg_flow__documentos')
+        format: sql
+        rows: |
+          select 1 documento_id, 'a.pdf' archivo
+      - input: ref('stg_flow__fuentes')
+        format: sql
+        rows: |
+          select 1 fuente_id, 'ERP' etiqueta
+    expect:
+      rows:
+        - {cruce_id: 1, motivo_estado_negocio: matched, estado_negocio: conciliated}
+        - {cruce_id: 3, motivo_estado_negocio: awaiting_processing, estado_negocio: pending}
+        - {cruce_id: 4, motivo_estado_negocio: invalid_extraction, estado_negocio: rejected}
+
+  - name: history_keeps_ready_operational_counters
+    config:
+      tags: [sqlite]
+    model: rpt_flow_resumen_historico
+    given:
+      - input: source('ignite_flow', 'reconciliation_runs')
+        format: sql
+        rows: |
+          select 1 id, 'done' status, true report_ready, false es_prueba, 4 matched, 3 review, 2 pending, 1 unidentified, 10 finished_at
+          union all select 2, 'done',   true,  false, 0, 0, 0, 0, 20
+          union all select 3, 'done',   true,  true,  1, 0, 0, 0, 30
+          union all select 4, 'done',   false, false, 1, 0, 0, 0, 40
+          union all select 5, 'failed', true,  false, 1, 0, 0, 0, 50
+    expect:
+      rows:
+        - {corrida_id: 1, conciliados: 4, revisar: 3, pendientes: 2, sin_identificar: 1, finalizado_en: 10}
+        - {corrida_id: 2, conciliados: 0, revisar: 0, pendientes: 0, sin_identificar: 0, finalizado_en: 20}
+
+  - name: current_counts_only_include_eligible_runs
+    config:
+      tags: [sqlite]
+    model: rpt_flow_resumen_vigente
+    given:
+      - input: ref('rpt_flow_resumen_historico')
+        format: sql
+        rows: |
+          select 1 corrida_id union all select 2
+      - input: ref('rpt_flow_cruce_erp')
+        format: sql
+        rows: |
+          select 1 corrida_id, 'matched' motivo_estado_negocio
+          union all select 2, 'matched'
+          union all select 2, 'awaiting_payment'
+          union all select 4, 'matched'
+          union all select 3, 'invalid_extraction'
+    expect:
+      rows:
+        - {estado: matched, resultados: 2}
+        - {estado: awaiting_payment, resultados: 1}
+
+  # Marts — Metadata
+  - name: export_invoice_templates_and_exclude_receipts
+    model: rpt_azure_invoice_extractions
+    given:
+      - input: source('ignite', 'extractions')
+        format: sql
+        rows: |
+          select id, 'a.pdf' file_name, 10 created_at, template_used, 'pdf' file_type, 100 file_size_bytes,
+                 'provider' llm_provider, 'model' model_used, 2 duration_seconds, 4 prompt_tokens, 3 completion_tokens,
+                 7 total_tokens, '[]'::jsonb extracted_info
+          from (values (1,'Invoice_Standard'),(2,'Receipt'),(3,'factura')) t(id,template_used)
+    expect:
+      rows:
+        - {extraction_id: 1}
+        - {extraction_id: 3}
+
+  - name: flatten_numbered_rows_in_numeric_order_and_skip_unsupported
+    model: rpt_azure_invoice_extraction_items
+    given:
+      - input: ref('rpt_azure_invoice_extractions')
+        format: sql
+        rows: |
+          select * from (values
+           (1,'{"item_projection":"projected_items","extracted_info":{"row_10":{"x":{"valor":"B"}},"row_2":{"x":{"value":"A"}}}}'),
+           (2,'{"item_projection":"unsupported_template","extracted_info":[{"x":"C"}]}')) t(extraction_id,payload)
+    expect:
+      rows:
+        - {extraction_id: 1, item_number: 1, fields: '{"x":"A"}'}
+        - {extraction_id: 1, item_number: 2, fields: '{"x":"B"}'}
+
+  - name: count_retries_and_keep_files_without_processing
+    model: rpt_flow_archivos
+    given:
+      - input: ref('stg_flow__documentos')
+        format: sql
+        rows: |
+          select id documento_id, 'a.pdf' archivo, 'pdf' extension, 'file' categoria_medio, 'pdf' mime_type, 1 peso_mb,
+                 100 size_bytes, 'abc' sha256, 'mail' origen, 'autopilot' producto, estado, null::text motivo_rechazo,
+                 3 veces_recibido, 10 recibido_en, 11 ultima_recepcion, 4 mensaje_id, 5 lote_id
+          from (values (1,'extracted'),(2,'rejected'),(3,'received')) t(id,estado)
+      - input: ref('stg_flow__estadisticas')
+        format: sql
+        rows: |
+          select 1 documento_id, date '2025-01-01' dia, 'AI' servicio, 'P' proveedor, 'M' modelo, 'read' paso,
+                 estado, 10 tokens_entrada, 2 tokens_salida, 12 tokens_total, ms duracion_ms, 50 duracion_servicio_ms
+          from (values ('error',100),('ok',300)) t(estado,ms)
+    expect:
+      rows:
+        - {documento_id: 1, duplicados_evitados: 2, llamadas: 2, errores: 1, tokens_total: 24}
+        - {documento_id: 2, duplicados_evitados: 2, llamadas: 0, errores: 0, tokens_total: null}
+        - {documento_id: 3, duplicados_evitados: 2, llamadas: 0, errores: 0, tokens_total: null}
+
+  - name: aggregate_usage_and_latency_without_double_counting_files
+    model: rpt_flow_estadisticas
+    given:
+      - input: ref('stg_flow__estadisticas')
+        format: sql
+        rows: |
+          select 1 documento_id, date '2025-01-01' dia, 'AI' servicio, 'P' proveedor, 'M' modelo, 'read' paso,
+                 estado, 10 tokens_entrada, 2 tokens_salida, 12 tokens_total, ms duracion_ms, 50 duracion_servicio_ms
+          from (values ('error',100),('ok',300)) t(estado,ms)
+    expect:
+      rows:
+        - {llamadas: 2, errores: 1, documentos: 1, tokens_total: 24, duracion_promedio_ms: 200, duracion_p95_ms: 290, duracion_maxima_ms: 300, duracion_total_s: 0.4}
+
+  - name: independent_mail_and_file_counts_include_empty_batches
+    model: rpt_flow_lotes
+    given:
+      - input: ref('stg_flow__documentos')
+        format: sql
+        rows: |
+          select id documento_id, 'a.pdf' archivo, 'pdf' extension, 'file' categoria_medio, 'pdf' mime_type, 1 peso_mb,
+                 100 size_bytes, 'abc' sha256, 'mail' origen, 'autopilot' producto, estado, null::text motivo_rechazo,
+                 3 veces_recibido, 10 recibido_en, 11 ultima_recepcion, 4 mensaje_id, 5 lote_id
+          from (values (1,'extracted'),(2,'rejected'),(3,'received')) t(id,estado)
+      - input: ref('stg_flow__mensajes')
+        format: sql
+        rows: |
+          select 5 lote_id, estado, motivo_rechazo from (values ('rejected','size'),('received',null)) t(estado,motivo_rechazo)
+      - input: ref('stg_flow__lotes')
+        format: sql
+        rows: |
+          select id lote_id, 'L' etiqueta, 'mail' origen, 'autopilot' producto, 'open' estado, 10 creado_en
+          from (values (5),(6)) t(id)
+    expect:
+      rows:
+        - {lote_id: 5, correos: 2, correos_rechazados: 1, documentos: 3, extraidos: 1, documentos_rechazados: 1}
+        - {lote_id: 6, correos: 0, correos_rechazados: 0, documentos: 0, extraidos: 0, documentos_rechazados: 0}
+
+  - name: block_duplicates_and_unready_replacements_before_export
+    model: rpt_flow_lotes_publicables
+    given:
+      - input: source('ignite_flow', 'reconciliation_runs')
+        format: sql
+        rows: |
+          select id, 10 finished_at, 1 matched, 0 review, 0 pending, 0 unidentified, 1 mirror_version,
+                 id <> 4 azure_mirror_pending, id = 3 es_prueba, id <> 6 report_ready
+          from generate_series(1,6) t(id)
+      - input: source('ignite_flow', 'reconciliation_matches')
+        format: sql
+        rows: |
+          select 5 run_id, 6 superseded_by_run_id
+      - input: ref('int_flow_mirror_outcomes')
+        format: sql
+        rows: |
+          select id run_id, '[]'::jsonb outcomes from generate_series(1,5) t(id)
+      - input: ref('rpt_flow_duplicados_confirmados')
+        format: sql
+        rows: |
+          select array[2] run_ids
+    expect:
+      rows:
+        - {run_id: '1', mirror_version: 1}

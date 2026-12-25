@@ -6,67 +6,251 @@ models:
   - name: stg_erp__proveedores
     config:
       tags: [business]
-    description: "Proveedores con la palabra clave de su razón social."
+    description: "Un proveedor del ERP con la primera palabra de su razón social para buscar coincidencias bancarias."
     columns:
       - name: proveedor_id
+        data_type: int
+        description: "Identificador del proveedor en el ERP. Permite relacionar sus facturas con el registro de proveedores."
+        config:
+          meta:
+            primary_key: true
         data_tests: [unique, not_null]
       - name: ruc
+        data_type: char(11)
+        description: "Registro Único de Contribuyentes del proveedor. Se conserva como texto de 11 dígitos."
         data_tests: [unique, not_null]
+      - name: razon_social
+        data_type: nvarchar(200)
+        description: "Nombre legal del proveedor registrado en el ERP."
+      - name: palabra_clave
+        data_type: nvarchar(200)
+        description: "Primera palabra de la razón social. Se usa como indicio en la descripción bancaria si tiene al menos cuatro caracteres."
+      - name: email
+        data_type: nvarchar(200)
+        description: "Dirección de correo de contacto del proveedor."
+      - name: banco
+        data_type: nvarchar(60)
+        description: "Banco en el que el proveedor mantiene su cuenta de cobro."
+      - name: cuenta_bancaria
+        data_type: nvarchar(40)
+        description: "Número de la cuenta del proveedor a la que se pueden dirigir los pagos."
+      - name: activo
+        data_type: bit
+        description: "Indica si el proveedor está habilitado en el ERP."
   - name: stg_erp__cuentas_bancarias
     config:
       tags: [business]
-    description: "Cuentas bancarias propias."
+    description: "Una cuenta bancaria propia con los datos que se incorporan a sus movimientos."
     columns:
       - name: cuenta_id
+        data_type: int
+        description: "Identificador de la cuenta bancaria propia en el ERP."
+        config:
+          meta:
+            primary_key: true
         data_tests: [unique, not_null]
+      - name: banco
+        data_type: nvarchar(60)
+        description: "Entidad financiera que administra la cuenta propia."
       - name: numero_cuenta
+        data_type: nvarchar(40)
+        description: "Número de la cuenta bancaria propia, incluidos los ceros iniciales."
         data_tests: [unique, not_null]
+      - name: moneda
+        data_type: char(3)
+        description: "Moneda de la cuenta bancaria propia, PEN o USD."
+      - name: titular
+        data_type: nvarchar(200)
+        description: "Nombre del titular de la cuenta bancaria propia."
   - name: stg_erp__facturas
     config:
       tags: [business]
-    description: "Facturas vigentes (sin anuladas) con número normalizado."
+    description: "Una factura no anulada del ERP con el número normalizado para la conciliación."
     data_tests:
       - unique_combination:
           arguments:
             columns: [proveedor_id, numero]
     columns:
       - name: factura_id
+        data_type: int
+        description: "Identificador interno de la factura en el ERP, distinto del número impreso por el proveedor."
+        config:
+          meta:
+            primary_key: true
         data_tests: [unique, not_null]
+      - name: proveedor_id
+        data_type: int
+        description: "Identificador del proveedor en el ERP. Permite relacionar sus facturas con el registro de proveedores."
+        config:
+          meta:
+            foreign_key: true
+            referenced_model: stg_erp__proveedores
+            referenced_column: proveedor_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('stg_erp__proveedores')
+                field: proveedor_id
+      - name: numero
+        data_type: nvarchar(20)
+        description: "Número de factura en mayúsculas y sin espacios en los extremos para compararlo con el banco."
+      - name: fecha_emision
+        data_type: date
+        description: "Fecha en que el proveedor emitió la factura. Es la referencia para calcular su antigüedad."
+      - name: fecha_vencimiento
+        data_type: date
+        description: "Último día previsto para pagar la factura antes de considerarla vencida."
+      - name: moneda
+        data_type: char(3)
+        description: "Código de la moneda en la que está expresada la factura, PEN o USD."
+      - name: subtotal
+        data_type: decimal(18,2)
+        description: "Importe de la factura antes de sumar el impuesto general a las ventas (IGV)."
+      - name: igv
+        data_type: decimal(18,2)
+        description: "Importe del impuesto general a las ventas en la moneda de la factura."
       - name: total
+        data_type: decimal(19,2)
+        description: "Importe de la factura en su moneda, calculado como subtotal más IGV."
         data_tests: [not_null]
+      - name: estado
+        data_type: nvarchar(20)
+        description: "Estado de la factura vigente en el ERP. Puede ser pendiente, parcial o pagada."
   - name: stg_erp__movimientos
     config:
       tags: [business]
-    description: "Movimientos bancarios con banco y cuenta."
+    description: "Un movimiento bancario con el banco, el número de cuenta y la moneda de la cuenta asociada."
     data_tests:
       - unique_combination:
           arguments:
             columns: [cuenta_id, fecha, tipo, monto, clave_movimiento]
     columns:
       - name: movimiento_id
+        data_type: int
+        description: "Identificador del movimiento en el estado de cuenta bancario del ERP."
+        config:
+          meta:
+            primary_key: true
         data_tests: [unique, not_null]
+      - name: cuenta_id
+        data_type: int
+        description: "Identificador de la cuenta bancaria propia en el ERP."
+        config:
+          meta:
+            foreign_key: true
+            referenced_model: stg_erp__cuentas_bancarias
+            referenced_column: cuenta_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('stg_erp__cuentas_bancarias')
+                field: cuenta_id
+      - name: banco
+        data_type: nvarchar(60)
+        description: "Banco de la cuenta propia en la que se registró el movimiento."
+      - name: numero_cuenta
+        data_type: nvarchar(40)
+        description: "Número de la cuenta bancaria propia, incluidos los ceros iniciales."
+      - name: fecha
+        data_type: date
+        description: "Fecha en que el banco registró el movimiento."
+      - name: descripcion
+        data_type: nvarchar(300)
+        description: "Texto del estado de cuenta que se usa para buscar el número de factura, el proveedor o un cargo bancario."
+      - name: referencia
+        data_type: nvarchar(60)
+        description: "Referencia bancaria del movimiento. Puede estar vacía cuando el banco no la proporciona."
+      - name: monto
+        data_type: decimal(18,2)
+        description: "Importe positivo del movimiento en la moneda de la cuenta. El tipo determina si es ingreso o egreso."
+      - name: tipo
+        data_type: nvarchar(10)
+        description: "Dirección del movimiento bancario, ingreso o egreso."
+      - name: conciliado
+        data_type: bit
+        description: "Indica si el ERP ya marcó el movimiento como conciliado."
+      - name: clave_movimiento
+        data_type: nvarchar(200)
+        description: "Referencia bancaria o, si está vacía, los primeros 200 caracteres de la descripción. Forma parte de la clave natural del movimiento."
+      - name: moneda
+        data_type: char(3)
+        description: "Código de moneda de la cuenta bancaria de origen del movimiento, PEN o USD."
   - name: stg_erp__pagos
     config:
       tags: [business]
-    description: "Pagos de facturas."
+    description: "Un pago del ERP con la factura correspondiente y el movimiento bancario vinculado, cuando existe."
     data_tests:
       - unique_combination:
           arguments:
             columns: [factura_id, fecha_pago, monto, clave_pago]
     columns:
       - name: pago_id
+        data_type: int
+        description: "Identificador del pago registrado en el ERP."
+        config:
+          meta:
+            primary_key: true
         data_tests: [unique, not_null]
+      - name: factura_id
+        data_type: int
+        description: "Identificador interno de la factura en el ERP, distinto del número impreso por el proveedor."
+        config:
+          meta:
+            foreign_key: true
+            referenced_source: erp.facturas
+            referenced_column: factura_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: source('erp', 'facturas')
+                field: factura_id
       - name: movimiento_id
-        data_tests: [unique]
+        data_type: int
+        description: "Identificador del egreso que cubre el pago. Es nulo mientras no se haya vinculado un movimiento."
+        config:
+          meta:
+            foreign_key: true
+            referenced_model: stg_erp__movimientos
+            referenced_column: movimiento_id
+        data_tests:
+          - unique
+          - relationships:
+              arguments:
+                to: ref('stg_erp__movimientos')
+                field: movimiento_id
+      - name: fecha_pago
+        data_type: date
+        description: "Fecha programada o registrada para el pago de la factura."
+      - name: monto
+        data_type: decimal(18,2)
+        description: "Importe del pago individual aplicado o programado para la factura."
+      - name: metodo
+        data_type: nvarchar(30)
+        description: "Medio utilizado o previsto para efectuar el pago."
+      - name: referencia
+        data_type: nvarchar(60)
+        description: "Referencia del pago que se usa para distinguirlo de otros pagos de la misma factura."
+      - name: estado
+        data_type: nvarchar(20)
+        description: "Etapa del pago en el ERP. Puede ser programado, ejecutado o conciliado."
+      - name: clave_pago
+        data_type: nvarchar(60)
+        description: "Referencia del pago o, si está vacía, el método de pago. Forma parte de la clave natural del pago."
 
   - name: int_cruce_conciliacion
     config:
       tags: [business]
-    description: >
-      Cada factura con el egreso que la paga (uno a uno) y el criterio: 3 pago vinculado en el ERP,
-      2 monto + n° de factura en el banco, 1 monto + proveedor. Lo usa ap.usp_conciliar para aplicar la conciliación.
+    description: "Una coincidencia entre factura y egreso cuando ambos se eligen mutuamente como primera opción. ap.usp_conciliar usa esta vista para aplicar los cruces."
     columns:
       - name: factura_id
+        data_type: int
+        description: "Identificador interno de la factura en el ERP, distinto del número impreso por el proveedor."
+        config:
+          meta:
+            primary_key: true
+            foreign_key: true
+            referenced_model: stg_erp__facturas
+            referenced_column: factura_id
         data_tests:
           - unique
           - not_null
@@ -75,6 +259,13 @@ models:
                 to: ref('stg_erp__facturas')
                 field: factura_id
       - name: movimiento_id
+        data_type: int
+        description: "Identificador del movimiento en el estado de cuenta bancario del ERP."
+        config:
+          meta:
+            foreign_key: true
+            referenced_model: stg_erp__movimientos
+            referenced_column: movimiento_id
         data_tests:
           - unique
           - not_null
@@ -83,81 +274,398 @@ models:
                 to: ref('stg_erp__movimientos')
                 field: movimiento_id
       - name: puntaje
+        data_type: int
+        description: "Prioridad de la coincidencia. El valor 3 indica pago vinculado en el ERP, 2 indica monto y número de factura y 1 indica monto y proveedor."
+        config:
+          meta:
+            foreign_key: true
+            referenced_model: criterios_cruce
+            referenced_column: puntaje
         data_tests:
           - accepted_values:
               arguments:
                 values: [1, 2, 3]
                 quote: false
+          - relationships:
+              arguments:
+                to: ref('criterios_cruce')
+                field: puntaje
+      - name: criterio
+        data_type: varchar(35)
+        description: "Etiqueta del criterio que determinó la coincidencia, en el idioma configurado para el informe."
+      - name: fecha_futura
+        data_type: int
+        description: "Vale 1 si la fecha bancaria es posterior al día de la consulta y 0 en caso contrario. Los pagos futuros requieren revisión."
 
   - name: rpt_conciliacion
     config:
       tags: [business]
-    description: "The reconciliation report: matched, to review (future payment date), overdue, pending, unidentified payments and bank charges."
+    description: "Una fila por factura vigente y otra por cada egreso sin factura. Distingue pagos conciliados, pagos futuros, facturas abiertas, cargos bancarios y egresos sin identificar."
     columns:
-      - name: factura_id
-        description: "Primary key of invoice rows (null on movements without an invoice)."
-        data_tests: [unique]
-      - name: movimiento_id
-        description: "Each outgoing movement appears once (on the invoice it pays or as its own row)."
-        data_tests: [unique]
+      - name: orden
+        data_type: int
+        description: "Prioridad de presentación del resultado, desde 1 para una coincidencia hasta 6 para un cargo bancario."
       - name: resultado_codigo
+        data_type: varchar(18)
+        description: "Código estable del resultado de conciliación, independiente del idioma de presentación."
         data_tests:
           - not_null
           - accepted_values:
               arguments:
                 values: ["MATCHED", "REVIEW_FUTURE_DATE", "OVERDUE", "PENDING", "UNIDENTIFIED", "BANK_CHARGE"]
       - name: resultado
-        description: "Readable result, English unless report_language: es."
+        data_type: nvarchar(27)
+        description: "Etiqueta del resultado en el idioma configurado para el informe."
         data_tests: [not_null]
+      - name: criterio
+        data_type: nvarchar(228)
+        description: "Motivo del cruce o de la clasificación del egreso. Incluye una advertencia cuando la fecha de pago es futura."
+      - name: ruc
+        data_type: char(11)
+        description: "Registro Único de Contribuyentes del proveedor. Se conserva como texto de 11 dígitos."
+        config:
+          meta:
+            foreign_key: true
+            referenced_model: stg_erp__proveedores
+            referenced_column: ruc
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('stg_erp__proveedores')
+                field: ruc
+      - name: proveedor
+        data_type: nvarchar(200)
+        description: "Razón social del proveedor que emitió la factura."
+      - name: factura
+        data_type: nvarchar(20)
+        description: "Número de factura del proveedor en mayúsculas y sin espacios en los extremos."
+      - name: fecha_emision
+        data_type: date
+        description: "Fecha en que el proveedor emitió la factura. Es la referencia para calcular su antigüedad."
+      - name: fecha_vencimiento
+        data_type: date
+        description: "Último día previsto para pagar la factura antes de considerarla vencida."
+      - name: moneda
+        data_type: char(3)
+        description: "Moneda de la factura. Es nula para los egresos sin factura."
+      - name: subtotal
+        data_type: decimal(18,2)
+        description: "Importe de la factura antes de sumar el impuesto general a las ventas (IGV)."
+      - name: igv
+        data_type: decimal(18,2)
+        description: "Importe del impuesto general a las ventas en la moneda de la factura."
+      - name: total
+        data_type: decimal(19,2)
+        description: "Importe de la factura en su moneda, calculado como subtotal más IGV."
+      - name: estado_erp
+        data_type: nvarchar(20)
+        description: "Estado original de la factura en el ERP. Queda vacío en los egresos sin factura."
+      - name: fecha_pago_banco
+        data_type: date
+        description: "Fecha del movimiento bancario asociado. Es nula cuando no se encontró un egreso."
+      - name: monto_banco
+        data_type: decimal(18,2)
+        description: "Importe del egreso en la moneda de la cuenta. Es nulo si no hay movimiento asociado."
+      - name: referencia_banco
+        data_type: nvarchar(60)
+        description: "Referencia que asignó el banco al egreso asociado."
+      - name: detalle_banco
+        data_type: nvarchar(300)
+        description: "Descripción del egreso tal como figura en el estado de cuenta."
+      - name: banco
+        data_type: nvarchar(60)
+        description: "Banco de la cuenta propia en la que se registró el movimiento."
+      - name: numero_cuenta
+        data_type: nvarchar(40)
+        description: "Número de la cuenta bancaria propia, incluidos los ceros iniciales."
+      - name: dias_hasta_pago
+        data_type: int
+        description: "Días entre la emisión y el movimiento bancario. Un valor negativo indica un egreso anterior a la emisión."
+      - name: dias_vencida
+        data_type: int
+        description: "Días transcurridos desde el vencimiento de una factura sin movimiento asociado. Es nulo para las demás filas."
+      - name: saldo_pendiente
+        data_type: decimal(19,2)
+        description: "Total de la factura cuando no hay cruce o el egreso tiene fecha futura. En los demás casos vale cero."
       - name: palabra_gasto
-        description: "Bank-charge word that made an outgoing movement a BANK_CHARGE (null on every other row)."
+        data_type: nvarchar(100)
+        description: "Expresión más larga del catálogo que coincide con la descripción de un egreso sin factura y lo clasifica como cargo bancario."
+        config:
+          meta:
+            foreign_key: true
+            referenced_model: palabras_gasto_bancario
+            referenced_column: palabra
         data_tests:
           - relationships:
               arguments:
                 to: ref('palabras_gasto_bancario')
                 field: palabra
+      - name: factura_id
+        data_type: int
+        description: "Identificador de la factura del ERP. Es nulo en los egresos sin factura."
+        config:
+          meta:
+            conditional_key: true
+            foreign_key: true
+            referenced_model: stg_erp__facturas
+            referenced_column: factura_id
+        data_tests:
+          - unique
+          - relationships:
+              arguments:
+                to: ref('stg_erp__facturas')
+                field: factura_id
+      - name: movimiento_id
+        data_type: int
+        description: "Identificador del egreso vinculado o sin identificar. Es nulo en facturas sin cruce bancario."
+        config:
+          meta:
+            conditional_key: true
+            foreign_key: true
+            referenced_model: stg_erp__movimientos
+            referenced_column: movimiento_id
+        data_tests:
+          - unique
+          - relationships:
+              arguments:
+                to: ref('stg_erp__movimientos')
+                field: movimiento_id
+      - name: estado_negocio
+        data_type: varchar(11)
+        description: "Categoría de negocio derivada del motivo del resultado para agrupar conciliaciones, pendientes y revisiones."
+      - name: motivo_estado_negocio
+        data_type: varchar(22)
+        description: "Código que explica la clasificación de negocio del resultado, por ejemplo bank_charge_recognized para un cargo identificado."
   - name: rpt_resumen_conciliacion
     config:
       tags: [business]
-    description: "Count and amounts per result."
+    description: "Totales por código y etiqueta de resultado. La agrupación no separa monedas ni convierte importes."
     columns:
       - name: resultado_codigo
+        data_type: varchar(18)
+        description: "Código estable del resultado de conciliación, independiente del idioma de presentación."
+        config:
+          meta:
+            primary_key: true
         data_tests: [unique, not_null]
+      - name: resultado
+        data_type: nvarchar(27)
+        description: "Etiqueta del resultado en el idioma configurado para el informe."
+      - name: cantidad
+        data_type: int
+        description: "Número de filas del informe que comparten el mismo código y etiqueta de resultado."
+      - name: total_facturas
+        data_type: decimal(38,2)
+        description: "Suma de importes de facturas del grupo. Los egresos sin factura aportan cero."
+      - name: total_banco
+        data_type: decimal(38,2)
+        description: "Suma de importes bancarios del grupo. Las facturas sin egreso aportan cero."
+      - name: saldo_pendiente
+        data_type: decimal(38,2)
+        description: "Suma de los saldos pendientes del grupo, incluidos los pagos con fecha futura."
   - name: rpt_facturas_por_vencer
     config:
       tags: [business]
-    description: "Unpaid invoices with the days left until they fall due (negative = overdue)."
+    description: "Una factura pendiente o vencida con los días restantes hasta su vencimiento. Excluye pagos futuros en revisión."
     columns:
+      - name: ruc
+        data_type: char(11)
+        description: "Registro Único de Contribuyentes del proveedor. Se conserva como texto de 11 dígitos."
+      - name: proveedor
+        data_type: nvarchar(200)
+        description: "Razón social del proveedor que emitió la factura."
+      - name: factura
+        data_type: nvarchar(20)
+        description: "Número de factura del proveedor en mayúsculas y sin espacios en los extremos."
+      - name: fecha_emision
+        data_type: date
+        description: "Fecha en que el proveedor emitió la factura. Es la referencia para calcular su antigüedad."
+      - name: fecha_vencimiento
+        data_type: date
+        description: "Último día previsto para pagar la factura antes de considerarla vencida."
+      - name: moneda
+        data_type: char(3)
+        description: "Código de la moneda en la que está expresada la factura, PEN o USD."
+      - name: total
+        data_type: decimal(19,2)
+        description: "Importe de la factura en su moneda, calculado como subtotal más IGV."
+      - name: dias_para_vencer
+        data_type: int
+        description: "Días desde hoy hasta el vencimiento. Cero significa que vence hoy y un valor negativo indica atraso."
+      - name: situacion
+        data_type: nvarchar(13)
+        description: "Etiqueta que distingue facturas vencidas, con vencimiento entre hoy y los próximos siete días inclusive, o con vencimiento posterior."
       - name: factura_id
-        data_tests: [unique, not_null]
+        data_type: int
+        description: "Identificador interno de la factura en el ERP, distinto del número impreso por el proveedor."
+        config:
+          meta:
+            primary_key: true
+            foreign_key: true
+            referenced_model: stg_erp__facturas
+            referenced_column: factura_id
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_erp__facturas')
+                field: factura_id
   - name: rpt_antiguedad_saldos
     config:
       tags: [business]
-    description: "Outstanding debt per supplier and currency in 0-30, 31-60, 61-90 and +90 day buckets."
+    description: "Saldo de facturas pendientes o vencidas por proveedor y moneda, agrupado por días desde la emisión."
     data_tests:
       - unique_combination:
           arguments:
             columns: [ruc, moneda]
     columns:
       - name: ruc
+        data_type: char(11)
+        description: "Registro Único de Contribuyentes del proveedor. Se conserva como texto de 11 dígitos."
+        config:
+          meta:
+            primary_key: true
+            foreign_key: true
+            referenced_model: stg_erp__proveedores
+            referenced_column: ruc
         data_tests:
           - relationships:
               arguments:
                 to: ref('stg_erp__proveedores')
                 field: ruc
+      - name: proveedor
+        data_type: nvarchar(200)
+        description: "Razón social del proveedor que emitió la factura."
+      - name: moneda
+        data_type: char(3)
+        description: "Código de la moneda en la que está expresada la factura, PEN o USD."
+        config:
+          meta:
+            primary_key: true
+      - name: de_0_a_30
+        data_type: decimal(38,2)
+        description: "Suma de facturas abiertas con hasta 30 días desde la emisión, en la moneda del grupo."
+      - name: de_31_a_60
+        data_type: decimal(38,2)
+        description: "Suma de facturas abiertas con entre 31 y 60 días desde la emisión, ambos inclusive."
+      - name: de_61_a_90
+        data_type: decimal(38,2)
+        description: "Suma de facturas abiertas con entre 61 y 90 días desde la emisión, ambos inclusive."
+      - name: mas_de_90
+        data_type: decimal(38,2)
+        description: "Suma de facturas abiertas con más de 90 días desde la emisión."
+      - name: total_pendiente
+        data_type: decimal(38,2)
+        description: "Suma de las facturas pendientes y vencidas del proveedor en la moneda del grupo."
+      - name: facturas
+        data_type: int
+        description: "Cantidad de facturas pendientes o vencidas del proveedor en la moneda del grupo."
   - name: rpt_facturas_para_conciliar
     config:
       tags: [business]
-    description: "Ignite Autopilot's 'invoices' source: what the ERP says is owed."
+    description: "Registro de facturas no anuladas que Autopilot usa para contrastar los datos extraídos con el ERP."
     columns:
-      - name: factura_id
-        data_tests: [unique, not_null]
       - name: numero_factura
+        data_type: nvarchar(20)
+        description: "Número normalizado de la factura que se compara con el leído en el documento."
         data_tests: [not_null]
+      - name: ruc
+        data_type: char(11)
+        description: "Registro Único de Contribuyentes del proveedor. Se conserva como texto de 11 dígitos."
+        config:
+          meta:
+            foreign_key: true
+            referenced_model: stg_erp__proveedores
+            referenced_column: ruc
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('stg_erp__proveedores')
+                field: ruc
+      - name: proveedor
+        data_type: nvarchar(200)
+        description: "Razón social del proveedor que emitió la factura."
+      - name: fecha_emision
+        data_type: date
+        description: "Fecha en que el proveedor emitió la factura. Es la referencia para calcular su antigüedad."
+      - name: total
+        data_type: decimal(19,2)
+        description: "Importe de la factura en su moneda, calculado como subtotal más IGV."
+      - name: moneda
+        data_type: char(3)
+        description: "Código de la moneda en la que está expresada la factura, PEN o USD."
+      - name: estado
+        data_type: nvarchar(20)
+        description: "Estado de la factura vigente en el ERP. Puede ser pendiente, parcial o pagada."
+      - name: factura_id
+        data_type: int
+        description: "Identificador interno de la factura en el ERP, distinto del número impreso por el proveedor."
+        config:
+          meta:
+            primary_key: true
+            foreign_key: true
+            referenced_model: stg_erp__facturas
+            referenced_column: factura_id
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_erp__facturas')
+                field: factura_id
   - name: rpt_movimientos_para_conciliar
     config:
       tags: [business]
-    description: "Ignite Autopilot's 'payments' source: what left the bank."
+    description: "Un egreso bancario por fila para la conciliación de pagos en Autopilot. Excluye ingresos."
     columns:
+      - name: fecha
+        data_type: date
+        description: "Fecha en que el banco registró el movimiento."
+      - name: monto
+        data_type: decimal(18,2)
+        description: "Importe positivo del movimiento en la moneda de la cuenta. El tipo determina si es ingreso o egreso."
+      - name: descripcion
+        data_type: nvarchar(300)
+        description: "Texto del estado de cuenta que se usa para buscar el número de factura, el proveedor o un cargo bancario."
+      - name: referencia
+        data_type: nvarchar(60)
+        description: "Referencia bancaria del movimiento. Puede estar vacía cuando el banco no la proporciona."
+      - name: banco
+        data_type: nvarchar(60)
+        description: "Banco de la cuenta propia en la que se registró el movimiento."
+      - name: cuenta
+        data_type: nvarchar(40)
+        description: "Número de la cuenta propia de la que salió el dinero."
+        config:
+          meta:
+            foreign_key: true
+            referenced_model: stg_erp__cuentas_bancarias
+            referenced_column: numero_cuenta
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('stg_erp__cuentas_bancarias')
+                field: numero_cuenta
+      - name: tipo
+        data_type: nvarchar(10)
+        description: "Dirección del movimiento. En esta vista siempre es egreso."
       - name: movimiento_id
-        data_tests: [unique, not_null]
+        data_type: int
+        description: "Identificador del movimiento en el estado de cuenta bancario del ERP."
+        config:
+          meta:
+            primary_key: true
+            foreign_key: true
+            referenced_model: stg_erp__movimientos
+            referenced_column: movimiento_id
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_erp__movimientos')
+                field: movimiento_id
+      - name: moneda
+        data_type: char(3)
+        description: "Código de moneda de la cuenta bancaria de origen del movimiento, PEN o USD."

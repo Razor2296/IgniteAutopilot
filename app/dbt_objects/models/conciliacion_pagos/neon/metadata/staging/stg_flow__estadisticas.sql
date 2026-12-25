@@ -1,3 +1,8 @@
+{{ config(
+    materialized='view',
+    alias='stg_flow__estadisticas'
+) }}
+
 -- One row per Ignite API / Gemini call made for a flow document (written by Ignite Autopilot): tokens in/out/total,
 -- the duration Autopilot measured (duracion_ms) and the one the service reported (duracion_servicio_ms).
 select

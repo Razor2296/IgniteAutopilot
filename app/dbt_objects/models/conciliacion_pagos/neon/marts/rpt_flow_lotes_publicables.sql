@@ -1,3 +1,8 @@
+{{ config(
+    materialized='view',
+    alias='rpt_flow_lotes_publicables'
+) }}
+
 -- The Azure consumer sees only completed runs that pass the duplicate control.
 select r.id::text as run_id, r.finished_at, r.matched, r.review, r.pending, r.unidentified,
        p.outcomes,

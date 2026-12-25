@@ -1,3 +1,8 @@
+{{ config(
+    materialized='view',
+    alias='rpt_flow_documentos'
+) }}
+
 -- Show the current invoice extraction with the original intake metadata.
 with resultados as (
     select documento_factura_id as documento_id, estado_negocio, motivo_estado_negocio, conciliado_en, cruce_id

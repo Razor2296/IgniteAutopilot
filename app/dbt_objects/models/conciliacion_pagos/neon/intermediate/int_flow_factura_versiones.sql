@@ -1,3 +1,8 @@
+{{ config(
+    materialized='view',
+    alias='int_flow_factura_versiones'
+) }}
+
 -- Retain the original document identity and publish the latest extraction for each supplier invoice.
 with facturas as (
     select

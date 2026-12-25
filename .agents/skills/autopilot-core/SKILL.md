@@ -11,6 +11,14 @@ Keep the existing business modules and transaction boundaries. In flow_store.py 
 
 Bind model-backed Neon views by config.meta.runtime_view in models/conciliacion_pagos/neon/schema.yml. The runtime uses the literal project target schema and model alias or name. Preserve output columns and role names across renames. Deploy matching SQL and YAML and restart consumers to refresh their caches. Group input models by business or metadata purpose and retain the corresponding tags through intermediate and reporting layers.
 
+## Reconciliation reporting and tests
+
+Keep the Neon view names in docs/dbt/operacion.dbml synchronized with the model aliases in schema.yml. The request materialization updates a request row and does not create a reporting view.
+
+For rpt_flow_cruce_erp, exclude practice runs at staging and filter to completed, report-ready runs and unsuperseded matches before ranking. A newer run without a ready report must not hide an eligible match. rpt_flow_resumen_historico retains the original counters for each completed, report-ready operational run. rpt_flow_resumen_vigente counts current outcomes by motivo_estado_negocio. int_flow_publication_dependencies returns distinct direct correction edges between eligible runs. The publisher resolves the chain.
+
+Each target under app/dbt_objects/models/conciliacion_pagos has one unit_tests.yml covering all its views, grouped by layer and purpose. Keep synthetic inputs and expected outputs aligned with these rules. The request materialization is tested separately through the real CLI. The offline checks in app/tests/unit/dbt_objects/test_reconciliation_models.py exercise the examples and the staging-to-summary path. PostgreSQL integration coverage lives in app/tests/unit/mcp_servers/test_reconciliation_integrity.py.
+
 ## Product (owner decisions, 2026-11-01)
 
 - Autopilot is the **agent** of the Ignite family (Ignite Chat is the assistant, frozen as POC). It does Codex-style tasks on the user's folders and code, personalized to the programs installed on the PC, and acts on its own within the approval policy.

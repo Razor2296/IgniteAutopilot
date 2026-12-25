@@ -1,3 +1,8 @@
+{{ config(
+    materialized='view',
+    alias='stg_flow__cruces'
+) }}
+
 -- Operational reconciliation outcomes, flagged when they belong to the latest operational run.
 select
     m.id as cruce_id,

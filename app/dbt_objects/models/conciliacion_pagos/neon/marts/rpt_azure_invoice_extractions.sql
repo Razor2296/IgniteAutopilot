@@ -1,3 +1,8 @@
+{{ config(
+    materialized='view',
+    alias='rpt_azure_invoice_extractions'
+) }}
+
 select
     id as extraction_id,
     jsonb_build_object(

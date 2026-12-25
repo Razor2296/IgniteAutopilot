@@ -1,3 +1,8 @@
+{{ config(
+    materialized='view',
+    alias='rpt_facturas_por_vencer'
+) }}
+
 -- Unpaid invoices with the days left until they fall due (negative = overdue).
 select
     ruc, proveedor, factura, fecha_emision, fecha_vencimiento, moneda, total,

@@ -1,3 +1,8 @@
+{{ config(
+    materialized='view',
+    alias='rpt_azure_invoice_extraction_items'
+) }}
+
 with recursive nodes as (
     select extraction_id, array[]::bigint[] as ordinal_path,
            payload::jsonb -> 'extracted_info' as node

@@ -1,3 +1,8 @@
+{{ config(
+    materialized='view',
+    alias='int_flow_calidad_extraccion'
+) }}
+
 -- Check the fields needed to reconcile each supported extraction.
 select
     x.document_id,

@@ -55,6 +55,42 @@ jobs:
           AUTOPILOT_DISABLE_VAULT: "1"
         run: python -m pytest -q --tb=short
 
+      - name: Test ERP views in a fresh SQL Server LocalDB instance
+        working-directory: app/dbt_objects
+        env:
+          DBT_SQLSERVER_HOST: '(localdb)\AutopilotUnit'
+          DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $venv = Join-Path $env:RUNNER_TEMP 'dbt-erp'
+          python -m venv $venv
+          & "$venv\Scripts\python.exe" -m pip install "dbt-core>=1.12,<1.13" "dbt-sqlserver>=1.12,<1.13" "pyodbc>=5.1"
+          # The disposable LocalDB instance uses a local pipe and cannot negotiate TLS.
+          @'
+          import os
+          from pathlib import Path
+          import pyodbc
+          import yaml
+
+          server = os.environ["DBT_SQLSERVER_HOST"]
+          if server != r"(localdb)\AutopilotUnit":
+              raise SystemExit("The test profile is restricted to AutopilotUnit LocalDB")
+          drivers = pyodbc.drivers()
+          driver = next((d for d in ("ODBC Driver 18 for SQL Server", "ODBC Driver 17 for SQL Server") if d in drivers), None)
+          if not driver:
+              raise SystemExit(f"No supported SQL Server ODBC driver found. Installed drivers: {drivers}")
+          print(f"ERP LocalDB driver: {driver}")
+          erp = yaml.safe_load(Path("profiles.yml").read_text(encoding="utf-8"))["ignite_dbt"]["outputs"]["erp"]
+          erp.update(server=server, driver=driver, encrypt=False)
+          profile = {"ignite_dbt": {"target": "erp", "outputs": {"erp": erp}}}
+          Path(os.environ["RUNNER_TEMP"], "dbt-erp", "profiles.yml").write_text(yaml.safe_dump(profile), encoding="utf-8")
+          '@ | & "$venv\Scripts\python.exe" -
+          SqlLocalDB.exe create AutopilotUnit -s
+          sqlcmd -S $env:DBT_SQLSERVER_HOST -E -C -b -Q "CREATE DATABASE IgniteConciliacion"
+          sqlcmd -S $env:DBT_SQLSERVER_HOST -E -C -b -d IgniteConciliacion -Q "CREATE SCHEMA rpt"
+          & "$venv\Scripts\dbt.exe" test --profiles-dir $venv --target erp --select test_type:unit
+
   autopilot-container-smoke:
     name: Autopilot — Container smoke (Linux)
     runs-on: ubuntu-latest
@@ -91,6 +127,18 @@ jobs:
             app/tests/unit/mcp_servers/test_payment_flow.py \
             app/tests/unit/mcp_servers/test_reconciliation*.py \
             app/tests/unit/mcp_servers/test_registry_reconciliation.py
+
+      - name: Test Neon views in PostgreSQL
+        working-directory: app/dbt_objects
+        env:
+          DBT_NEON_HOST: 127.0.0.1
+          DBT_NEON_PORT: ${{ job.services.reconciliation-postgres.ports[5432] }}
+          DBT_NEON_USER: postgres
+          DBT_NEON_PASSWORD: test-only
+          DBT_NEON_DBNAME: autopilot_test
+          DBT_NEON_SSLMODE: disable
+          DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
+        run: dbt test --profiles-dir . --target neon --select test_type:unit
 
       - name: Test payment ingestion
         run: |

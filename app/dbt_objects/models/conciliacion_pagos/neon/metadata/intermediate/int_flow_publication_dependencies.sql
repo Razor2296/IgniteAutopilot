@@ -1,3 +1,8 @@
+{{ config(
+    materialized='view',
+    alias='int_flow_publication_dependencies'
+) }}
+
 -- Only approved operational corrections can invalidate earlier operational snapshots.
 select distinct replacement.id::text as run_id, prior.id::text as prior_id
 from {{ source('ignite_flow', 'reconciliation_matches') }} m

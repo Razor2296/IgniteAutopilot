@@ -1,3 +1,8 @@
+{{ config(
+    materialized='view',
+    alias='int_flow_mirror_outcomes'
+) }}
+
 -- Shared allowlist for live and test publication. One extraction per document.
 select r.id as run_id,
        coalesce((

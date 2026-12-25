@@ -11,9 +11,12 @@ from unittest.mock import Mock
 import psycopg
 import pytest
 from jinja2 import Environment, StrictUndefined
+from psycopg import sql
 from psycopg.rows import dict_row
 
 from mcp_servers.business import flow_store, reconciliation, reconciliation_mirror
+
+from ..dbt_objects.neon_catalog import NeonCatalog
 
 logger = logging.getLogger(__name__)
 
@@ -22,10 +25,13 @@ logger = logging.getLogger(__name__)
 def db(reconciliation_dsn):
     """Use isolated schemas and roll back the whole scenario, including the DDL."""
     with psycopg.connect(reconciliation_dsn, row_factory=dict_row) as conn, conn.transaction(force_rollback=True):
+        # The CLI tests can leave real tables in autopilot_test. Rollback restores the original schemas.
+        for name in ("ignite", "ignite_flow", NeonCatalog().schema):
+            if conn.execute("select to_regnamespace(%s) as existing", (name,)).fetchone()["existing"] is not None:
+                conn.execute(sql.SQL("alter schema {} rename to {}").format(
+                    sql.Identifier(name), sql.Identifier(f"saved_{name}_{uuid.uuid4().hex}")))
+            conn.execute(sql.SQL("create schema {}").format(sql.Identifier(name)))
         conn.execute("""
-            create schema if not exists ignite;
-            create schema if not exists ignite_flow;
-            create schema if not exists rpt_conciliacion;
             create table ignite.extractions(id uuid primary key default gen_random_uuid(), file_name text,
                 file_size_bytes int, template_used text, created_at timestamptz default now(), extracted_info jsonb,
                 file_type text, llm_provider text, model_used text, duration_seconds numeric, prompt_tokens int,
@@ -37,15 +43,6 @@ def db(reconciliation_dsn):
                 superseded_ignite_ids uuid[] default '{}');
         """)
         yield conn
-
-
-def install(db, name):
-    """Render actual dbt views with the test target's relation names."""
-    root = reconciliation.DBT_PROJECT / "models" / "conciliacion_pagos" / "neon"
-    model, = root.rglob(name + ".sql")
-    template = Environment(undefined=StrictUndefined).from_string(model.read_text(encoding="utf-8"))
-    body = template.render(source=lambda s, t: s + "." + t, ref=lambda t: "rpt_conciliacion." + t)
-    db.execute(f"create view rpt_conciliacion.{name} as " + body)
 
 
 def invoice(db, tax="A123"):
@@ -106,34 +103,22 @@ def test_concurrent_correction_drafts(db):
 
 def test_publication_family_and_retry(db, monkeypatch):
     """Publish the transitive correction family atomically, leaving other runs untouched."""
-    db.execute("""
-        create table ignite_flow.reconciliation_runs(id uuid primary key, status text default 'done', report_ready bool default true,
-            es_prueba bool default false, azure_mirror_pending bool default true, finished_at timestamptz default now(),
-            matched int default 1, review int default 0, pending int default 0, unidentified int default 0, mirror_version bigint default 1);
-        create table ignite_flow.reconciliation_matches(run_id uuid, superseded_by_run_id uuid);
-        create table rpt_conciliacion.rpt_flow_duplicados_confirmados(run_ids uuid[]);
-        create view rpt_conciliacion.int_flow_mirror_outcomes as select id as run_id, '[]'::jsonb as outcomes
-            from ignite_flow.reconciliation_runs where status='done' and report_ready;
-    """)
-    for model in ("int_flow_publication_dependencies", "rpt_flow_lotes_publicables", "rpt_flow_resumen_historico"):
-        install(db, model)
+    scenario = NeonCatalog().fixture("publication")
+    db.execute(scenario.setup())
     ids = [str(uuid.uuid4()) for _ in range(4)]
     for key in ids:
         db.execute("insert into ignite_flow.reconciliation_runs(id) values (%s)", (key,))
     for old, new in zip(ids[:2], ids[1:3], strict=True):
         db.execute("insert into ignite_flow.reconciliation_matches values (%s,%s)", (old, new))
-    db.execute("create view rpt_conciliacion.rpt_flow_cruce_erp as select id as corrida_id, 'matched'::text as motivo_estado_negocio "
-               "from ignite_flow.reconciliation_runs where id not in (select run_id from ignite_flow.reconciliation_matches)")
-    install(db, "rpt_flow_resumen_vigente")
-    assert db.execute("select sum(conciliados) as n from rpt_conciliacion.rpt_flow_resumen_historico").fetchone()["n"] == 4
-    assert db.execute("select resultados from rpt_conciliacion.rpt_flow_resumen_vigente").fetchone()["resultados"] == 2
+    assert db.execute(scenario.history()).fetchone()["n"] == 4
+    assert db.execute(scenario.current()).fetchone()["resultados"] == 2
     publish = Mock(side_effect=[RuntimeError("Azure unavailable"), None])
     monkeypatch.setattr(reconciliation_mirror, "publishes_locally", lambda: True)
     monkeypatch.setattr(reconciliation_mirror, "_publish_dbt", publish)
-    db.execute("insert into rpt_conciliacion.rpt_flow_duplicados_confirmados values (array[%s::uuid])", (ids[0],))
+    db.execute(scenario.duplicate(), (ids[0],))
     assert not reconciliation_mirror.publish_pending(db, run_id=ids[2], refresh_extractions=False)
     publish.assert_not_called()
-    db.execute("delete from rpt_conciliacion.rpt_flow_duplicados_confirmados")
+    db.execute(scenario.clear_duplicates())
     assert not reconciliation_mirror.publish_pending(db, run_id=ids[2], refresh_extractions=False)
     assert db.execute("select bool_and(azure_mirror_pending) as pending from ignite_flow.reconciliation_runs").fetchone()["pending"]
 
@@ -157,15 +142,15 @@ def test_publication_family_and_retry(db, monkeypatch):
                                               ("Invoice_Custom", "projected_items"), ("Invoice_Unknown", "unsupported_template")])
 def test_invoice_projection(db, template, status):
     """The payload marks unsupported templates explicitly and supported rows can shrink to zero."""
-    install(db, "rpt_azure_invoice_extractions")
-    install(db, "rpt_azure_invoice_extraction_items")
+    scenario = NeonCatalog().fixture("invoice_export")
+    db.execute(scenario.setup())
     source(db)
     for size in (5, 3, 0):
         db.execute("update ignite.extractions set template_used=%s, extracted_info=%s::jsonb",
                    (template, json.dumps([{"Numero_Factura": "F001"}] * size)))
-        payload = db.execute("select payload from rpt_conciliacion.rpt_azure_invoice_extractions").fetchone()["payload"]
+        payload = db.execute(scenario.payload()).fetchone()["payload"]
         assert json.loads(payload)["item_projection"] == ("empty_items" if not size and status == "projected_items" else status)
-        assert db.execute("select count(*) as n from rpt_conciliacion.rpt_azure_invoice_extraction_items").fetchone()["n"] == (
+        assert db.execute(scenario.item_count()).fetchone()["n"] == (
             size if status == "projected_items" else 0)
 
 

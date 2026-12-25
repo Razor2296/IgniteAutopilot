@@ -1,3 +1,8 @@
+{{ config(
+    materialized='view',
+    alias='stg_flow__lotes'
+) }}
+
 select
     id as lote_id,
     origin as origen,
