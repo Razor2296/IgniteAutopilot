@@ -29,6 +29,9 @@ jobs:
       - uses: actions/checkout@v4
 
       # Keyless (Workload Identity Federation) when configured; service-account JSON as fallback.
+      - name: Test Cloud Run deployment and cleanup
+        run: bash scripts/ci/test-deploy-autopilot-cloudrun.sh
+
       - name: Google auth (WIF)
         if: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' }}
         uses: google-github-actions/auth@v2

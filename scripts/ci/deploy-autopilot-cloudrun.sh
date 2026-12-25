@@ -7,6 +7,12 @@ set -euo pipefail
 : "${GCP_PROJECT_ID:?}"
 : "${GCP_REGION:?}"
 : "${CLOUD_RUN_SERVICE:?}"
+source "$(dirname "${BASH_SOURCE[0]}")/cloudrun-health.sh"
+capture_scaling
+if [[ ${1:-} == --health-only ]]; then
+  check_health
+  exit 0
+fi
 : "${IMAGE:?}"
 
 # "ENV_NAME:secret-name"
@@ -58,14 +64,4 @@ gcloud run deploy "${CLOUD_RUN_SERVICE}" \
   --set-secrets "${SECRET_ARG}" \
   --quiet
 
-URL="$(gcloud run services describe "${CLOUD_RUN_SERVICE}" --project "${GCP_PROJECT_ID}" --region "${GCP_REGION}" --format='value(status.url)')"
-for _ in $(seq 1 20); do
-  if curl -fsS "${URL}/health" >/dev/null 2>&1; then
-    echo "Healthy: ${URL}/health"
-    echo "url=${URL}" >> "${GITHUB_OUTPUT:-/dev/null}"
-    exit 0
-  fi
-  sleep 6
-done
-echo "::error::${CLOUD_RUN_SERVICE} did not become healthy at ${URL}/health"
-exit 1
+check_health
