@@ -1,3 +1,8 @@
+{{ config(
+    materialized='view',
+    alias='rpt_flow_lotes'
+) }}
+
 -- Each batch with what happened to its mail and documents (what Ignite Chat reports in phase 2).
 with documentos as (
     select lote_id,

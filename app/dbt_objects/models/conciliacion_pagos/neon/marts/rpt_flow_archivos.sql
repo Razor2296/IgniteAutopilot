@@ -1,3 +1,8 @@
+{{ config(
+    materialized='view',
+    alias='rpt_flow_archivos'
+) }}
+
 -- Every file the flow received: metadata (extension, media category, MIME type, size in MB, SHA-256), how many times the
 -- same file arrived again (a repeat is never extracted twice) and what processing it cost (calls, errors, tokens, time).
 with costo as (

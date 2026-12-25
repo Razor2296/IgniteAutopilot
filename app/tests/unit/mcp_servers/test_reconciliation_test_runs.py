@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, Mock
 
 import psycopg
 import pytest
+from jinja2 import Environment, StrictUndefined
 from mcp.server.mcpserver.exceptions import ToolError
 from psycopg.rows import dict_row
 
@@ -1109,9 +1110,8 @@ async def test_local_perfect_match_advisory_and_mirror_retry(cached_inputs, reco
         flow_store.ensure_schema(db)
         # CI starts with an empty PostgreSQL service. Render the real projection in this transaction.
         model = reconciliation.DBT_PROJECT / "models/conciliacion_pagos/neon/intermediate/int_flow_mirror_outcomes.sql"
-        projection = model.read_text(encoding="utf-8")
-        for table in ("reconciliation_matches", "extractions", "reconciliation_runs"):
-            projection = projection.replace("{{ source('ignite_flow', '" + table + "') }}", "ignite_flow." + table)
+        template = Environment(undefined=StrictUndefined).from_string(model.read_text(encoding="utf-8"))
+        projection = template.render(config=lambda **_: "", source=lambda schema, table: f"{schema}.{table}")
         db.execute("create schema if not exists rpt_conciliacion")
         db.execute("create or replace view rpt_conciliacion.int_flow_mirror_outcomes as " + projection)
         register_voters(db)

@@ -4,14 +4,36 @@ seeds:
   - name: criterios_cruce
     config:
       tags: [metadata]
-    description: "Invoice ↔ movement cross criteria and their score, in English (criterion) and Spanish (criterio)."
+    description: "Un criterio de coincidencia por puntaje, con etiquetas y explicaciones en inglés y español."
     columns:
       - name: puntaje
+        data_type: int
+        description: "Prioridad de la coincidencia. El valor 3 indica pago vinculado en el ERP, 2 indica monto y número de factura y 1 indica monto y proveedor."
+        config:
+          meta:
+            primary_key: true
         data_tests: [unique, not_null]
+      - name: criterion
+        data_type: varchar(35)
+        description: "Nombre en inglés del criterio de coincidencia asociado al puntaje."
+      - name: criterio
+        data_type: varchar(34)
+        description: "Nombre en español del criterio de coincidencia asociado al puntaje."
+      - name: description
+        data_type: varchar(79)
+        description: "Explicación en inglés de las condiciones que justifican el puntaje."
+      - name: descripcion
+        data_type: varchar(84)
+        description: "Explicación en español de las condiciones que justifican el puntaje."
   - name: palabras_gasto_bancario
     config:
       tags: [metadata]
-    description: "Words that mark an outgoing movement without an invoice as a bank charge (uppercase, no accents)."
+    description: "Una expresión por fila para identificar cargos bancarios en egresos sin factura."
     columns:
       - name: palabra
+        data_type: varchar(23)
+        description: "Expresión en mayúsculas y sin tildes que se busca en la descripción del egreso sin factura."
+        config:
+          meta:
+            primary_key: true
         data_tests: [unique, not_null]

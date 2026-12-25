@@ -1,3 +1,8 @@
+{{ config(
+    materialized='view',
+    alias='stg_flow__mensajes'
+) }}
+
 select
     id as mensaje_id,
     message_id,

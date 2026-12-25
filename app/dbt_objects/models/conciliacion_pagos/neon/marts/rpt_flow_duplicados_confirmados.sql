@@ -1,3 +1,8 @@
+{{ config(
+    materialized='view',
+    alias='rpt_flow_duplicados_confirmados'
+) }}
+
 -- A failure identifies every completed run that contains the repeated item.
 with confirmed as (
     select m.run_id, m.invoice_identity, m.payment_identity, m.invoice_document_id,

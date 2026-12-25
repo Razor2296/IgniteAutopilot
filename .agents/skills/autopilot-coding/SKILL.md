@@ -15,6 +15,14 @@ In the catalogs use {{ runtime_view(role) }} for dbt model references. Declare t
 
 Extend app/tests/unit/dbt_objects/test_runtime_views.py when changing these boundaries. Check both modules, catalog coverage, role resolution, invalid identifiers, JSON literals and parameter binding. Parse the ERP and Neon targets and run the affected reconciliation tests.
 
+## dbt regression tests
+
+For every ERP and Neon view, include synthetic SQL inputs and expected rows in the target folder under app/dbt_objects/models/conciliacion_pagos. Keep one unit_tests.yml per target, grouped by layer and purpose. Keep PostgreSQL names within 63 bytes. In models using WITH ORDINALITY, use a leading CTE so dbt inserts fixtures in the right place. Keep the row fixtures for the summaries and publication dependencies reusable by app/tests/unit/dbt_objects/test_reconciliation_models.py. The SQLite replay compares row counts including duplicates. Extend the staging-to-summary test for changes to eligibility or ranking. Exercise the real rpt_flow_cruce_erp model so a stub cannot hide a ranking regression.
+
+Run python -m pytest app/tests/unit/dbt_objects from the repository root. Check purpose tags, staging folders and the reporting views in docs/dbt/operacion.dbml when moving or renaming models. From app/dbt_objects run dbt parse --profiles-dir . --target erp and dbt parse --profiles-dir . --target neon. Use isolated profiles for SQL Server with a writable rpt schema and PostgreSQL. Run dbt test --profiles-dir <test_profiles> --target erp --select test_type:unit and repeat for neon. The SQL fixtures work without parent tables. CI runs both targets. The native tests use the dbt profile, independently of RECONCILIATION_TEST_DSN.
+
+Report parsing, offline pytest, native dbt execution and database integration results separately. Use the local autopilot_test database for RECONCILIATION_TEST_DSN and report any skipped cases.
+
 ## Critical rules
 
 0. **Git** — **never** invent branches or open PRs unless the user **explicitly** asks for a named branch / PR in that message. Default: commit and push **directly on the branch the user names** (normally **`Develop`**). Do not create `fix/…`, `feat/…`, `ci/…`, `cursor/…`, etc. “to be tidy”. After a requested feature branch is merged, delete the remote and local branch and continue on `Develop`. Releases reach `main` only through a PR (`Develop` → `main`), which deploys the cloud node.

@@ -1,3 +1,8 @@
+{{ config(
+    materialized='view',
+    alias='stg_erp__cuentas_bancarias'
+) }}
+
 select
     cuenta_id,
     banco,

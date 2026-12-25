@@ -11,6 +11,7 @@ from unittest.mock import Mock
 import psycopg
 import pytest
 from jinja2 import Environment, StrictUndefined
+from psycopg import sql
 from psycopg.rows import dict_row
 
 from mcp_servers.business import flow_store, reconciliation, reconciliation_mirror
@@ -22,6 +23,11 @@ logger = logging.getLogger(__name__)
 def db(reconciliation_dsn):
     """Use isolated schemas and roll back the whole scenario, including the DDL."""
     with psycopg.connect(reconciliation_dsn, row_factory=dict_row) as conn, conn.transaction(force_rollback=True):
+        # The CLI tests can leave real tables in autopilot_test. Rollback restores the original schemas.
+        for name in ("ignite", "ignite_flow", "rpt_conciliacion"):
+            if conn.execute("select to_regnamespace(%s) as existing", (name,)).fetchone()["existing"] is not None:
+                conn.execute(sql.SQL("alter schema {} rename to {}").format(
+                    sql.Identifier(name), sql.Identifier(f"saved_{name}_{uuid.uuid4().hex}")))
         conn.execute("""
             create schema if not exists ignite;
             create schema if not exists ignite_flow;
@@ -44,7 +50,7 @@ def install(db, name):
     root = reconciliation.DBT_PROJECT / "models" / "conciliacion_pagos" / "neon"
     model, = root.rglob(name + ".sql")
     template = Environment(undefined=StrictUndefined).from_string(model.read_text(encoding="utf-8"))
-    body = template.render(source=lambda s, t: s + "." + t, ref=lambda t: "rpt_conciliacion." + t)
+    body = template.render(config=lambda **_: "", source=lambda s, t: s + "." + t, ref=lambda t: "rpt_conciliacion." + t)
     db.execute(f"create view rpt_conciliacion.{name} as " + body)
 
 

@@ -1,3 +1,8 @@
+{{ config(
+    materialized='view',
+    alias='rpt_resumen_conciliacion'
+) }}
+
 -- Totals per result: how many invoices/movements and for how much.
 select
     resultado_codigo,

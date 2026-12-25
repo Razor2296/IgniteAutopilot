@@ -1,3 +1,8 @@
+{{ config(
+    materialized='view',
+    alias='stg_erp__facturas'
+) }}
+
 -- Facturas con número normalizado; las anuladas no participan en la conciliación.
 select
     factura_id,

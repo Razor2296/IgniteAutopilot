@@ -1,4 +1,9 @@
-{{ config(materialized='reconciliation_request', tags=['conciliacion_documentos'], enabled=var('reconciliation_request_id', none) is not none) }}
+{{ config(
+    materialized='reconciliation_request',
+    alias='int_ejecutar_conciliacion',
+    tags=['conciliacion_documentos'],
+    enabled=var('reconciliation_request_id', none) is not none
+) }}
 
 {% set request_id = var('reconciliation_request_id', none) %}
 {% if request_id %}

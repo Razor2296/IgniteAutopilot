@@ -2,21 +2,58 @@ version: 2
 
 seeds:
   - name: e2e_facturas
-    description: "Synthetic E2E invoice registry isolated from production business tables."
+    description: "Una factura ficticia por número para las pruebas de conciliación de extremo a extremo, aislada de los datos operativos."
     columns:
       - name: numero_factura
+        data_type: varchar(32)
+        description: "Número ficticio de factura utilizado para buscar la referencia del pago de prueba."
+        config:
+          meta:
+            primary_key: true
         data_tests: [unique, not_null]
+      - name: fecha_emision
+        data_type: date
+        description: "Fecha de emisión simulada para evaluar la ventana de conciliación."
+      - name: proveedor
+        data_type: varchar(128)
+        description: "Nombre del proveedor ficticio que figura en la factura de prueba."
+      - name: ruc
+        data_type: varchar(11)
+        description: "Identificador fiscal simulado del proveedor, con sus ceros iniciales."
+      - name: moneda
+        data_type: varchar(3)
+        description: "Moneda en la que está expresado el total de la factura de prueba."
       - name: total
+        data_type: numeric(12,2)
+        description: "Importe de la factura de prueba que se compara con el egreso bancario."
         data_tests: [not_null]
   - name: e2e_pagos
-    description: "Synthetic E2E outgoing bank movements isolated from production business tables."
+    description: "Un egreso bancario ficticio por referencia para probar coincidencias y diferencias de importe con las facturas de prueba."
     columns:
-      - name: referencia
-        data_tests: [unique, not_null]
+      - name: fecha
+        data_type: date
+        description: "Fecha simulada del movimiento bancario usado en la prueba."
       - name: monto
+        data_type: numeric(12,2)
+        description: "Importe del egreso simulado. Puede diferir del total de la factura para probar la revisión."
         data_tests: [not_null]
+      - name: descripcion
+        data_type: varchar(256)
+        description: "Detalle bancario ficticio que aporta indicios sobre la factura y su proveedor."
+      - name: referencia
+        data_type: varchar(64)
+        description: "Clave del pago formada por el prefijo PAGO- y el número de la factura de prueba."
+        config:
+          meta:
+            primary_key: true
+        data_tests: [unique, not_null]
       - name: direccion
+        data_type: varchar(16)
+        description: "Sentido del movimiento de prueba. El valor esperado es egreso."
         data_tests:
           - accepted_values:
               arguments:
                 values: [egreso]
+      - name: moneda
+        data_type: varchar(3)
+        description: "Moneda del pago simulado para contrastarla con la moneda de la factura."

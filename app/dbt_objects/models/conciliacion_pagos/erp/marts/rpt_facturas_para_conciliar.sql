@@ -1,3 +1,8 @@
+{{ config(
+    materialized='view',
+    alias='rpt_facturas_para_conciliar'
+) }}
+
 -- What Ignite Autopilot reads as the 'invoices' source (sqlserver:IgniteConciliacion.rpt.rpt_facturas_para_conciliar):
 -- extracted invoices are validated against these rows. Primary key factura_id (last column: Autopilot finds the
 -- invoice number, supplier and total by header name, first match wins).

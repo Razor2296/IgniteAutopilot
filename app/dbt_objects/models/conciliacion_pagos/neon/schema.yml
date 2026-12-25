@@ -4,7 +4,7 @@ version: 2
 # (documents by sha256, messages by Message-ID, one extraction per document) and tested here too.
 models:
   - name: int_flow_publication_dependencies
-    description: "Direct correction edges between completed operational runs, including already published ancestors."
+    description: "Un vínculo directo entre una ejecución que corrige y otra corregida. Ambas deben ser operativas, estar terminadas y tener el informe listo."
     config:
       tags: [metadata]
       meta:
@@ -15,64 +15,236 @@ models:
             columns: [run_id, prior_id]
     columns:
       - name: run_id
-        data_tests: [not_null]
+        data_type: text
+        description: "Identificador en texto de la ejecución que reemplaza al menos un resultado anterior."
+        config:
+          meta:
+            primary_key: true
+            foreign_key: true
+            referenced_source: ignite_flow.reconciliation_runs
+            referenced_column: id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: source('ignite_flow', 'reconciliation_runs')
+                field: cast(id as text)
       - name: prior_id
-        data_tests: [not_null]
+        data_type: text
+        description: "Identificador en texto de la ejecución corregida directamente por run_id."
+        config:
+          meta:
+            primary_key: true
+            foreign_key: true
+            referenced_source: ignite_flow.reconciliation_runs
+            referenced_column: id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: source('ignite_flow', 'reconciliation_runs')
+                field: cast(id as text)
   - name: rpt_flow_resumen_historico
-    description: "Original counters per completed non-test run, including replaced results."
+    description: "Contadores originales por ejecución operativa terminada con informe listo. Conserva resultados reemplazados posteriormente."
     config:
       tags: [business]
     columns:
       - name: corrida_id
-        data_tests: [unique, not_null]
+        data_type: uuid
+        description: "Identificador de la ejecución de conciliación en ignite_flow.reconciliation_runs."
+        config:
+          meta:
+            primary_key: true
+            foreign_key: true
+            referenced_source: ignite_flow.reconciliation_runs
+            referenced_column: id
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: source('ignite_flow', 'reconciliation_runs')
+                field: id
+      - name: finalizado_en
+        data_type: timestamp with time zone
+        description: "Fecha y hora de finalización de la ejecución, si ha concluido."
+      - name: conciliados
+        data_type: integer
+        description: "Cantidad de coincidencias confirmadas que registró la ejecución."
+      - name: revisar
+        data_type: integer
+        description: "Cantidad de resultados que requieren revisión según el cierre de la ejecución."
+      - name: pendientes
+        data_type: integer
+        description: "Cantidad de facturas pendientes de pago al finalizar la ejecución."
+      - name: sin_identificar
+        data_type: integer
+        description: "Cantidad de pagos sin factura identificada al finalizar la ejecución."
   - name: rpt_flow_resumen_vigente
-    description: "Current outcomes by business state after supersession, latest-version and data-quality checks."
+    description: "Cantidad de resultados vigentes por motivo de negocio después de aplicar las correcciones y los controles de calidad."
     config:
       tags: [business]
     columns:
       - name: estado
+        data_type: text
+        description: "Código del motivo de negocio vigente por el que se agrupan los resultados, por ejemplo matched o awaiting_payment."
+        config:
+          meta:
+            primary_key: true
         data_tests: [unique, not_null]
       - name: resultados
+        data_type: bigint
+        description: "Número de resultados vigentes que comparten el motivo de negocio indicado."
         data_tests: [not_null]
   - name: int_flow_mirror_outcomes
     config:
       meta:
         runtime_view: mirror_outcomes
       tags: [metadata]
-    description: "Ordered outcomes for each completed report-ready run before publication filters."
+    description: "Una lista ordenada de resultados por ejecución terminada con informe listo, antes de aplicar los filtros de publicación."
     columns:
       - name: run_id
-        data_tests: [unique, not_null]
+        data_type: uuid
+        description: "Identificador de la ejecución de conciliación en ignite_flow.reconciliation_runs."
+        config:
+          meta:
+            primary_key: true
+            foreign_key: true
+            referenced_source: ignite_flow.reconciliation_runs
+            referenced_column: id
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: source('ignite_flow', 'reconciliation_runs')
+                field: id
+      - name: outcomes
+        data_type: jsonb
+        description: "Arreglo JSON ordenado por identificador de cruce con importes, resultado y correcciones. Es un arreglo vacío si no hay cruces."
   - name: rpt_flow_aprobaciones
     config:
       tags: [business]
-    description: "One row per operational proposal, including first and final actors. Excludes technical waits and practice runs."
+    description: "Una propuesta operativa de Autopilot que requiere decisión del propietario, con su etapa y responsables. Excluye pruebas y esperas técnicas."
     columns:
       - name: corrida_id
-        data_tests: [unique, not_null]
+        data_type: uuid
+        description: "Identificador de la ejecución de conciliación en ignite_flow.reconciliation_runs."
+        config:
+          meta:
+            primary_key: true
+            foreign_key: true
+            referenced_source: ignite_flow.reconciliation_runs
+            referenced_column: id
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: source('ignite_flow', 'reconciliation_runs')
+                field: id
+      - name: lote_id
+        data_type: uuid
+        description: "Identificador del lote de recepción en ignite_flow.batches."
+        config:
+          meta:
+            foreign_key: true
+            referenced_source: ignite_flow.batches
+            referenced_column: id
+        data_tests:
+          - relationships:
+              arguments:
+                to: source('ignite_flow', 'batches')
+                field: id
+      - name: origen
+        data_type: text
+        description: "Canal de recepción del contenido, como correo, chat, carpeta, carga manual o Ignite API."
+      - name: started_at
+        data_type: timestamp with time zone
+        description: "Fecha y hora de inicio de la ejecución de conciliación."
+      - name: finished_at
+        data_type: timestamp with time zone
+        description: "Fecha y hora de finalización de la ejecución, si ha concluido."
+      - name: start_mode
+        data_type: text
+        description: "Modalidad de inicio de la ejecución, por ejemplo manual o programada."
+      - name: initiated_by
+        data_type: text
+        description: "Usuario o proceso que inició la ejecución."
+      - name: status
+        data_type: text
+        description: "Estado de la ejecución. El valor waiting indica espera, done indica finalización y failed indica fallo."
       - name: approval_stage
+        data_type: text
+        description: "Etapa calculada de la propuesta. Distingue espera de aprobación, espera de confirmación, aprobación, rechazo y fallo."
         data_tests: [not_null]
+      - name: first_approver
+        data_type: text
+        description: "Alias de quien registró la primera aprobación, si la hubo."
+      - name: approval_level
+        data_type: text
+        description: "Nivel de autorización de la persona que registró la primera aprobación."
+      - name: first_approved_at
+        data_type: timestamp with time zone
+        description: "Fecha y hora en que se registró la primera aprobación."
+      - name: decided_by
+        data_type: text
+        description: "Alias de quien tomó la decisión final o, en su defecto, actor registrado en la propuesta del propietario."
+      - name: decided_at
+        data_type: timestamp with time zone
+        description: "Fecha y hora de la decisión final registrada en el historial o en la propuesta del propietario."
+      - name: report_ready
+        data_type: boolean
+        description: "Indica si el informe de la ejecución está listo para su uso en los reportes y controles de publicación."
+      - name: azure_mirror_pending
+        data_type: boolean
+        description: "Indica si queda pendiente publicar la versión de la ejecución en Azure SQL."
   - name: rpt_azure_invoice_extractions
     config:
       meta:
         runtime_view: invoice_export
       tags: [metadata]
-    description: "Complete Ignite invoice extraction payloads and processing metadata for the Azure SQL mirror."
+    description: "Una extracción de factura de Ignite API preparada para su publicación en Azure SQL, con datos y metadatos en JSON."
     columns:
       - name: extraction_id
-        data_tests: [unique, not_null]
+        data_type: uuid
+        description: "Identificador de la extracción de Ignite API que vincula la cabecera exportada con sus partidas."
+        config:
+          meta:
+            primary_key: true
+            foreign_key: true
+            referenced_source: ignite.extractions
+            referenced_column: id
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: source('ignite', 'extractions')
+                field: id
+      - name: payload
+        data_type: text
+        description: "Texto JSON con los datos originales de la factura, el archivo, el modelo y el estado de la generación de partidas."
   - name: rpt_azure_invoice_extraction_items
     config:
       meta:
         runtime_view: item_export
       tags: [metadata]
-    description: "One flattened row per line for supported invoice templates, in source order. Unsupported payloads remain available separately."
+    description: "Una fila por partida de una extracción compatible, en el orden original. Las plantillas no compatibles se conservan solo en la cabecera."
     data_tests:
       - unique_combination:
           arguments:
             columns: [extraction_id, item_number]
     columns:
       - name: extraction_id
+        data_type: uuid
+        description: "Identificador de la extracción de Ignite API que vincula la cabecera exportada con sus partidas."
+        config:
+          meta:
+            primary_key: true
+            foreign_key: true
+            referenced_model: rpt_azure_invoice_extractions
+            referenced_column: extraction_id
         data_tests:
           - not_null
           - relationships:
@@ -80,133 +252,925 @@ models:
                 to: ref('rpt_azure_invoice_extractions')
                 field: extraction_id
       - name: item_number
+        data_type: bigint
+        description: "Posición de la partida dentro de la extracción, numerada desde 1 según el orden de las filas de origen."
+        config:
+          meta:
+            primary_key: true
         data_tests: [not_null]
+      - name: fields
+        data_type: jsonb
+        description: "Objeto JSON con los campos de una partida. Para valores anidados se extrae el contenido de value o valor."
   - name: int_ejecutar_conciliacion
     config:
       tags: [business]
-    description: "Executes business rules for one request and stores its result without creating a reporting relation."
+    description: "Ejecuta la operación solicitada y guarda la respuesta en ignite_flow.reconciliation_requests. No crea una tabla ni una vista de salida."
   - name: int_flow_calidad_extraccion
     config:
       tags: [metadata]
-    description: "Per-document validation of the extraction fields required for reconciliation."
+    description: "Una evaluación por documento de la validez de la extracción y la presencia de los campos obligatorios según su tipo."
     columns:
       - name: document_id
-        data_tests: [unique, not_null]
+        data_type: uuid
+        description: "Identificador del documento de Autopilot en ignite_flow.documents."
+        config:
+          meta:
+            primary_key: true
+            foreign_key: true
+            referenced_source: ignite_flow.documents
+            referenced_column: id
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: source('ignite_flow', 'documents')
+                field: id
+      - name: motivo_calidad
+        data_type: text
+        description: "Código invalid_extraction si la extracción es inválida o missing_required_fields si faltan datos obligatorios. Es nulo si supera los controles."
   - name: int_flow_factura_versiones
     config:
       meta:
         runtime_view: invoice_versions
       tags: [metadata]
-    description: "Maps each invoice extraction document to its original invoice document and identifies its current version."
+    description: "Una fila por documento de factura que identifica el documento original y la versión vigente según el número y el emisor normalizados."
     columns:
       - name: documento_version_id
-        data_tests: [unique, not_null]
+        data_type: uuid
+        description: "Identificador del documento que aporta esta versión de la factura."
+        config:
+          meta:
+            primary_key: true
+            foreign_key: true
+            referenced_source: ignite_flow.documents
+            referenced_column: id
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: source('ignite_flow', 'documents')
+                field: id
+      - name: documento_original_id
+        data_type: uuid
+        description: "Identificador del primer documento de la misma factura y emisor. Las identidades incompletas se mantienen separadas."
+        config:
+          meta:
+            foreign_key: true
+            referenced_source: ignite_flow.documents
+            referenced_column: id
+        data_tests:
+          - relationships:
+              arguments:
+                to: source('ignite_flow', 'documents')
+                field: id
+      - name: lote_original_id
+        data_type: uuid
+        description: "Identificador del lote en que se recibió el primer documento de la factura."
+        config:
+          meta:
+            foreign_key: true
+            referenced_source: ignite_flow.batches
+            referenced_column: id
+        data_tests:
+          - relationships:
+              arguments:
+                to: source('ignite_flow', 'batches')
+                field: id
+      - name: factura_original
+        data_type: text
+        description: "Número de factura tal como se extrajo del primer documento de la serie."
+      - name: extraido_en
+        data_type: timestamp with time zone
+        description: "Fecha y hora de la extracción en Ignite API o, si no está disponible, de su registro en Autopilot."
+      - name: es_version_vigente
+        data_type: boolean
+        description: "Indica qué versión tiene la extracción más reciente. En caso de empate se usan la fecha de recepción y el identificador del documento."
+      - name: extraction_revision
+        data_type: text
+        description: "Huella calculada a partir del identificador de Ignite API y las filas extraídas para detectar cambios después de la conciliación."
   - name: rpt_flow_factura_detalle
     config:
       tags: [business]
-    description: "Latest extraction lines for each supplier invoice, identified by its original document and batch."
+    description: "Una partida de la versión vigente de una factura, vinculada al documento y al lote originales."
     data_tests:
       - unique_combination:
           arguments:
             columns: [documento_id, renglon]
+    columns:
+      - name: documento_id
+        data_type: uuid
+        description: "Identificador del documento original de la factura, común a todas sus partidas."
+        config:
+          meta:
+            primary_key: true
+            foreign_key: true
+            referenced_model: rpt_flow_documentos
+            referenced_column: documento_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('rpt_flow_documentos')
+                field: documento_id
+      - name: lote_id
+        data_type: uuid
+        description: "Identificador del lote que recibió la factura original."
+        config:
+          meta:
+            foreign_key: true
+            referenced_model: stg_flow__lotes
+            referenced_column: lote_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('stg_flow__lotes')
+                field: lote_id
+      - name: factura
+        data_type: text
+        description: "Número leído en el documento original, conservado aunque cambie la versión vigente."
+      - name: renglon
+        data_type: bigint
+        description: "Posición de la partida en la extracción vigente, numerada desde 1."
+        config:
+          meta:
+            primary_key: true
+      - name: descripcion
+        data_type: text
+        description: "Texto extraído que identifica el bien o servicio de la partida."
+      - name: cantidad
+        data_type: text
+        description: "Cantidad de unidades leída en la partida, conservada como texto."
+      - name: precio_unitario
+        data_type: text
+        description: "Precio por unidad de la partida tal como se leyó en el documento."
+      - name: monto_individual
+        data_type: text
+        description: "Texto del campo Importe_Individual o, si no contiene un valor válido, de Importe_Total."
+      - name: moneda
+        data_type: text
+        description: "Código de la moneda identificada en el documento."
+      - name: documento_extraccion_id
+        data_type: uuid
+        description: "Identificador del documento vigente del que se obtuvieron los datos de la partida."
+        config:
+          meta:
+            foreign_key: true
+            referenced_model: int_flow_factura_versiones
+            referenced_column: documento_version_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('int_flow_factura_versiones')
+                field: documento_version_id
+      - name: ignite_extraction_id
+        data_type: uuid
+        description: "Identificador de la extracción en ignite.extractions. Permite enlazar el documento de Autopilot con el resultado de Ignite API."
+        config:
+          meta:
+            foreign_key: true
+            referenced_model: stg_ignite__extracciones
+            referenced_column: ignite_extraction_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('stg_ignite__extracciones')
+                field: ignite_extraction_id
+      - name: extraido_en
+        data_type: timestamp with time zone
+        description: "Fecha y hora de la extracción en Ignite API o, si no está disponible, de su registro en Autopilot."
+      - name: estado_negocio
+        data_type: text
+        description: "Estado de negocio derivado del motivo. Los códigos pending, conciliated, rejected y review indican pendiente, conciliado, rechazado y en revisión."
+      - name: motivo_estado_negocio
+        data_type: text
+        description: "Código que explica el estado de negocio según la vigencia de la extracción, su calidad y el resultado del cruce."
   - name: stg_flow__documentos
+    description: "Un archivo recibido por Autopilot con sus datos de recepción, tamaño y estado de procesamiento."
     config:
       tags: [business]
     columns:
       - name: documento_id
+        data_type: uuid
+        description: "Identificador del documento de Autopilot en ignite_flow.documents."
+        config:
+          meta:
+            primary_key: true
         data_tests: [unique, not_null]
+      - name: sha256
+        data_type: text
+        description: "Huella SHA-256 del contenido del archivo. Permite reconocer el mismo archivo aunque cambie de nombre."
+      - name: archivo
+        data_type: text
+        description: "Nombre del archivo registrado al recibir el documento."
+      - name: extension
+        data_type: text
+        description: "Extensión del nombre del archivo utilizada para clasificar su formato."
+      - name: categoria_medio
+        data_type: text
+        description: "Categoría del contenido del archivo, por ejemplo imagen o documento."
+      - name: mime_type
+        data_type: text
+        description: "Tipo MIME que identifica el formato del archivo recibido."
+      - name: size_bytes
+        data_type: bigint
+        description: "Tamaño del archivo en bytes."
+      - name: peso_mb
+        data_type: numeric(12,3)
+        description: "Tamaño en MiB, calculado como bytes divididos entre 1 048 576 y redondeado a tres decimales."
+      - name: origen
+        data_type: text
+        description: "Canal de recepción del contenido, como correo, chat, carpeta, carga manual o Ignite API."
+      - name: producto
+        data_type: text
+        description: "Producto que originó el registro. Los códigos son autopilot, chat y api."
+      - name: mensaje_id
+        data_type: uuid
+        description: "Identificador interno del correo en ignite_flow.inbound_messages, si el archivo llegó por correo."
+        config:
+          meta:
+            foreign_key: true
+            referenced_model: stg_flow__mensajes
+            referenced_column: mensaje_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('stg_flow__mensajes')
+                field: mensaje_id
+      - name: lote_id
+        data_type: uuid
+        description: "Identificador del lote de recepción en ignite_flow.batches."
+        config:
+          meta:
+            foreign_key: true
+            referenced_model: stg_flow__lotes
+            referenced_column: lote_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('stg_flow__lotes')
+                field: lote_id
       - name: estado
+        data_type: text
+        description: "Estado técnico del documento. Puede ser received, rejected, extracted, failed o reconciled."
         data_tests:
           - accepted_values:
               arguments:
                 values: ["received", "rejected", "extracted", "failed", "reconciled"]
+      - name: motivo_rechazo
+        data_type: text
+        description: "Motivo registrado cuando se rechaza el elemento, como duplicidad, archivo dañado o formato no admitido."
+      - name: veces_recibido
+        data_type: integer
+        description: "Número de veces que se recibió el mismo contenido, incluida la primera recepción."
+      - name: recibido_en
+        data_type: timestamp with time zone
+        description: "Fecha y hora en que se registró por primera vez el archivo."
+      - name: ultima_recepcion
+        data_type: timestamp with time zone
+        description: "Fecha y hora de la recepción más reciente de este contenido."
+      - name: actualizado_en
+        data_type: timestamp with time zone
+        description: "Fecha y hora de la última modificación del registro del documento."
   - name: stg_flow__extracciones
+    description: "Una extracción de Autopilot por documento, con los campos de negocio y el vínculo a Ignite API."
     config:
       tags: [business]
     columns:
       - name: extraccion_id
+        data_type: uuid
+        description: "Identificador interno de la extracción en Autopilot, distinto del asignado por Ignite API."
+        config:
+          meta:
+            primary_key: true
         data_tests: [unique, not_null]
       - name: documento_id
-        data_tests: [unique, not_null]
+        data_type: uuid
+        description: "Identificador del documento de Autopilot en ignite_flow.documents."
+        config:
+          meta:
+            foreign_key: true
+            referenced_model: stg_flow__documentos
+            referenced_column: documento_id
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_flow__documentos')
+                field: documento_id
+      - name: ignite_extraction_id
+        data_type: uuid
+        description: "Identificador de la extracción en ignite.extractions. Permite enlazar el documento de Autopilot con el resultado de Ignite API."
+        config:
+          meta:
+            foreign_key: true
+            referenced_model: stg_ignite__extracciones
+            referenced_column: ignite_extraction_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('stg_ignite__extracciones')
+                field: ignite_extraction_id
+      - name: plantilla
+        data_type: text
+        description: "Plantilla usada para interpretar los campos del documento."
+      - name: tipo_documento
+        data_type: text
+        description: "Tipo de documento que determina las reglas de validación, por ejemplo factura, comprobante de pago o estado de cuenta."
+      - name: monto
+        data_type: numeric(18,2)
+        description: "Importe extraído del documento en la moneda indicada. Un valor nulo indica que no se determinó el importe."
+      - name: moneda
+        data_type: text
+        description: "Código de la moneda identificada en el documento."
+      - name: fecha_documento
+        data_type: date
+        description: "Fecha de negocio leída en el documento, como la emisión de una factura o la fecha de un pago."
+      - name: contraparte
+        data_type: text
+        description: "Nombre de la contraparte identificada en el documento, como el emisor de la factura."
+      - name: numero_documento
+        data_type: text
+        description: "Número del documento leído en la extracción, antes de normalizarlo para comparar versiones."
+      - name: via
+        data_type: text
+        description: "Método o servicio por el que se obtuvo la extracción."
+      - name: insights
+        data_type: jsonb
+        description: "Información complementaria en JSON obtenida durante el análisis del documento."
+      - name: extraido_en
+        data_type: timestamp with time zone
+        description: "Fecha y hora de registro de la extracción en Autopilot."
   - name: stg_flow__mensajes
+    description: "Un correo recibido con sus identificadores, remitente, lote y decisión de admisión."
     config:
       tags: [metadata]
     columns:
       - name: mensaje_id
+        data_type: uuid
+        description: "Identificador interno del correo en Autopilot, distinto del encabezado Message-ID."
+        config:
+          meta:
+            primary_key: true
         data_tests: [unique, not_null]
       - name: message_id
+        data_type: text
+        description: "Identificador del encabezado Message-ID del correo usado para reconocer mensajes repetidos."
         data_tests: [unique, not_null]
+      - name: remitente
+        data_type: text
+        description: "Dirección o nombre del remitente del correo recibido."
+      - name: asunto
+        data_type: text
+        description: "Asunto del mensaje recibido."
+      - name: recibido_en
+        data_type: timestamp with time zone
+        description: "Fecha y hora de recepción del correo."
+      - name: estado
+        data_type: text
+        description: "Decisión de admisión del correo. El valor accepted indica aceptación y rejected indica rechazo."
+      - name: motivo_rechazo
+        data_type: text
+        description: "Motivo registrado cuando se rechaza el elemento, como duplicidad, archivo dañado o formato no admitido."
+      - name: lote_id
+        data_type: uuid
+        description: "Identificador del lote de recepción en ignite_flow.batches."
+        config:
+          meta:
+            foreign_key: true
+            referenced_model: stg_flow__lotes
+            referenced_column: lote_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('stg_flow__lotes')
+                field: lote_id
   - name: stg_flow__lotes
+    description: "Un lote de recepción con su procedencia, producto, estado y fechas de apertura y cierre."
     config:
       tags: [metadata]
     columns:
       - name: lote_id
+        data_type: uuid
+        description: "Identificador del lote de recepción en ignite_flow.batches."
+        config:
+          meta:
+            primary_key: true
         data_tests: [unique, not_null]
+      - name: origen
+        data_type: text
+        description: "Canal de recepción del contenido, como correo, chat, carpeta, carga manual o Ignite API."
+      - name: producto
+        data_type: text
+        description: "Producto que originó el registro. Los códigos son autopilot, chat y api."
+      - name: etiqueta
+        data_type: text
+        description: "Nombre visible del lote para identificarlo en el historial."
+      - name: estado
+        data_type: text
+        description: "Estado del lote. Los códigos open, processed y reconciled indican abierto, procesado y conciliado."
+      - name: creado_en
+        data_type: timestamp with time zone
+        description: "Fecha y hora de apertura del lote."
+      - name: cerrado_en
+        data_type: timestamp with time zone
+        description: "Fecha y hora de cierre del lote. Es nula mientras continúa abierto."
   - name: stg_flow__cruces
+    description: "Un resultado de conciliación de una ejecución operativa. Incluye resultados históricos y marca los de la última fecha de inicio."
     config:
       tags: [business]
     columns:
       - name: cruce_id
+        data_type: uuid
+        description: "Identificador de un resultado individual dentro de la conciliación."
+        config:
+          meta:
+            primary_key: true
         data_tests: [unique, not_null]
+      - name: corrida_id
+        data_type: uuid
+        description: "Identificador de la ejecución de conciliación en ignite_flow.reconciliation_runs."
+        config:
+          meta:
+            foreign_key: true
+            referenced_source: ignite_flow.reconciliation_runs
+            referenced_column: id
+        data_tests:
+          - relationships:
+              arguments:
+                to: source('ignite_flow', 'reconciliation_runs')
+                field: id
+      - name: conciliado_en
+        data_type: timestamp with time zone
+        description: "Fecha y hora de inicio de la ejecución de conciliación."
+      - name: reporte_excel
+        data_type: text
+        description: "Ruta del informe de conciliación generado para esta ejecución, si existe."
+      - name: es_ultima_corrida
+        data_type: boolean
+        description: "Indica si la ejecución comparte la fecha y hora de inicio más reciente entre los cruces operativos."
+      - name: resultado
+        data_type: text
+        description: "Código del resultado asignado a la factura o al pago por el motor de conciliación."
+      - name: puntaje
+        data_type: integer
+        description: "Puntaje de coincidencia calculado a partir de la evidencia disponible para el cruce."
+      - name: factura
+        data_type: text
+        description: "Número de la factura evaluada en el cruce, si se conoce."
+      - name: total_factura
+        data_type: numeric(18,2)
+        description: "Importe total de la factura considerada en el cruce."
+      - name: monto_pago
+        data_type: numeric(18,2)
+        description: "Importe del pago evaluado en la conciliación."
+      - name: referencia_pago
+        data_type: text
+        description: "Referencia bancaria o de origen utilizada para identificar el pago."
+      - name: motivos
+        data_type: text
+        description: "Explicación de los indicios y reglas que determinaron el resultado de la conciliación."
+      - name: documento_factura_id
+        data_type: uuid
+        description: "Identificador del documento de factura que se evaluó, si procede de un archivo."
+        config:
+          meta:
+            foreign_key: true
+            referenced_model: stg_flow__documentos
+            referenced_column: documento_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('stg_flow__documentos')
+                field: documento_id
+      - name: documento_pago_id
+        data_type: uuid
+        description: "Identificador del documento que aporta el pago, cuando existe un comprobante o estado de cuenta."
+        config:
+          meta:
+            foreign_key: true
+            referenced_model: stg_flow__documentos
+            referenced_column: documento_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('stg_flow__documentos')
+                field: documento_id
+      - name: fuente_factura_id
+        data_type: uuid
+        description: "Identificador de la fuente configurada de la que se obtuvo la factura."
+        config:
+          meta:
+            foreign_key: true
+            referenced_model: stg_flow__fuentes
+            referenced_column: fuente_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('stg_flow__fuentes')
+                field: fuente_id
+      - name: fuente_pago_id
+        data_type: uuid
+        description: "Identificador de la fuente configurada de la que se obtuvo el pago."
+        config:
+          meta:
+            foreign_key: true
+            referenced_model: stg_flow__fuentes
+            referenced_column: fuente_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('stg_flow__fuentes')
+                field: fuente_id
   - name: stg_flow__fuentes
+    description: "Una fuente de conciliación con su ubicación, función y disponibilidad."
     config:
       tags: [metadata]
     columns:
       - name: fuente_id
+        data_type: uuid
+        description: "Identificador único de la fuente configurada en Autopilot."
+        config:
+          meta:
+            primary_key: true
         data_tests: [unique, not_null]
+      - name: tipo
+        data_type: text
+        description: "Tipo de conexión a la fuente. Puede ser excel, folder o database."
+      - name: ubicacion
+        data_type: text
+        description: "Ubicación configurada para consultar la fuente, como una ruta de archivo o una referencia de base de datos."
+      - name: etiqueta
+        data_type: text
+        description: "Nombre visible de la fuente en los informes y la configuración."
+      - name: rol
+        data_type: text
+        description: "Función de la fuente. El código invoices aporta facturas y payments aporta pagos."
+      - name: activa
+        data_type: boolean
+        description: "Indica si la fuente está habilitada para usarse en la conciliación."
   - name: stg_ignite__extracciones
+    description: "Metadatos de una extracción de Ignite API para relacionar el procesamiento externo con el documento de Autopilot."
     config:
       tags: [business]
     columns:
       - name: ignite_extraction_id
+        data_type: uuid
+        description: "Identificador único de la extracción original asignado por Ignite API."
+        config:
+          meta:
+            primary_key: true
         data_tests: [unique, not_null]
+      - name: procesado_en
+        data_type: timestamp with time zone
+        description: "Fecha y hora en que Ignite API registró el procesamiento del archivo."
+      - name: plantilla_ignite
+        data_type: text
+        description: "Nombre de la plantilla que Ignite API aplicó al archivo."
+      - name: tipo_archivo
+        data_type: text
+        description: "Formato del archivo procesado por Ignite API."
+      - name: file_size_bytes
+        data_type: bigint
+        description: "Tamaño en bytes del archivo procesado por Ignite API."
+      - name: llm_provider
+        data_type: text
+        description: "Proveedor del modelo de lenguaje que intervino en la extracción."
+      - name: modelo
+        data_type: text
+        description: "Nombre del modelo empleado por Ignite API para la extracción."
+      - name: duracion_segundos
+        data_type: double precision
+        description: "Tiempo de procesamiento de la extracción en segundos."
+      - name: total_tokens
+        data_type: integer
+        description: "Total de tokens informado por Ignite API para esta extracción."
   - name: stg_flow__estadisticas
     config:
       tags: [metadata]
-    description: "One row per Ignite API / Gemini call made for a flow document."
+    description: "Una llamada de procesamiento de un documento con sus métricas de tiempo y tokens."
     columns:
       - name: estadistica_id
+        data_type: uuid
+        description: "Identificador de una llamada de procesamiento del documento."
+        config:
+          meta:
+            primary_key: true
         data_tests: [unique, not_null]
+      - name: documento_id
+        data_type: uuid
+        description: "Identificador del documento de Autopilot en ignite_flow.documents."
+        config:
+          meta:
+            foreign_key: true
+            referenced_model: stg_flow__documentos
+            referenced_column: documento_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('stg_flow__documentos')
+                field: documento_id
+      - name: producto
+        data_type: text
+        description: "Producto que originó el registro. Los códigos son autopilot, chat y api."
+      - name: paso
+        data_type: text
+        description: "Etapa del procesamiento del documento en la que se efectuó la llamada."
+      - name: servicio
+        data_type: text
+        description: "Servicio invocado para procesar el documento."
+      - name: proveedor
+        data_type: text
+        description: "Proveedor tecnológico que atendió la llamada al servicio."
+      - name: modelo
+        data_type: text
+        description: "Nombre del modelo utilizado en esta llamada, si corresponde."
       - name: estado
+        data_type: text
+        description: "Resultado técnico de la llamada. El código ok indica éxito y error indica fallo."
         data_tests:
           - accepted_values:
               arguments:
                 values: ["ok", "error"]
+      - name: tokens_entrada
+        data_type: integer
+        description: "Cantidad de tokens de entrada registrados en la llamada."
+      - name: tokens_salida
+        data_type: integer
+        description: "Cantidad de tokens generados como respuesta a la llamada."
+      - name: tokens_total
+        data_type: integer
+        description: "Total de tokens informado para la llamada de procesamiento."
+      - name: duracion_ms
+        data_type: integer
+        description: "Tiempo total transcurrido durante la llamada, en milisegundos."
+      - name: duracion_servicio_ms
+        data_type: integer
+        description: "Duración en milisegundos informada por el servicio, si está disponible."
+      - name: error
+        data_type: text
+        description: "Detalle del fallo técnico registrado en la llamada, si ocurrió."
+      - name: registrado_en
+        data_type: timestamp with time zone
+        description: "Fecha y hora de registro de las métricas de la llamada."
+      - name: dia
+        data_type: date
+        description: "Día calendario obtenido de la fecha de registro de la llamada en la zona horaria de la sesión."
 
   - name: rpt_flow_estadisticas
     config:
       tags: [metadata]
-    description: "Processing statistics per day, service, provider, model and step: calls, errors, tokens in/out/total, durations."
+    description: "Métricas de procesamiento por día, servicio, proveedor, modelo y paso del flujo."
     data_tests:
       - unique_combination:
           arguments:
             columns: [dia, servicio, proveedor, modelo, paso]
     columns:
+      - name: dia
+        data_type: date
+        description: "Día calendario obtenido de la fecha de registro de la llamada en la zona horaria de la sesión."
+        config:
+          meta:
+            primary_key: true
+      - name: servicio
+        data_type: text
+        description: "Servicio invocado para procesar el documento."
+        config:
+          meta:
+            primary_key: true
+      - name: proveedor
+        data_type: text
+        description: "Proveedor tecnológico que atendió la llamada al servicio."
+        config:
+          meta:
+            primary_key: true
+      - name: modelo
+        data_type: text
+        description: "Nombre del modelo utilizado en esta llamada, si corresponde."
+        config:
+          meta:
+            primary_key: true
+      - name: paso
+        data_type: text
+        description: "Etapa del procesamiento del documento en la que se efectuó la llamada."
+        config:
+          meta:
+            primary_key: true
       - name: llamadas
+        data_type: bigint
+        description: "Cantidad de llamadas de procesamiento, incluidas las que fallaron."
         data_tests: [not_null]
+      - name: errores
+        data_type: bigint
+        description: "Cantidad de llamadas cuyo estado técnico es error."
+      - name: documentos
+        data_type: bigint
+        description: "Número de documentos distintos procesados en el grupo, aunque tengan varias llamadas."
+      - name: tokens_entrada
+        data_type: bigint
+        description: "Suma de tokens de entrada registrados en las llamadas incluidas."
+      - name: tokens_salida
+        data_type: bigint
+        description: "Suma de tokens de respuesta registrados en las llamadas incluidas."
+      - name: tokens_total
+        data_type: bigint
+        description: "Suma del consumo total de tokens informado para las llamadas incluidas."
+      - name: duracion_promedio_ms
+        data_type: numeric
+        description: "Duración media de las llamadas en milisegundos, redondeada al entero más cercano."
+      - name: duracion_p95_ms
+        data_type: numeric
+        description: "Percentil 95 de la duración de las llamadas en milisegundos, calculado por interpolación y redondeado al entero."
+      - name: duracion_maxima_ms
+        data_type: integer
+        description: "Duración de la llamada más larga del grupo, en milisegundos."
+      - name: duracion_total_s
+        data_type: numeric
+        description: "Suma de las duraciones de las llamadas en segundos, redondeada a un decimal."
+      - name: duracion_servicio_promedio_ms
+        data_type: numeric
+        description: "Promedio en milisegundos de las duraciones informadas por el servicio, excluidos los valores nulos."
   - name: rpt_flow_archivos
     config:
       tags: [metadata]
-    description: "Every received file: metadata (extension, media category, size in MB, SHA-256), repeats avoided and processing cost."
+    description: "Un archivo único con el número de recepciones y los recursos consumidos por todas sus llamadas de procesamiento."
     columns:
-      - name: documento_id
-        data_tests: [unique, not_null]
-      - name: sha256
-        data_tests: [unique, not_null]
+      - name: archivo
+        data_type: text
+        description: "Nombre del archivo registrado al recibir el documento."
+      - name: extension
+        data_type: text
+        description: "Extensión del nombre del archivo utilizada para clasificar su formato."
       - name: categoria_medio
+        data_type: text
+        description: "Categoría del contenido del archivo, por ejemplo imagen o documento."
         data_tests:
           - accepted_values:
               arguments:
                 values: ["image", "video", "audio", "pdf", "office", "spreadsheet", "text", "other"]
+      - name: mime_type
+        data_type: text
+        description: "Tipo MIME que identifica el formato del archivo recibido."
+      - name: peso_mb
+        data_type: numeric(12,3)
+        description: "Tamaño en MiB, calculado como bytes divididos entre 1 048 576 y redondeado a tres decimales."
+      - name: size_bytes
+        data_type: bigint
+        description: "Tamaño del archivo en bytes."
+      - name: sha256
+        data_type: text
+        description: "Huella SHA-256 del contenido del archivo. Permite reconocer el mismo archivo aunque cambie de nombre."
+        data_tests: [unique, not_null]
+      - name: origen
+        data_type: text
+        description: "Canal de recepción del contenido, como correo, chat, carpeta, carga manual o Ignite API."
+      - name: producto
+        data_type: text
+        description: "Producto que originó el registro. Los códigos son autopilot, chat y api."
+      - name: estado
+        data_type: text
+        description: "Estado técnico del documento. Puede ser received, rejected, extracted, failed o reconciled."
+      - name: motivo_rechazo
+        data_type: text
+        description: "Motivo registrado cuando se rechaza el elemento, como duplicidad, archivo dañado o formato no admitido."
+      - name: veces_recibido
+        data_type: integer
+        description: "Número de veces que se recibió el mismo contenido, incluida la primera recepción."
+      - name: duplicados_evitados
+        data_type: integer
+        description: "Recepciones adicionales del mismo contenido, calculadas como el total de recepciones menos la primera."
+      - name: primera_recepcion
+        data_type: timestamp with time zone
+        description: "Fecha y hora en que se registró por primera vez el archivo."
+      - name: ultima_recepcion
+        data_type: timestamp with time zone
+        description: "Fecha y hora de la recepción más reciente de este contenido."
+      - name: llamadas
+        data_type: bigint
+        description: "Cantidad de llamadas de procesamiento, incluidas las que fallaron."
+      - name: errores
+        data_type: bigint
+        description: "Cantidad de llamadas cuyo estado técnico es error."
+      - name: tokens_entrada
+        data_type: bigint
+        description: "Suma de tokens de entrada registrados en las llamadas incluidas."
+      - name: tokens_salida
+        data_type: bigint
+        description: "Suma de tokens de respuesta registrados en las llamadas incluidas."
+      - name: tokens_total
+        data_type: bigint
+        description: "Suma del consumo total de tokens informado para las llamadas incluidas."
+      - name: duracion_total_ms
+        data_type: bigint
+        description: "Suma de la duración de todas las llamadas del archivo, en milisegundos."
+      - name: servicios
+        data_type: text
+        description: "Nombres de los servicios utilizados para el archivo, sin repeticiones y separados por comas."
+      - name: modelos
+        data_type: text
+        description: "Nombres de los modelos utilizados para el archivo, sin valores vacíos ni repeticiones."
+      - name: documento_id
+        data_type: uuid
+        description: "Identificador del documento de Autopilot en ignite_flow.documents."
+        config:
+          meta:
+            primary_key: true
+            foreign_key: true
+            referenced_model: stg_flow__documentos
+            referenced_column: documento_id
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_flow__documentos')
+                field: documento_id
 
   - name: rpt_flow_documentos
     config:
       tags: [business]
-    description: "Flow documents with the latest invoice extraction under the original intake document."
+    description: "Un documento original con sus datos de recepción y estado de negocio. Para las facturas usa la extracción vigente y omite las versiones posteriores como filas independientes."
     columns:
       - name: documento_id
-        data_tests: [unique, not_null]
+        data_type: uuid
+        description: "Identificador del documento de Autopilot en ignite_flow.documents."
+        config:
+          meta:
+            primary_key: true
+            foreign_key: true
+            referenced_model: stg_flow__documentos
+            referenced_column: documento_id
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_flow__documentos')
+                field: documento_id
+      - name: archivo
+        data_type: text
+        description: "Nombre del archivo registrado al recibir el documento."
+      - name: origen
+        data_type: text
+        description: "Canal de recepción del contenido, como correo, chat, carpeta, carga manual o Ignite API."
+      - name: producto
+        data_type: text
+        description: "Producto que originó el registro. Los códigos son autopilot, chat y api."
+      - name: estado
+        data_type: text
+        description: "Estado técnico del documento. Puede ser received, rejected, extracted, failed o reconciled."
+      - name: motivo_rechazo
+        data_type: text
+        description: "Motivo registrado cuando se rechaza el elemento, como duplicidad, archivo dañado o formato no admitido."
+      - name: recibido_en
+        data_type: timestamp with time zone
+        description: "Fecha y hora en que se registró por primera vez el archivo."
+      - name: remitente
+        data_type: text
+        description: "Dirección o nombre del remitente del correo recibido."
+      - name: asunto
+        data_type: text
+        description: "Asunto del mensaje recibido."
+      - name: lote
+        data_type: text
+        description: "Nombre visible del lote para identificarlo en el historial."
+      - name: tipo_documento
+        data_type: text
+        description: "Tipo de documento que determina las reglas de validación, por ejemplo factura, comprobante de pago o estado de cuenta."
+      - name: numero_documento
+        data_type: text
+        description: "Número original de la factura o, si no está disponible, número leído en la extracción asociada."
+      - name: contraparte
+        data_type: text
+        description: "Nombre de la contraparte identificada en el documento, como el emisor de la factura."
+      - name: monto
+        data_type: numeric(18,2)
+        description: "Importe extraído del documento en la moneda indicada. Un valor nulo indica que no se determinó el importe."
+      - name: moneda
+        data_type: text
+        description: "Código de la moneda identificada en el documento."
+      - name: fecha_documento
+        data_type: date
+        description: "Fecha de negocio leída en el documento, como la emisión de una factura o la fecha de un pago."
+      - name: via
+        data_type: text
+        description: "Método o servicio por el que se obtuvo la extracción."
+      - name: en_rag_ignite
+        data_type: boolean
+        description: "Indica si la extracción asociada tiene un identificador de Ignite API."
+      - name: procesado_por_ignite_en
+        data_type: timestamp with time zone
+        description: "Fecha y hora en que Ignite API registró el procesamiento del archivo."
+      - name: modelo_ignite
+        data_type: text
+        description: "Nombre del modelo empleado por Ignite API para la extracción."
+      - name: motivo_estado_negocio
+        data_type: text
+        description: "Motivo determinado por el rechazo del archivo, la calidad de la extracción o el último cruce. Sin resultado se usa awaiting_processing."
       - name: estado_negocio
+        data_type: text
+        description: "Estado de negocio derivado del motivo. Los códigos pending, conciliated, rejected y review indican pendiente, conciliado, rechazado y en revisión."
         data_tests:
           - not_null
           - accepted_values:
@@ -215,39 +1179,245 @@ models:
   - name: rpt_flow_cruce_erp
     config:
       tags: [business]
-    description: "Latest completed reconciliation per affected invoice or payment, including items from earlier runs."
+    description: "Resultados vigentes de la ejecución operativa más reciente con informe listo para cada factura o pago. Considera la versión y la calidad de la extracción."
     columns:
-      - name: cruce_id
-        data_tests: [unique, not_null]
+      - name: conciliado_en
+        data_type: timestamp with time zone
+        description: "Fecha y hora de inicio de la ejecución de conciliación."
       - name: resultado
+        data_type: bpchar
+        description: "Etiqueta del resultado del cruce en el idioma configurado para el informe."
         data_tests: [not_null]
+      - name: resultado_codigo
+        data_type: text
+        description: "Código del resultado asignado a la factura o al pago por el motor de conciliación."
+      - name: puntaje
+        data_type: integer
+        description: "Puntaje de coincidencia calculado a partir de la evidencia disponible para el cruce."
+      - name: factura
+        data_type: text
+        description: "Número de la factura original o, en su ausencia, el número registrado en el cruce."
+      - name: total_factura
+        data_type: numeric(18,2)
+        description: "Importe total de la factura considerada en el cruce."
+      - name: monto_pago
+        data_type: numeric(18,2)
+        description: "Importe del pago evaluado en la conciliación."
+      - name: referencia_pago
+        data_type: text
+        description: "Referencia bancaria o de origen utilizada para identificar el pago."
+      - name: motivos
+        data_type: text
+        description: "Explicación de los indicios y reglas que determinaron el resultado de la conciliación."
+      - name: factura_extraida
+        data_type: text
+        description: "Nombre del archivo original del que procede la factura, si existe."
+      - name: pago_extraido
+        data_type: text
+        description: "Nombre del archivo del que procede el pago, si existe."
+      - name: fuente_factura
+        data_type: text
+        description: "Etiqueta de la fuente de facturas utilizada en el cruce."
+      - name: fuente_pago
+        data_type: text
+        description: "Etiqueta de la fuente de pagos utilizada en el cruce."
+      - name: reporte_excel
+        data_type: text
+        description: "Ruta del informe de conciliación generado para esta ejecución, si existe."
+      - name: cruce_id
+        data_type: uuid
+        description: "Identificador de un resultado individual dentro de la conciliación."
+        config:
+          meta:
+            primary_key: true
+            foreign_key: true
+            referenced_model: stg_flow__cruces
+            referenced_column: cruce_id
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_flow__cruces')
+                field: cruce_id
+      - name: documento_factura_id
+        data_type: uuid
+        description: "Identificador del documento original de la factura, aun si el cruce se hizo con una versión posterior."
+        config:
+          meta:
+            foreign_key: true
+            referenced_model: stg_flow__documentos
+            referenced_column: documento_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('stg_flow__documentos')
+                field: documento_id
+      - name: documento_pago_id
+        data_type: uuid
+        description: "Identificador del documento que aporta el pago, cuando existe un comprobante o estado de cuenta."
+        config:
+          meta:
+            foreign_key: true
+            referenced_model: stg_flow__documentos
+            referenced_column: documento_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('stg_flow__documentos')
+                field: documento_id
+      - name: corrida_id
+        data_type: uuid
+        description: "Identificador de la ejecución de conciliación en ignite_flow.reconciliation_runs."
+        config:
+          meta:
+            foreign_key: true
+            referenced_model: rpt_flow_resumen_historico
+            referenced_column: corrida_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('rpt_flow_resumen_historico')
+                field: corrida_id
       - name: estado_negocio
+        data_type: text
+        description: "Estado de negocio derivado del motivo. Los códigos pending, conciliated, rejected y review indican pendiente, conciliado, rechazado y en revisión."
         data_tests:
           - not_null
           - accepted_values:
               arguments:
                 values: ['pending', 'conciliated', 'review', 'rejected']
+      - name: motivo_estado_negocio
+        data_type: text
+        description: "Código que explica el estado de negocio según la vigencia de la extracción, su calidad y el resultado del cruce."
   - name: rpt_flow_lotes
     config:
       tags: [metadata]
-    description: "Each batch with its mail, documents, rejections and reasons (what Ignite Chat reports)."
+    description: "Un lote de recepción con recuentos independientes de correos y documentos, incluso si el lote está vacío."
     columns:
       - name: lote_id
-        data_tests: [unique, not_null]
+        data_type: uuid
+        description: "Identificador del lote de recepción en ignite_flow.batches."
+        config:
+          meta:
+            primary_key: true
+            foreign_key: true
+            referenced_model: stg_flow__lotes
+            referenced_column: lote_id
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_flow__lotes')
+                field: lote_id
+      - name: etiqueta
+        data_type: text
+        description: "Nombre visible del lote para identificarlo en el historial."
+      - name: origen
+        data_type: text
+        description: "Canal de recepción del contenido, como correo, chat, carpeta, carga manual o Ignite API."
+      - name: producto
+        data_type: text
+        description: "Producto que originó el registro. Los códigos son autopilot, chat y api."
+      - name: estado
+        data_type: text
+        description: "Estado del lote. Los códigos open, processed y reconciled indican abierto, procesado y conciliado."
+      - name: creado_en
+        data_type: timestamp with time zone
+        description: "Fecha y hora de apertura del lote."
+      - name: correos
+        data_type: bigint
+        description: "Número de correos recibidos en el lote, incluidos los rechazados."
+      - name: correos_rechazados
+        data_type: bigint
+        description: "Correos del lote cuyo estado es rejected."
+      - name: motivos_rechazo
+        data_type: text
+        description: "Motivos distintos del rechazo de correos del lote, separados por comas."
+      - name: documentos
+        data_type: bigint
+        description: "Número total de documentos asociados al lote, cualquiera que sea su estado."
+      - name: extraidos
+        data_type: bigint
+        description: "Documentos cuyo estado actual es extracted."
+      - name: conciliados
+        data_type: bigint
+        description: "Documentos cuyo estado actual es reconciled."
+      - name: documentos_rechazados
+        data_type: bigint
+        description: "Documentos cuyo estado actual es rejected."
+      - name: con_error
+        data_type: bigint
+        description: "Documentos cuyo procesamiento terminó con el estado failed."
   - name: rpt_flow_duplicados_confirmados
     config:
       tags: [business]
-    description: "Duplicate settlement evidence and the completed runs affected by each finding."
+    description: "Una identidad de factura o pago presente en más de un cruce confirmado sin reemplazo, con las ejecuciones operativas afectadas."
     data_tests:
       - unique_combination:
           arguments:
             columns: [item_type, identity]
+    columns:
+      - name: item_type
+        data_type: text
+        description: "Tipo de evidencia repetida, como identidad de factura o pago, documento de factura, clave fiscal o comprobante de pago."
+        config:
+          meta:
+            primary_key: true
+      - name: identity
+        data_type: text
+        description: "Clave repetida dentro del tipo de evidencia indicado. Se interpreta junto con item_type."
+        config:
+          meta:
+            primary_key: true
+      - name: matches
+        data_type: bigint
+        description: "Número de cruces confirmados que comparten la clave, incluso dentro de una misma ejecución."
+      - name: run_ids
+        data_type: uuid[]
+        description: "Lista ordenada y sin repeticiones de las ejecuciones afectadas por la coincidencia duplicada."
   - name: rpt_flow_lotes_publicables
     config:
       meta:
         runtime_view: publishable_runs
       tags: [metadata]
-    description: "Completed runs eligible for the Azure SQL mirror after the duplicate control."
+    description: "Una ejecución operativa pendiente de publicación en Azure SQL, con informe listo, sin duplicados confirmados ni reemplazos pendientes de informe."
     columns:
       - name: run_id
-        data_tests: [unique, not_null]
+        data_type: text
+        description: "Identificador en texto de la ejecución lista para su publicación en Azure SQL."
+        config:
+          meta:
+            primary_key: true
+            foreign_key: true
+            referenced_source: ignite_flow.reconciliation_runs
+            referenced_column: id
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: source('ignite_flow', 'reconciliation_runs')
+                field: cast(id as text)
+      - name: finished_at
+        data_type: timestamp with time zone
+        description: "Fecha y hora de finalización de la ejecución, si ha concluido."
+      - name: matched
+        data_type: integer
+        description: "Cantidad de coincidencias confirmadas que registró la ejecución."
+      - name: review
+        data_type: integer
+        description: "Cantidad de resultados que requieren revisión según el cierre de la ejecución."
+      - name: pending
+        data_type: integer
+        description: "Cantidad de facturas pendientes de pago al finalizar la ejecución."
+      - name: unidentified
+        data_type: integer
+        description: "Cantidad de pagos sin factura identificada al finalizar la ejecución."
+      - name: outcomes
+        data_type: jsonb
+        description: "Arreglo JSON ordenado por identificador de cruce con importes, resultado y correcciones. Es un arreglo vacío si no hay cruces."
+      - name: mirror_version
+        data_type: bigint
+        description: "Número de versión de los datos que se publican en Azure SQL. Permite detectar cambios durante la publicación."

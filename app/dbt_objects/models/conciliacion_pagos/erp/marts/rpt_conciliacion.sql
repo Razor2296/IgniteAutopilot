@@ -1,3 +1,8 @@
+{{ config(
+    materialized='view',
+    alias='rpt_conciliacion'
+) }}
+
 -- The reconciliation report: each invoice (matched, to review, overdue or pending) and each outgoing movement without an
 -- invoice (unidentified payment or bank charge). resultado_codigo is stable (filters use it); resultado and criterio are
 -- English unless the project runs with report_language: es. Keys: factura_id (one row per invoice) and movimiento_id

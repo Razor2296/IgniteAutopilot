@@ -1,3 +1,8 @@
+{{ config(
+    materialized='view',
+    alias='rpt_flow_aprobaciones'
+) }}
+
 -- One row per live human proposal. Technical waits and practice runs use separate paths.
 select
     r.id as corrida_id,

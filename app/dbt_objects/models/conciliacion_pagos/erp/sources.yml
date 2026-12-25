@@ -2,26 +2,67 @@ version: 2
 
 sources:
   - name: erp
-    description: "Cuentas por pagar del ERP (SQL Server local, base IgniteConciliacion, esquema ap). Las escriben los procedimientos ap.usp_*."
+    description: "Cuentas por pagar en SQL Server. Los procedimientos ap.usp_* mantienen las tablas del esquema ap de IgniteConciliacion."
     database: IgniteConciliacion
     schema: ap
     tables:
       - name: proveedores
-        description: "Proveedores, únicos por RUC."
+        description: "Un registro por proveedor del ERP, identificado fiscalmente por su RUC."
         columns:
           - name: proveedor_id
+            data_type: int
+            description: "Identificador del proveedor en el ERP. Permite relacionar sus facturas con el registro de proveedores."
+            config:
+              meta:
+                primary_key: true
             data_tests: [unique, not_null]
           - name: ruc
+            data_type: char(11)
+            description: "Registro Único de Contribuyentes del proveedor. Se conserva como texto de 11 dígitos."
             data_tests: [unique, not_null]
+          - name: razon_social
+            data_type: nvarchar(200)
+            description: "Nombre legal del proveedor registrado en el ERP."
+          - name: email
+            data_type: nvarchar(200)
+            description: "Dirección de correo de contacto del proveedor."
+          - name: banco
+            data_type: nvarchar(60)
+            description: "Banco en el que el proveedor mantiene su cuenta de cobro."
+          - name: cuenta_bancaria
+            data_type: nvarchar(40)
+            description: "Número de la cuenta del proveedor a la que se pueden dirigir los pagos."
+          - name: activo
+            data_type: bit
+            description: "Indica si el proveedor está habilitado en el ERP."
+          - name: creado_en
+            data_type: datetime2(0)
+            description: "Fecha y hora en que el ERP registró al proveedor."
       - name: cuentas_bancarias
-        description: "Cuentas bancarias propias desde donde se paga."
+        description: "Una cuenta bancaria propia por número de cuenta, con su banco, moneda y titular."
         columns:
           - name: cuenta_id
+            data_type: int
+            description: "Identificador de la cuenta bancaria propia en el ERP."
+            config:
+              meta:
+                primary_key: true
             data_tests: [unique, not_null]
+          - name: banco
+            data_type: nvarchar(60)
+            description: "Entidad financiera que administra la cuenta propia."
           - name: numero_cuenta
+            data_type: nvarchar(40)
+            description: "Número de la cuenta bancaria propia, incluidos los ceros iniciales."
             data_tests: [unique, not_null]
+          - name: moneda
+            data_type: char(3)
+            description: "Moneda de la cuenta bancaria propia, PEN o USD."
+          - name: titular
+            data_type: nvarchar(200)
+            description: "Nombre del titular de la cuenta bancaria propia."
       - name: facturas
-        description: "Facturas por pagar (total = subtotal + IGV, columna calculada). Natural key: proveedor + número (anuladas incluidas)."
+        description: "Una factura por proveedor y número, incluidas las anuladas. El ERP calcula el total sumando subtotal e IGV."
         data_tests:
           - unique_combination:
               config:
@@ -30,21 +71,56 @@ sources:
                 columns: [proveedor_id, numero]
         columns:
           - name: factura_id
+            data_type: int
+            description: "Identificador interno de la factura en el ERP, distinto del número impreso por el proveedor."
+            config:
+              meta:
+                primary_key: true
             data_tests: [unique, not_null]
           - name: proveedor_id
+            data_type: int
+            description: "Identificador del proveedor en el ERP. Permite relacionar sus facturas con el registro de proveedores."
+            config:
+              meta:
+                foreign_key: true
+                referenced_source: erp.proveedores
+                referenced_column: proveedor_id
             data_tests:
               - not_null
               - relationships:
                   arguments:
                     to: source('erp', 'proveedores')
                     field: proveedor_id
+          - name: numero
+            data_type: nvarchar(20)
+            description: "Número de factura asignado por el proveedor. La combinación con proveedor_id identifica la factura."
+          - name: fecha_emision
+            data_type: date
+            description: "Fecha en que el proveedor emitió la factura. Es la referencia para calcular su antigüedad."
+          - name: fecha_vencimiento
+            data_type: date
+            description: "Último día previsto para pagar la factura antes de considerarla vencida."
+          - name: moneda
+            data_type: char(3)
+            description: "Código de la moneda en la que está expresada la factura, PEN o USD."
+          - name: subtotal
+            data_type: decimal(18,2)
+            description: "Importe de la factura antes de sumar el impuesto general a las ventas (IGV)."
+          - name: igv
+            data_type: decimal(18,2)
+            description: "Importe del impuesto general a las ventas en la moneda de la factura."
+          - name: total
+            data_type: decimal(19,2)
+            description: "Importe de la factura en su moneda, calculado como subtotal más IGV."
           - name: estado
+            data_type: nvarchar(20)
+            description: "Estado de la factura en el ERP. Puede ser pendiente, parcial, pagada o anulada."
             data_tests:
               - accepted_values:
                   arguments:
                     values: ["pendiente", "parcial", "pagada", "anulada"]
       - name: movimientos_bancarios
-        description: "Movimientos del extracto bancario (ingresos y egresos). Natural key: cuenta, fecha, tipo, monto y referencia (o descripción)."
+        description: "Un movimiento del estado de cuenta por combinación de cuenta, fecha, tipo, monto y clave de movimiento."
         data_tests:
           - unique_combination:
               config:
@@ -53,20 +129,52 @@ sources:
                 columns: [cuenta_id, fecha, tipo, monto, clave_movimiento]
         columns:
           - name: movimiento_id
+            data_type: int
+            description: "Identificador del movimiento en el estado de cuenta bancario del ERP."
+            config:
+              meta:
+                primary_key: true
             data_tests: [unique, not_null]
           - name: cuenta_id
+            data_type: int
+            description: "Identificador de la cuenta bancaria propia en el ERP."
+            config:
+              meta:
+                foreign_key: true
+                referenced_source: erp.cuentas_bancarias
+                referenced_column: cuenta_id
             data_tests:
               - relationships:
                   arguments:
                     to: source('erp', 'cuentas_bancarias')
                     field: cuenta_id
+          - name: fecha
+            data_type: date
+            description: "Fecha en que el banco registró el movimiento."
+          - name: descripcion
+            data_type: nvarchar(300)
+            description: "Texto del estado de cuenta que se usa para buscar el número de factura, el proveedor o un cargo bancario."
+          - name: referencia
+            data_type: nvarchar(60)
+            description: "Referencia bancaria del movimiento. Puede estar vacía cuando el banco no la proporciona."
+          - name: monto
+            data_type: decimal(18,2)
+            description: "Importe positivo del movimiento en la moneda de la cuenta. El tipo determina si es ingreso o egreso."
           - name: tipo
+            data_type: nvarchar(10)
+            description: "Dirección del movimiento bancario, ingreso o egreso."
             data_tests:
               - accepted_values:
                   arguments:
                     values: ["ingreso", "egreso"]
+          - name: conciliado
+            data_type: bit
+            description: "Indica si el ERP ya marcó el movimiento como conciliado."
+          - name: clave_movimiento
+            data_type: nvarchar(200)
+            description: "Referencia bancaria o, si está vacía, los primeros 200 caracteres de la descripción. Forma parte de la clave natural del movimiento."
       - name: pagos
-        description: "Pagos programados o ejecutados de cada factura, vinculados al movimiento que los cubre. Natural key: factura, fecha, monto y referencia (o método)."
+        description: "Un pago de factura por combinación de factura, fecha, monto y clave de pago. Puede estar pendiente de vinculación bancaria."
         data_tests:
           - unique_combination:
               config:
@@ -75,16 +183,53 @@ sources:
                 columns: [factura_id, fecha_pago, monto, clave_pago]
         columns:
           - name: pago_id
+            data_type: int
+            description: "Identificador del pago registrado en el ERP."
+            config:
+              meta:
+                primary_key: true
             data_tests: [unique, not_null]
           - name: factura_id
+            data_type: int
+            description: "Identificador interno de la factura en el ERP, distinto del número impreso por el proveedor."
+            config:
+              meta:
+                foreign_key: true
+                referenced_source: erp.facturas
+                referenced_column: factura_id
             data_tests:
               - relationships:
                   arguments:
                     to: source('erp', 'facturas')
                     field: factura_id
           - name: movimiento_id
+            data_type: int
+            description: "Identificador del egreso que cubre el pago. Es nulo mientras no se haya vinculado un movimiento."
+            config:
+              meta:
+                foreign_key: true
+                referenced_source: erp.movimientos_bancarios
+                referenced_column: movimiento_id
             data_tests:
               - relationships:
                   arguments:
                     to: source('erp', 'movimientos_bancarios')
                     field: movimiento_id
+          - name: fecha_pago
+            data_type: date
+            description: "Fecha programada o registrada para el pago de la factura."
+          - name: monto
+            data_type: decimal(18,2)
+            description: "Importe del pago individual aplicado o programado para la factura."
+          - name: metodo
+            data_type: nvarchar(30)
+            description: "Medio utilizado o previsto para efectuar el pago."
+          - name: referencia
+            data_type: nvarchar(60)
+            description: "Referencia del pago que se usa para distinguirlo de otros pagos de la misma factura."
+          - name: estado
+            data_type: nvarchar(20)
+            description: "Etapa del pago en el ERP. Puede ser programado, ejecutado o conciliado."
+          - name: clave_pago
+            data_type: nvarchar(60)
+            description: "Referencia del pago o, si está vacía, el método de pago. Forma parte de la clave natural del pago."

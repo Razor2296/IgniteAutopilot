@@ -1,3 +1,8 @@
+{{ config(
+    materialized='view',
+    alias='stg_erp__proveedores'
+) }}
+
 -- Proveedores con la palabra clave de su razón social (la que se busca en la descripción bancaria).
 select
     proveedor_id,

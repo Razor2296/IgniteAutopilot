@@ -1,3 +1,8 @@
+{{ config(
+    materialized='view',
+    alias='stg_ignite__extracciones'
+) }}
+
 -- Ignite API's own record of each extraction (its RAG); file_name is Ignite API's temporary upload name.
 select
     id as ignite_extraction_id,

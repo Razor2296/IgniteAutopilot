@@ -1,3 +1,8 @@
+{{ config(
+    materialized='view',
+    alias='rpt_flow_estadisticas'
+) }}
+
 -- Processing statistics per day, service, provider, model and step: calls, errors, documents, tokens in/out/total and
 -- durations (average, p95, max, total). Key: (dia, servicio, proveedor, modelo, paso).
 select

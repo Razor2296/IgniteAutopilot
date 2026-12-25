@@ -1,3 +1,8 @@
+{{ config(
+    materialized='view',
+    alias='stg_flow__documentos'
+) }}
+
 select
     id as documento_id,
     sha256,

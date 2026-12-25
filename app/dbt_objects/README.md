@@ -164,6 +164,70 @@ Corrections compare the invoice number and issuer. When either side has a usable
 RFC_Emisor, both sides need the same single ID. Otherwise both normalized supplier
 names must agree. A stale row revision requires a fresh review.
 
+### Diccionario de datos de ERP y Neon
+
+Los archivos YAML de dbt contienen el diccionario en español. Cada entidad
+describe qué representa una fila. Cada columna incluye su nombre técnico,
+tipo de dato y significado. Las pruebas de datos documentan las restricciones
+de unicidad, valores permitidos y relaciones cuando corresponden.
+
+| Entidad | ERP | Neon |
+|---|---|---|
+| Tablas de origen | [sources.yml](models/conciliacion_pagos/erp/sources.yml) | [sources.yml](models/conciliacion_pagos/neon/sources.yml) |
+| Vistas | [schema.yml](models/conciliacion_pagos/erp/schema.yml) | [schema.yml](models/conciliacion_pagos/neon/schema.yml) |
+| Datos de referencia y pruebas | [seed_properties.yml](models/conciliacion_pagos/erp/metadata/seed_properties.yml) | [schema.yml](seeds/conciliacion_pagos/neon/schema.yml) |
+
+Cada modelo SQL declara su materialización y su alias en `config()`. Las vistas
+conservan el nombre del modelo. Si se cambia un alias, hay que actualizar
+también `config.alias` en el YAML para que Autopilot resuelva el mismo nombre.
+La operación de conciliación mantiene la materialización `reconciliation_request`.
+
+En cada columna, `config.meta.primary_key` identifica una clave o una parte
+de una clave compuesta. En `rpt_conciliacion`, `conditional_key` distingue
+las dos claves opcionales. Una factura sin pago no tiene `movimiento_id`
+y un egreso sin factura no tiene `factura_id`.
+
+Las columnas con `foreign_key` indican la entidad de destino mediante
+`referenced_model` (modelo o semilla) o `referenced_source` (fuente y tabla),
+además de `referenced_column`. La prueba `relationships` comprueba los valores
+no nulos. En las vistas estas claves son lógicas y no crean restricciones
+físicas. Las dependencias de lectura de cada vista se declaran con `ref()`
+y `source()` en el SQL.
+
+Para consultar el catálogo de un destino desde esta carpeta, ejecuta
+`dbt docs generate --profiles-dir . --target erp` y luego
+`dbt docs serve --profiles-dir . --target erp`. Para Neon, configura la
+conexión y sustituye `erp` por `neon` en ambos comandos.
+El modelo `int_ejecutar_conciliacion` actualiza una solicitud y no expone
+columnas propias. Sus entradas y resultados se describen en
+`ignite_flow.reconciliation_requests`.
+
+### Unit tests for ERP and Neon views
+
+Every reporting, staging and intermediate view has a native dbt unit test.
+Keep synthetic SQL inputs and expected rows in one `unit_tests.yml` per target,
+grouped by layer and purpose. SQL fixtures supply their own column types, so the tests can run before
+any source tables or parent views exist. The request materialization is covered
+by the CLI integration test separately.
+
+Run `python -m pytest app/tests/unit/dbt_objects` from the repository root for
+the coverage check and offline regression tests. To run the SQL on its native
+engine, use an isolated test profile from this directory. The ERP profile
+needs a writable SQL Server test database with the `rpt` schema. The Neon
+profile should point to a disposable PostgreSQL database. The dbt CLI uses
+its own profile settings independently of `RECONCILIATION_TEST_DSN`.
+
+```powershell
+dbt test --profiles-dir $testProfiles --target erp --select test_type:unit
+dbt test --profiles-dir $testProfiles --target neon --select test_type:unit
+```
+
+CI runs these checks on SQL Server LocalDB and PostgreSQL. The separate
+data tests require populated relations.
+
+### Historical and current reconciliation
+
+Only completed, report-ready operational runs participate in current invoice ranking.
 Use `rpt_flow_resumen_historico` for original per-run counters and
 `rpt_flow_resumen_vigente` for counts by current business state. Replaced
 outcomes remain in history. Neither report includes practice runs.

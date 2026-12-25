@@ -55,6 +55,22 @@ jobs:
           AUTOPILOT_DISABLE_VAULT: "1"
         run: python -m pytest -q --tb=short
 
+      - name: Test ERP views in a fresh SQL Server LocalDB instance
+        working-directory: app/dbt_objects
+        env:
+          DBT_SQLSERVER_HOST: '(localdb)\AutopilotUnit'
+          DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $venv = Join-Path $env:RUNNER_TEMP 'dbt-erp'
+          python -m venv $venv
+          & "$venv\Scripts\python.exe" -m pip install "dbt-core>=1.12,<1.13" "dbt-sqlserver>=1.12,<1.13"
+          SqlLocalDB.exe create AutopilotUnit -s
+          sqlcmd -S $env:DBT_SQLSERVER_HOST -E -C -b -Q "CREATE DATABASE IgniteConciliacion"
+          sqlcmd -S $env:DBT_SQLSERVER_HOST -E -C -b -d IgniteConciliacion -Q "CREATE SCHEMA rpt"
+          & "$venv\Scripts\dbt.exe" test --profiles-dir . --target erp --select test_type:unit
+
   autopilot-container-smoke:
     name: Autopilot — Container smoke (Linux)
     runs-on: ubuntu-latest
@@ -91,6 +107,18 @@ jobs:
             app/tests/unit/mcp_servers/test_payment_flow.py \
             app/tests/unit/mcp_servers/test_reconciliation*.py \
             app/tests/unit/mcp_servers/test_registry_reconciliation.py
+
+      - name: Test Neon views in PostgreSQL
+        working-directory: app/dbt_objects
+        env:
+          DBT_NEON_HOST: 127.0.0.1
+          DBT_NEON_PORT: ${{ job.services.reconciliation-postgres.ports[5432] }}
+          DBT_NEON_USER: postgres
+          DBT_NEON_PASSWORD: test-only
+          DBT_NEON_DBNAME: autopilot_test
+          DBT_NEON_SSLMODE: disable
+          DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
+        run: dbt test --profiles-dir . --target neon --select test_type:unit
 
       - name: Test payment ingestion
         run: |

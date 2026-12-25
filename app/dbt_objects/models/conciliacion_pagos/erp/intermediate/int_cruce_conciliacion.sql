@@ -1,3 +1,8 @@
+{{ config(
+    materialized='view',
+    alias='int_cruce_conciliacion'
+) }}
+
 {#
   Each invoice with the outgoing bank movement that pays it (one to one), with the criterion that confirmed it:
     3 payment already linked in ap.pagos · 2 same amount + invoice number in the bank · 1 same amount + supplier name.

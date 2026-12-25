@@ -1,3 +1,8 @@
+{{ config(
+    materialized='view',
+    alias='stg_flow__extracciones'
+) }}
+
 select
     id as extraccion_id,
     document_id as documento_id,
