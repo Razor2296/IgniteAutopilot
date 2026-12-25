@@ -66,6 +66,11 @@ jobs:
           $venv = Join-Path $env:RUNNER_TEMP 'dbt-erp'
           python -m venv $venv
           & "$venv\Scripts\python.exe" -m pip install "dbt-core>=1.12,<1.13" "dbt-sqlserver>=1.12,<1.13" "pyodbc>=5.1"
+          $drivers = & "$venv\Scripts\python.exe" -c "import pyodbc; print(*pyodbc.drivers(), sep='\n')"
+          $env:DBT_SQLSERVER_DRIVER = 'ODBC Driver 18 for SQL Server', 'ODBC Driver 17 for SQL Server' |
+            Where-Object { $_ -in $drivers } | Select-Object -First 1
+          if (!$env:DBT_SQLSERVER_DRIVER) { throw "No supported SQL Server ODBC driver found. Installed drivers: $drivers" }
+          Write-Host "ERP LocalDB driver: $env:DBT_SQLSERVER_DRIVER"
           SqlLocalDB.exe create AutopilotUnit -s
           sqlcmd -S $env:DBT_SQLSERVER_HOST -E -C -b -Q "CREATE DATABASE IgniteConciliacion"
           sqlcmd -S $env:DBT_SQLSERVER_HOST -E -C -b -d IgniteConciliacion -Q "CREATE SCHEMA rpt"
