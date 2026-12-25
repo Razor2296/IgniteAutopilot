@@ -1,0 +1,7 @@
+{% macro setup() %}
+{{ install('rpt_azure_invoice_extractions') }};
+{{ install('rpt_azure_invoice_extraction_items') }};
+{% endmacro %}
+
+{% macro payload() %}select payload from {{ ref('rpt_azure_invoice_extractions') }}{% endmacro %}
+{% macro item_count() %}select count(*) as n from {{ ref('rpt_azure_invoice_extraction_items') }}{% endmacro %}

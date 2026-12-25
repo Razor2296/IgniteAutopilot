@@ -1,0 +1,29 @@
+{% set runs = source('ignite_flow', 'reconciliation_runs') %}
+{% set matches = source('ignite_flow', 'reconciliation_matches') %}
+{% set duplicates = ref('rpt_flow_duplicados_confirmados') %}
+
+{% macro setup() %}
+create table {{ runs }} (id uuid primary key, status text default 'done', report_ready bool default true,
+    es_prueba bool default false, azure_mirror_pending bool default true, finished_at timestamptz default now(),
+    matched int default 1, review int default 0, pending int default 0, unidentified int default 0, mirror_version bigint default 1);
+create table {{ matches }} (run_id uuid, superseded_by_run_id uuid);
+create table {{ duplicates }} (run_ids uuid[]);
+create view {{ ref('int_flow_mirror_outcomes') }} as select id as run_id, '[]'::jsonb as outcomes
+    from {{ runs }} where status='done' and report_ready;
+create view {{ ref('rpt_flow_cruce_erp') }} as select id as corrida_id, 'matched'::text as motivo_estado_negocio
+    from {{ runs }} where id not in (select run_id from {{ matches }});
+{{ install('int_flow_publication_dependencies') }};
+{{ install('rpt_flow_lotes_publicables') }};
+{{ install('rpt_flow_resumen_historico') }};
+{{ install('rpt_flow_resumen_vigente') }};
+{% endmacro %}
+
+{% macro history() %}select sum(conciliados) as n from {{ ref('rpt_flow_resumen_historico') }}{% endmacro %}
+{% macro current() %}select resultados from {{ ref('rpt_flow_resumen_vigente') }}{% endmacro %}
+{% macro duplicate() %}insert into {{ duplicates }} values (array[%s::uuid]){% endmacro %}
+{% macro clear_duplicates() %}delete from {{ duplicates }}{% endmacro %}
+
+{% macro install_outcomes() %}
+create schema if not exists {{ report_schema }};
+{{ install('int_flow_mirror_outcomes') }};
+{% endmacro %}

@@ -1,5 +1,6 @@
 """Run the reconciliation model fixtures offline and verify the dbt catalog."""
 
+import ast
 import csv
 import json
 import logging
@@ -10,9 +11,9 @@ from contextlib import closing
 
 import pytest
 import yaml
-from jinja2 import Environment, StrictUndefined
 
-from .test_dbt_project import DBT, MACROS, MODELS, SEEDS, TARGET_FOLDERS, models_in
+from .neon_catalog import NeonCatalog, model_config, request_model
+from .test_dbt_project import DBT, MODELS, SEEDS, TARGET_FOLDERS, models_in
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +34,7 @@ def test_data_dictionary(folder):
     for item in sources + models + tables + seeds:
         assert isinstance(item.get("description"), str) and item["description"].strip(), item["name"]
     for entity in models + tables + seeds:
-        if entity["name"] == "int_ejecutar_conciliacion":
+        if entity["name"] == request_model().stem:
             continue  # This materialization updates a request and exposes no result columns.
         columns = entity.get("columns", [])
         assert columns and len({col["name"] for col in columns}) == len(columns), entity["name"]
@@ -54,7 +55,7 @@ def test_dictionary_relationships(folder):
     models = yaml.safe_load((root / "schema.yml").read_text(encoding="utf-8"))["models"]
     seeds = yaml.safe_load(properties.read_text(encoding="utf-8"))["seeds"]
     sources = yaml.safe_load((root / "sources.yml").read_text(encoding="utf-8"))["sources"]
-    catalog = {obj["name"]: obj for obj in models + seeds if obj["name"] != "int_ejecutar_conciliacion"}
+    catalog = {obj["name"]: obj for obj in models + seeds if obj["name"] != request_model().stem}
     catalog.update({f"{src['name']}.{table['name']}": table for src in sources for table in src["tables"]})
     for name, obj in catalog.items():
         keys = []
@@ -89,20 +90,16 @@ def test_sql_alias_matches_runtime_dictionary(folder):
     models = yaml.safe_load((MODELS / folder / "schema.yml").read_text(encoding="utf-8"))["models"]
     aliases = {obj["name"]: obj["config"].get("alias", obj["name"]) for obj in models}
     for path in models_in(folder):
-        header, end, _ = path.read_text(encoding="utf-8").partition("}}")
-        assert header.startswith("{{ config(") and end, path
-        settings = {}
-        Environment(undefined=StrictUndefined).from_string(header + end).render(
-            config=settings.update, var=lambda key, default: default)
+        settings = model_config(path)
         assert settings["alias"] == aliases[path.stem], path
-        expected = "reconciliation_request" if path.stem == "int_ejecutar_conciliacion" else "view"
+        expected = "reconciliation_request" if path == request_model() else "view"
         assert settings["materialized"] == expected, path
 
 
 @pytest.mark.parametrize("folder", TARGET_FOLDERS)
 def test_native_unit_coverage(folder):
     """Every view needs synthetic inputs and expected rows that work on an empty test database."""
-    views = {path.stem for path in models_in(folder) if path.stem != "int_ejecutar_conciliacion"}
+    views = {path.stem for path in models_in(folder) if path != request_model()}
     covered = set()
     path = MODELS / folder / "unit_tests.yml"
     for case in yaml.safe_load(path.read_text(encoding="utf-8"))["unit_tests"]:
@@ -136,38 +133,51 @@ def test_model_classification(folder):
 def test_operation_diagram_covers_neon_views():
     """Keep the documented reporting relations synchronized with deployed view names."""
     diagram = (DBT.parents[1] / "docs/dbt/operacion.dbml").read_text(encoding="utf-8")
-    relations = re.findall(r"^Table rpt_conciliacion\.(\w+)", diagram, re.MULTILINE)
+    schema = re.escape(NeonCatalog().schema)
+    relations = re.findall(rf"^Table {schema}\.(\w+)", diagram, re.MULTILINE)
     models = yaml.safe_load((NEON / "schema.yml").read_text(encoding="utf-8"))["models"]
     # The request materialization executes an update and never creates a view.
-    views = [model["config"].get("alias", model["name"]) for model in models if model["name"] != "int_ejecutar_conciliacion"]
+    views = [model["config"].get("alias", model["name"]) for model in models if model["name"] != request_model().stem]
     assert Counter(relations) == Counter(views)
 
 
-def render_model(name, **macros):
-    """Render the actual model using local table names and SQLite's text storage for UUIDs."""
-    path, = NEON.rglob(name + ".sql")
-    template = Environment(undefined=StrictUndefined).from_string(path.read_text(encoding="utf-8"))
-    return template.render(config=lambda **_: "", ref=lambda table: table, source=lambda schema, table: table,
-                           **macros).replace("::text", "")
-
-
-@pytest.mark.parametrize("model", [
-    "rpt_flow_resumen_historico", "rpt_flow_resumen_vigente", "int_flow_publication_dependencies",
-])
-def test_reconciliation_rows(model):
-    """Replay native fixtures without a database service, preserving duplicate row counts."""
+def offline_cases():
+    """Select the SQLite-compatible cases explicitly tagged in the native dbt suite."""
     cases = yaml.safe_load((NEON / "unit_tests.yml").read_text(encoding="utf-8"))["unit_tests"]
-    selected = [case for case in cases if case["model"] == model]
-    assert selected, model
-    for case in selected:
-        with closing(sqlite3.connect(":memory:")) as db:
-            for fixture in case["given"]:
-                table = re.fullmatch(r"(?:ref\(|source\('ignite_flow', )'(\w+)'\)", fixture["input"])[1]
-                db.execute(f"create view {table} as {fixture['rows']}")
-            expected = case["expect"]["rows"]
-            fields = list(expected[0])
-            actual = db.execute(f"select {', '.join(fields)} from ({render_model(model)})")
-            assert Counter(actual) == Counter(tuple(row[key] for key in fields) for row in expected), case["name"]
+    selected = [pytest.param(case, id=case["name"]) for case in cases if "sqlite" in case.get("config", {}).get("tags", [])]
+    assert selected, "No offline dbt cases selected"
+    return selected
+
+
+@pytest.mark.parametrize("case", offline_cases())
+def test_reconciliation_rows(case):
+    """Replay native fixtures without a database service, preserving duplicate row counts."""
+    catalog = NeonCatalog(sqlite=True)
+    with closing(sqlite3.connect(":memory:")) as db:
+        for fixture in case["given"]:
+            table = catalog.env.compile_expression(fixture["input"])()
+            db.execute(f"create view {table} as {fixture['rows']}")
+        expected = case["expect"]["rows"]
+        fields = list(expected[0])
+        actual = db.execute(f"select {', '.join(fields)} from ({catalog.render(case['model'])})")
+        assert Counter(actual) == Counter(tuple(row[key] for key in fields) for row in expected), case["name"]
+
+
+def test_no_literal_dbt_views_in_reconciliation_fixtures():
+    """Keep physical schema names, model names and aliases out of the Python scenarios."""
+    catalog = NeonCatalog()
+    names = {catalog.schema}
+    for folder in TARGET_FOLDERS:
+        for model in models_in(folder):
+            names.update((model.stem, model_config(model)["alias"]))
+    tests = DBT.parent / "tests/unit"
+    for path in (tests / "dbt_objects/test_reconciliation_models.py", tests / "dbt_objects/neon_catalog.py",
+                 tests / "mcp_servers/conftest.py",
+                 tests / "mcp_servers/test_reconciliation_integrity.py", tests / "mcp_servers/test_reconciliation_test_runs.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                assert not names.intersection(re.findall(r"\w+", node.value.lower())), (path, node.lineno)
 
 
 @pytest.mark.parametrize("status,ready,practice,expected", [
@@ -178,26 +188,13 @@ def test_reconciliation_rows(model):
 ])
 def test_current_summary_ranks_the_latest_eligible_invoice(status, ready, practice, expected):
     """Follow two outcomes for one invoice from staging through both real summary views."""
-    states = Environment(undefined=StrictUndefined).from_string((MACROS / "estado_negocio.sql").read_text(encoding="utf-8"))
+    catalog = NeonCatalog(sqlite=True)
+    # Every model is deliberately renamed so an accidental literal in the SQL fails.
+    for index, model in enumerate(catalog.models.values()):
+        model["config"]["alias"] = f"fixture_view_{index}"
+    scenario = catalog.fixture("current_summary")
     with closing(sqlite3.connect(":memory:")) as db:
         db.create_function("jsonb_build_array", -1, lambda *values: json.dumps(values))
-        db.executescript("""
-            create table reconciliation_runs(id, started_at, finished_at, status, report_ready, es_prueba,
-                matched, review, pending, unidentified, report_path);
-            create table reconciliation_matches(id, run_id, outcome, invoice_document_id, score, invoice_number,
-                invoice_total, payment_amount, payment_reference, reasons, payment_document_id, invoice_source_id,
-                payment_source_id, details, superseded_by_run_id);
-            create table int_flow_factura_versiones(documento_original_id, documento_version_id, factura_original,
-                extraction_revision, extraido_en, es_version_vigente);
-            create table int_flow_calidad_extraccion(document_id, motivo_calidad);
-            create table stg_flow__documentos(documento_id, archivo);
-            create table stg_flow__fuentes(fuente_id, etiqueta);
-            insert into reconciliation_runs values (1, 10, 11, 'done', true, false, 1, 0, 0, 0, null);
-            insert into reconciliation_matches(id, run_id, outcome, invoice_document_id, details)
-                values (1, 1, 'matched', 42, '{}'), (2, 2, 'pending', 42, '{}');
-        """)
-        db.execute("insert into reconciliation_runs values (2, 20, 21, ?, ?, ?, 0, 0, 1, 0, null)", (status, ready, practice))
-        for name in ("stg_flow__cruces", "rpt_flow_cruce_erp", "rpt_flow_resumen_historico", "rpt_flow_resumen_vigente"):
-            sql = render_model(name, estado_negocio=states.module.estado_negocio, rpt_text=lambda en, es: f"'{en}'")
-            db.execute(f"create view {name} as {sql}")
-        assert db.execute("select estado, resultados from rpt_flow_resumen_vigente").fetchall() == [(expected, 1)]
+        db.executescript(scenario.setup())
+        db.execute(scenario.add_run(), (status, ready, practice))
+        assert db.execute(scenario.results()).fetchall() == [(expected, 1)]

@@ -1,0 +1,31 @@
+{# SQLite supplies only the inputs. The four views below use the actual model SQL. #}
+{% set runs = source('ignite_flow', 'reconciliation_runs') %}
+{% set matches = source('ignite_flow', 'reconciliation_matches') %}
+
+{% macro setup() %}
+create table {{ runs }} (id, started_at, finished_at, status, report_ready, es_prueba,
+    matched, review, pending, unidentified, report_path);
+create table {{ matches }} (id, run_id, outcome, invoice_document_id, score, invoice_number,
+    invoice_total, payment_amount, payment_reference, reasons, payment_document_id, invoice_source_id,
+    payment_source_id, details, superseded_by_run_id);
+create table {{ ref('int_flow_factura_versiones') }} (documento_original_id, documento_version_id, factura_original,
+    extraction_revision, extraido_en, es_version_vigente);
+create table {{ ref('int_flow_calidad_extraccion') }} (document_id, motivo_calidad);
+create table {{ ref('stg_flow__documentos') }} (documento_id, archivo);
+create table {{ ref('stg_flow__fuentes') }} (fuente_id, etiqueta);
+insert into {{ runs }} values (1, 10, 11, 'done', true, false, 1, 0, 0, 0, null);
+insert into {{ matches }} (id, run_id, outcome, invoice_document_id, details)
+values (1, 1, 'matched', 42, '{}'), (2, 2, 'pending', 42, '{}');
+{{ install('stg_flow__cruces') }};
+{{ install('rpt_flow_cruce_erp') }};
+{{ install('rpt_flow_resumen_historico') }};
+{{ install('rpt_flow_resumen_vigente') }};
+{% endmacro %}
+
+{% macro add_run() %}
+insert into {{ runs }} values (2, 20, 21, ?, ?, ?, 0, 0, 1, 0, null)
+{% endmacro %}
+
+{% macro results() %}
+select estado, resultados from {{ ref('rpt_flow_resumen_vigente') }}
+{% endmacro %}

@@ -14,12 +14,13 @@ from unittest.mock import MagicMock, Mock
 
 import psycopg
 import pytest
-from jinja2 import Environment, StrictUndefined
 from mcp.server.mcpserver.exceptions import ToolError
 from psycopg.rows import dict_row
 
 from mcp_servers.business import documents_server, flow_store, ignite_client, reconciliation, reconciliation_mirror
 from mcp_servers.business.reconciliation import Invoice, Payment, reconcile, validate_invoices
+
+from ..dbt_objects.neon_catalog import NeonCatalog, request_model
 
 logger = logging.getLogger(__name__)
 
@@ -466,6 +467,27 @@ def test_invoice_extractions_are_sent_to_one_dbt_operation(monkeypatch):
     publish.assert_called_once_with("invoices", payload)
 
 
+def temporary_exports(db, keys):
+    """Redirect the two configured export roles to per-connection PostgreSQL fixtures."""
+    views = flow_store._runtime_views()
+    header = views["invoice_export"]
+    item = views["item_export"]
+    aliases = {relation: "pg_temp." + relation.split(".")[1] for relation in (header, item)}
+    db.execute(f"create temporary table {aliases[header]} (extraction_id uuid, payload text)")
+    db.execute(f"create temporary table {aliases[item]} (extraction_id uuid, item_number int)")
+    for key in keys:
+        db.execute(f"insert into {aliases[header]} values (%s, %s)", (key, json.dumps({"id": key})))
+        db.execute(f"insert into {aliases[item]} values (%s, 1)", (key,))
+
+    def execute(query, args):
+        """Resolve only the export relations and preserve bound arguments."""
+        for relation, temporary in aliases.items():
+            query = query.replace(relation, temporary)
+        return db.execute(query, args)
+
+    return Mock(execute=execute)
+
+
 def test_named_run_excludes_unrelated_invoices_and_items(reconciliation_dsn, monkeypatch):
     """Exercise the real projection query with two invoices and only one approved link.
 
@@ -479,13 +501,7 @@ def test_named_run_excludes_unrelated_invoices_and_items(reconciliation_dsn, mon
         try:
             flow_store.ensure_schema(db)
             monkeypatch.setattr(flow_store, "connect", lambda: nullcontext(db))
-            db.execute("create temporary table rpt_azure_invoice_extractions (extraction_id uuid, payload text)")
-            db.execute("create temporary table rpt_azure_invoice_extraction_items (extraction_id uuid, item_number int)")
-            for key in (selected, other):
-                db.execute("insert into rpt_azure_invoice_extractions values (%s, %s)", (key, json.dumps({"id": key})))
-                db.execute("insert into rpt_azure_invoice_extraction_items values (%s, 1)", (key,))
-            neon = Mock()
-            neon.execute.side_effect = lambda query, args: db.execute(query.replace("rpt_conciliacion.", "pg_temp."), args)
+            neon = temporary_exports(db, (selected, other))
             flow_store.start_reconciliation_test(run_id, "Scoped", [], "hash")
             inputs = [{"ignite_extraction_id": selected}]
             register_voters(db)
@@ -518,11 +534,7 @@ def test_cached_invoice_without_extraction_id_still_publishes_items(reconciliati
     with psycopg.connect(reconciliation_dsn, row_factory=dict_row) as db:
         try:
             flow_store.ensure_schema(db)
-            db.execute("create temporary table rpt_azure_invoice_extractions (extraction_id uuid, payload text)")
-            db.execute("create temporary table rpt_azure_invoice_extraction_items (extraction_id uuid, item_number int)")
-            db.execute("insert into rpt_azure_invoice_extractions values (%s, %s)",
-                       (extraction_id, json.dumps({"id": extraction_id})))
-            db.execute("insert into rpt_azure_invoice_extraction_items values (%s, 1)", (extraction_id,))
+            neon = temporary_exports(db, (extraction_id,))
             db.execute(
                 """insert into ignite_flow.documents
                        (id, sha256, file_name, origin, product, status)
@@ -533,8 +545,6 @@ def test_cached_invoice_without_extraction_id_still_publishes_items(reconciliati
                 "ignite_extraction_id": extraction_id, "template": "Invoice_Standard",
                 "doc_kind": "factura", "doc_number": "RZR-2026-904", "rows": [{"Descripcion": "Chair"}],
             })
-            neon = Mock()
-            neon.execute.side_effect = lambda query, args: db.execute(query.replace("rpt_conciliacion.", "pg_temp."), args)
             monkeypatch.setattr(flow_store, "connect", lambda: nullcontext(db))
             flow_store.start_reconciliation_test(run_id, "Cached", [], "hash")
             inputs = [{"sha256": "71f7d99bad963ed5b25082b6a53474635a751c12948c8658b832a8fc76887446",
@@ -778,7 +788,7 @@ def test_dbt_cli_runs_only_the_request_model(monkeypatch):
     args = launch.call_args.args[0]
     env = launch.call_args.kwargs["env"]
     assert args[:4] == ["dbt", "run", "--target", "neon"]
-    assert args[args.index("--select") + 1] == "int_ejecutar_conciliacion"
+    assert args[args.index("--select") + 1] == request_model().stem
     assert args[args.index("--vars") + 1] == f"reconciliation_request_id: '{request_id}'"
     assert all("example" not in arg for arg in args)
     assert env["DBT_NEON_PASSWORD"] == "example"
@@ -1109,11 +1119,7 @@ async def test_local_perfect_match_advisory_and_mirror_retry(cached_inputs, reco
     with db.transaction(force_rollback=True):
         flow_store.ensure_schema(db)
         # CI starts with an empty PostgreSQL service. Render the real projection in this transaction.
-        model = reconciliation.DBT_PROJECT / "models/conciliacion_pagos/neon/intermediate/int_flow_mirror_outcomes.sql"
-        template = Environment(undefined=StrictUndefined).from_string(model.read_text(encoding="utf-8"))
-        projection = template.render(config=lambda **_: "", source=lambda schema, table: f"{schema}.{table}")
-        db.execute("create schema if not exists rpt_conciliacion")
-        db.execute("create or replace view rpt_conciliacion.int_flow_mirror_outcomes as " + projection)
+        db.execute(NeonCatalog().fixture("publication").install_outcomes())
         register_voters(db)
         await documents_server.reconcile_payments(**cached_inputs, test_run_id=run_id)
         assert advisory.call_args.args[0][0]["case_id"] == "matched-1"

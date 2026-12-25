@@ -210,6 +210,13 @@ grouped by layer and purpose. SQL fixtures supply their own column types, so the
 any source tables or parent views exist. The request materialization is covered
 by the CLI integration test separately.
 
+Tag SQLite-compatible unit cases with `sqlite` for offline replay. Keep
+multi-model test SQL in `tests/conciliacion_pagos/neon/fixtures/*.sql.jinja`.
+These templates run only in pytest. Use `ref()` and `source()` for relations
+and `install()` to render a real model as a test view. The Python scenarios
+select a fixture and bind values. The test catalog resolves schemas, aliases
+and source identifiers from dbt settings.
+
 Run `python -m pytest app/tests/unit/dbt_objects` from the repository root for
 the coverage check and offline regression tests. To run the SQL on its native
 engine, use an isolated test profile from this directory. The ERP profile

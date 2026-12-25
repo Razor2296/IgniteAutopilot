@@ -179,6 +179,8 @@ unit_tests:
         - {run_id: 1, outcomes: '[]'}
 
   - name: distinct_direct_edges_require_two_eligible_runs
+    config:
+      tags: [sqlite]
     model: int_flow_publication_dependencies
     given:
       - input: source('ignite_flow', 'reconciliation_runs')
@@ -369,6 +371,8 @@ unit_tests:
         - {cruce_id: 4, motivo_estado_negocio: invalid_extraction, estado_negocio: rejected}
 
   - name: history_keeps_ready_operational_counters
+    config:
+      tags: [sqlite]
     model: rpt_flow_resumen_historico
     given:
       - input: source('ignite_flow', 'reconciliation_runs')
@@ -385,6 +389,8 @@ unit_tests:
         - {corrida_id: 2, conciliados: 0, revisar: 0, pendientes: 0, sin_identificar: 0, finalizado_en: 20}
 
   - name: current_counts_only_include_eligible_runs
+    config:
+      tags: [sqlite]
     model: rpt_flow_resumen_vigente
     given:
       - input: ref('rpt_flow_resumen_historico')

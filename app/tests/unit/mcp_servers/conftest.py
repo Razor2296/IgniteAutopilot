@@ -17,6 +17,8 @@ from psycopg.rows import dict_row
 
 from mcp_servers.business import flow_store, foundry_reconciliation, reconciliation
 
+from ..dbt_objects.neon_catalog import request_model
+
 logger = logging.getLogger(__name__)
 
 RECONCILIATION_TEST_DSN_ENV = "RECONCILIATION_TEST_DSN"
@@ -55,7 +57,7 @@ def rules_database(reconciliation_dsn):
     environment = Environment(undefined=StrictUndefined)
     template = environment.from_string(macro.read_text(encoding="utf-8").split("{% materialization", 1)[0])
     rules = template.make_module({"var": variables.__getitem__})
-    model_path = project / "models" / "conciliacion_pagos" / "neon" / "intermediate" / "int_ejecutar_conciliacion.sql"
+    model_path = request_model()
     model = environment.from_string(model_path.read_text(encoding="utf-8"))
     with psycopg.connect(reconciliation_dsn, row_factory=dict_row) as connection:
         connection.execute(reconciliation.REQUEST_SCHEMA_SQL)
