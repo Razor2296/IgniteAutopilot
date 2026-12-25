@@ -19,7 +19,7 @@ ignite_dbt:
       threads: 1
     erp:
       type: sqlserver
-      driver: "{{ env_var('DBT_SQLSERVER_DRIVER', 'ODBC Driver 18 for SQL Server') }}"
+      driver: "ODBC Driver 18 for SQL Server"
       # lpc: = shared memory (same as SSMS locally); TCP/IP is off by default in SQL Server Developer.
       # port 0 keeps the port out of the connection string (set DBT_SQLSERVER_HOST=localhost,1433 to use TCP).
       server: "{{ env_var('DBT_SQLSERVER_HOST', 'lpc:localhost') }}"
