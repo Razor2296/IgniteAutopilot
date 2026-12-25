@@ -65,7 +65,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $venv = Join-Path $env:RUNNER_TEMP 'dbt-erp'
           python -m venv $venv
-          & "$venv\Scripts\python.exe" -m pip install "dbt-core>=1.12,<1.13" "dbt-sqlserver>=1.12,<1.13"
+          & "$venv\Scripts\python.exe" -m pip install "dbt-core>=1.12,<1.13" "dbt-sqlserver>=1.12,<1.13" "pyodbc>=5.1"
           SqlLocalDB.exe create AutopilotUnit -s
           sqlcmd -S $env:DBT_SQLSERVER_HOST -E -C -b -Q "CREATE DATABASE IgniteConciliacion"
           sqlcmd -S $env:DBT_SQLSERVER_HOST -E -C -b -d IgniteConciliacion -Q "CREATE SCHEMA rpt"
