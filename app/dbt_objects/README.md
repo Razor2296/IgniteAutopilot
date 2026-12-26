@@ -166,6 +166,11 @@ names must agree. A stale row revision requires a fresh review.
 
 ### Diccionario de datos de ERP y Neon
 
+La [guía de gobernanza](../../docs/dbt/gobernanza/README.md) identifica el responsable,
+la función, las claves de cada fila y el alcance de las fuentes y exportaciones
+principales mediante `config.meta.governance`. Revisar los dos DBML antes de
+cambiar la persistencia o la separación de pruebas.
+
 Los archivos YAML de dbt contienen el diccionario en español. Cada entidad
 describe qué representa una fila. Cada columna incluye su nombre técnico,
 tipo de dato y significado. Las pruebas de datos documentan las restricciones

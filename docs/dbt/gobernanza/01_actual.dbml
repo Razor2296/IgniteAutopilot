@@ -1,0 +1,201 @@
+Project gobierno_actual {
+  Note: '''
+  Estado actual de conciliación de pagos. Selección de columnas para seguir identidades y copias.
+  Las flechas de vistas y entre motores representan linaje lógico. No ejecutar como DDL.
+  Azul indica autoridad, naranja copia persistente, verde vista y gris derivación auxiliar.
+  '''
+}
+
+Table ignite.extractions [headercolor: #1565C0] {
+  id uuid [pk]
+  extracted_info jsonb [note: 'Resultado original de cada ejecución de Ignite API.']
+}
+
+Table ignite.extraction_chunks [headercolor: #64748B] {
+  extraction_id uuid
+  chunk_index int
+  content text [note: 'Fragmento para búsqueda semántica. No sumar como línea financiera.']
+}
+
+Table autopilot_e2e.invoice_extraction_cache [headercolor: #64748B] {
+  sha256 text [pk]
+  extraction_id uuid [not null]
+  Note: 'Vínculo de pruebas por huella de bytes. No almacena el contenido extraído.'
+}
+
+Table ignite_flow.documents [headercolor: #1565C0] {
+  id uuid [pk]
+  sha256 text [unique, note: 'SHA-256 del archivo o clave sintética ignite:<id>.']
+  file_name text
+}
+
+Table ignite_flow.extractions [headercolor: #D97706] {
+  id uuid [pk]
+  document_id uuid [unique, not null]
+  ignite_extraction_id uuid [unique, note: 'Opcional. Puede faltar por espera de persistencia o extracción alternativa.']
+  doc_number text
+  via text
+  rows jsonb [note: 'Copia normalizada o única evidencia si no existe un original asociado.']
+}
+
+Table ignite_flow.reconciliation_runs [headercolor: #1565C0] {
+  id uuid [pk]
+  es_prueba boolean
+  summary text [note: 'Las entradas de prueba pueden tener huella y número sin ID de extracción.']
+  mirror_version bigint
+  azure_mirror_pending boolean
+}
+
+Table ignite_flow.reconciliation_matches [headercolor: #1565C0] {
+  id uuid [pk]
+  run_id uuid
+  invoice_document_id uuid [note: 'Puede faltar en pruebas por archivo.']
+  invoice_number text [note: 'No identifica por sí solo al emisor ni a la versión.']
+  outcome text
+}
+
+Table rpt_conciliacion.rpt_azure_invoice_extractions [headercolor: #00897B] {
+  extraction_id uuid [pk]
+  payload text
+}
+
+Table rpt_conciliacion.rpt_azure_invoice_extraction_items [headercolor: #00897B] {
+  extraction_id uuid
+  item_number bigint
+  fields jsonb
+  indexes {
+    (extraction_id, item_number) [pk]
+  }
+}
+
+Table rpt_conciliacion.int_flow_mirror_outcomes [headercolor: #00897B] {
+  run_id uuid [pk]
+  outcomes jsonb
+}
+
+Table mirror.invoice_extractions [headercolor: #D97706] {
+  extraction_id uniqueidentifier [pk]
+  payload "nvarchar(max)" [note: 'Contiene el JSON completo, incluidas las líneas.']
+}
+
+Table mirror.invoice_extraction_items [headercolor: #D97706] {
+  extraction_id uniqueidentifier
+  item_number bigint
+  Numero_Factura "nvarchar(max)"
+  Emisor "nvarchar(max)"
+  fields "nvarchar(max)" [note: 'JSON por línea además de las columnas de consulta.']
+  indexes {
+    (extraction_id, item_number) [pk]
+  }
+}
+
+Table mirror.reconciliation_runs [headercolor: #D97706] {
+  run_id uniqueidentifier [pk]
+  mirror_version bigint
+  is_test bit
+  outcomes "nvarchar(max)"
+}
+
+Table mirror.reconciliation_outcomes [headercolor: #00897B] {
+  run_id uniqueidentifier
+  extraction_id uniqueidentifier
+  Note: 'Excluye pruebas y cruces reemplazados.'
+}
+
+Table mirror.latest_invoices [headercolor: #00897B] {
+  extraction_id uniqueidentifier
+  reconciliation_run_id uniqueidentifier
+  Note: 'Elige la última extracción por factura y emisor. Puede incluir pruebas sin cruce operativo.'
+}
+
+Table mirror.latest_invoice_items [headercolor: #00897B] {
+  extraction_id uniqueidentifier
+  item_number bigint
+  Note: 'Hereda la selección de facturas y el riesgo de incluir pruebas.'
+}
+
+Table mirror.invoice_projection_status [headercolor: #00897B] {
+  extraction_id uniqueidentifier
+  expected_items bigint
+  projection_status "nvarchar(4000)"
+}
+
+Ref: ignite.extraction_chunks.extraction_id > ignite.extractions.id
+Ref: autopilot_e2e.invoice_extraction_cache.extraction_id > ignite.extractions.id
+Ref: ignite_flow.extractions.document_id - ignite_flow.documents.id
+Ref: ignite_flow.extractions.ignite_extraction_id - ignite.extractions.id
+Ref: ignite_flow.reconciliation_matches.invoice_document_id > ignite_flow.documents.id
+Ref: ignite_flow.reconciliation_matches.run_id > ignite_flow.reconciliation_runs.id
+Ref: rpt_conciliacion.rpt_azure_invoice_extractions.extraction_id - ignite.extractions.id
+Ref: rpt_conciliacion.rpt_azure_invoice_extraction_items.extraction_id > rpt_conciliacion.rpt_azure_invoice_extractions.extraction_id
+Ref: rpt_conciliacion.int_flow_mirror_outcomes.run_id - ignite_flow.reconciliation_runs.id
+Ref: mirror.invoice_extractions.extraction_id - rpt_conciliacion.rpt_azure_invoice_extractions.extraction_id
+Ref: mirror.invoice_extraction_items.(extraction_id, item_number) - rpt_conciliacion.rpt_azure_invoice_extraction_items.(extraction_id, item_number)
+Ref: mirror.invoice_extraction_items.extraction_id > mirror.invoice_extractions.extraction_id
+Ref: mirror.reconciliation_runs.run_id - rpt_conciliacion.int_flow_mirror_outcomes.run_id
+Ref: mirror.reconciliation_outcomes.run_id > mirror.reconciliation_runs.run_id
+Ref: mirror.invoice_projection_status.extraction_id - mirror.invoice_extractions.extraction_id
+Ref: mirror.latest_invoices.extraction_id - mirror.invoice_extractions.extraction_id
+Ref: mirror.latest_invoices.reconciliation_run_id > mirror.reconciliation_runs.run_id
+Ref: mirror.latest_invoice_items.extraction_id > mirror.latest_invoices.extraction_id
+Ref: mirror.latest_invoice_items.(extraction_id, item_number) - mirror.invoice_extraction_items.(extraction_id, item_number)
+
+Table ap.proveedores [headercolor: #1565C0] {
+  proveedor_id int [pk]
+  ruc "char(11)"
+}
+Table ap.facturas [headercolor: #1565C0] {
+  factura_id int [pk]
+  proveedor_id int
+  numero "nvarchar(20)"
+  Note: 'Factura registrada en el ERP. Publicar en mirror no crea esta fila.'
+}
+Table ap.cuentas_bancarias [headercolor: #1565C0] {
+  cuenta_id int [pk]
+}
+Table ap.movimientos_bancarios [headercolor: #1565C0] {
+  movimiento_id int [pk]
+  cuenta_id int
+}
+Table ap.pagos [headercolor: #1565C0] {
+  pago_id int [pk]
+  factura_id int
+  movimiento_id int
+}
+Ref: ap.facturas.proveedor_id > ap.proveedores.proveedor_id
+Ref: ap.movimientos_bancarios.cuenta_id > ap.cuentas_bancarias.cuenta_id
+Ref: ap.pagos.factura_id > ap.facturas.factura_id
+Ref: ap.pagos.movimiento_id > ap.movimientos_bancarios.movimiento_id
+
+TableGroup Neon_origen {
+  ignite.extractions
+  ignite.extraction_chunks
+  autopilot_e2e.invoice_extraction_cache
+}
+TableGroup Neon_operacion {
+  ignite_flow.documents
+  ignite_flow.extractions
+  ignite_flow.reconciliation_runs
+  ignite_flow.reconciliation_matches
+}
+TableGroup Neon_dbt {
+  rpt_conciliacion.rpt_azure_invoice_extractions
+  rpt_conciliacion.rpt_azure_invoice_extraction_items
+  rpt_conciliacion.int_flow_mirror_outcomes
+}
+TableGroup Azure_publicacion {
+  mirror.invoice_extractions
+  mirror.invoice_extraction_items
+  mirror.reconciliation_runs
+  mirror.reconciliation_outcomes
+  mirror.latest_invoices
+  mirror.latest_invoice_items
+  mirror.invoice_projection_status
+}
+TableGroup Azure_ERP {
+  ap.proveedores
+  ap.facturas
+  ap.pagos
+  ap.movimientos_bancarios
+  ap.cuentas_bancarias
+}

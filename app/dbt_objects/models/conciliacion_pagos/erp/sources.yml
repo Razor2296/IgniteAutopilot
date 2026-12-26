@@ -8,6 +8,13 @@ sources:
     tables:
       - name: proveedores
         description: "Un registro por proveedor del ERP, identificado fiscalmente por su RUC."
+        config:
+          meta:
+            governance:
+              owner: "ERP"
+              role: registro_financiero
+              grain: [proveedor_id]
+              scope: operacion
         columns:
           - name: proveedor_id
             data_type: int
@@ -40,6 +47,13 @@ sources:
             description: "Fecha y hora en que el ERP registró al proveedor."
       - name: cuentas_bancarias
         description: "Una cuenta bancaria propia por número de cuenta, con su banco, moneda y titular."
+        config:
+          meta:
+            governance:
+              owner: "ERP"
+              role: registro_financiero
+              grain: [cuenta_id]
+              scope: operacion
         columns:
           - name: cuenta_id
             data_type: int
@@ -63,6 +77,13 @@ sources:
             description: "Nombre del titular de la cuenta bancaria propia."
       - name: facturas
         description: "Una factura por proveedor y número, incluidas las anuladas. El ERP calcula el total sumando subtotal e IGV."
+        config:
+          meta:
+            governance:
+              owner: "ERP"
+              role: registro_financiero
+              grain: [factura_id]
+              scope: operacion
         data_tests:
           - unique_combination:
               config:
@@ -121,6 +142,13 @@ sources:
                     values: ["pendiente", "parcial", "pagada", "anulada"]
       - name: movimientos_bancarios
         description: "Un movimiento del estado de cuenta por combinación de cuenta, fecha, tipo, monto y clave de movimiento."
+        config:
+          meta:
+            governance:
+              owner: "ERP"
+              role: registro_financiero
+              grain: [movimiento_id]
+              scope: operacion
         data_tests:
           - unique_combination:
               config:
@@ -175,6 +203,13 @@ sources:
             description: "Referencia bancaria o, si está vacía, los primeros 200 caracteres de la descripción. Forma parte de la clave natural del movimiento."
       - name: pagos
         description: "Un pago de factura por combinación de factura, fecha, monto y clave de pago. Puede estar pendiente de vinculación bancaria."
+        config:
+          meta:
+            governance:
+              owner: "ERP"
+              role: registro_financiero
+              grain: [pago_id]
+              scope: operacion
         data_tests:
           - unique_combination:
               config:

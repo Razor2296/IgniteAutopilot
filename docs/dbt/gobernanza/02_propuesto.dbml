@@ -1,0 +1,146 @@
+Project gobierno_propuesto {
+  Note: '''
+  PROPUESTA para revisión. No representa el esquema instalado ni autoriza una migración.
+  Solo se muestran las claves y los campos necesarios para decidir qué conservar.
+  Azul identifica registros existentes, violeta contratos propuestos y verde vistas de consumo.
+  Los vínculos entre motores son lógicos. El ERP sigue siendo independiente.
+  '''
+}
+
+Table ignite.extractions [headercolor: #1565C0] {
+  id uuid [pk]
+  extracted_info jsonb [note: 'Original de Ignite API. Preservar por versión y según la retención aprobada.']
+}
+
+Table ignite_flow.documents [headercolor: #1565C0] {
+  id uuid [pk]
+  sha256 text [note: 'Separar huellas de bytes y claves sintéticas durante la validación.']
+}
+
+Table ignite_flow.reconciliation_runs [headercolor: #1565C0] {
+  id uuid [pk]
+  es_prueba boolean [not null]
+  mirror_version bigint
+  azure_mirror_pending boolean
+}
+
+Table ignite_flow.reconciliation_matches [headercolor: #1565C0] {
+  id uuid [pk]
+  run_id uuid
+  superseded_by_run_id uuid
+}
+
+Table propuesta_neon.entrada_factura [headercolor: #7C3AED] {
+  run_id uuid
+  mirror_version bigint
+  posicion int [note: 'Ordinal estable de la entrada dentro de la versión aprobada.']
+  document_id uuid
+  sha256_archivo "char(64)" [note: 'Solo si se conocen los bytes originales.']
+  extraction_id uuid [note: 'Nulo mientras no se pueda determinar una única versión.']
+  origen text
+  metodo_vinculo text [note: 'ID, huella, coincidencia inequívoca o pendiente. Registrar la evidencia sin sobrescribir la aprobación.']
+  lineas_esperadas bigint [note: 'Verificar antes de confirmar la publicación.']
+  indexes {
+    (run_id, mirror_version, posicion) [pk]
+  }
+  Note: 'Un vínculo por entrada, independiente del número de pagos. Una extracción puede aparecer en varias corridas.'
+}
+
+Table propuesta_neon.evidencia_local [headercolor: #7C3AED] {
+  document_id uuid
+  version_local bigint
+  origen text
+  rows jsonb
+  motivo text [note: 'Extracción sin original disponible, corrección o requisito de auditoría.']
+  indexes {
+    (document_id, version_local) [pk]
+  }
+  Note: 'Conservar las versiones que no puedan reconstruirse. No retirar las copias actuales hasta verificar equivalencia.'
+}
+
+Table mirror.reconciliation_runs [headercolor: #1565C0] {
+  run_id uniqueidentifier [pk]
+  mirror_version bigint
+  is_test bit
+  outcomes "nvarchar(max)"
+  Note: 'Última versión publicada por corrida. El historial de decisiones sigue en Neon.'
+}
+
+Table propuesta_azure.factura_publicada [headercolor: #7C3AED] {
+  extraction_id uniqueidentifier [pk]
+  identificador_emisor "nvarchar(200)"
+  numero_factura "nvarchar(200)"
+  moneda "nvarchar(10)"
+  total "decimal(18,2)"
+  lineas_esperadas bigint
+  Note: 'Una cabecera por versión de extracción. Validar precisión, moneda y consumidores antes de reducir el JSON.'
+}
+
+Table propuesta_azure.linea_publicada [headercolor: #7C3AED] {
+  extraction_id uniqueidentifier
+  item_number bigint
+  descripcion "nvarchar(max)"
+  importe "decimal(18,2)"
+  indexes {
+    (extraction_id, item_number) [pk]
+  }
+  Note: 'Una partida por ordinal de extracción. Las columnas de cabecera se consultan por la clave.'
+}
+
+Table propuesta_azure.corrida_factura [headercolor: #7C3AED] {
+  run_id uniqueidentifier
+  mirror_version bigint
+  posicion int
+  extraction_id uniqueidentifier [not null]
+  indexes {
+    (run_id, mirror_version, posicion) [pk]
+  }
+  Note: 'Asociación verificada. Cambiar la versión visible solo cuando estén completas todas sus entradas.'
+}
+
+Table propuesta_azure.facturas_operativas [headercolor: #00897B] {
+  extraction_id uniqueidentifier [pk]
+  Note: 'Vista. Admitir solo vínculos vigentes de corridas operativas confirmadas antes de elegir la última versión por emisor y factura.'
+}
+
+Table propuesta_azure.lineas_operativas [headercolor: #00897B] {
+  extraction_id uniqueidentifier
+  item_number bigint
+  indexes {
+    (extraction_id, item_number) [pk]
+  }
+  Note: 'Vista. Partir únicamente de las cabeceras operativas, sin multiplicar líneas por número de corridas.'
+}
+
+Ref: ignite_flow.reconciliation_matches.run_id > ignite_flow.reconciliation_runs.id
+Ref: ignite_flow.reconciliation_matches.superseded_by_run_id > ignite_flow.reconciliation_runs.id
+Ref: propuesta_neon.entrada_factura.run_id > ignite_flow.reconciliation_runs.id
+Ref: propuesta_neon.entrada_factura.document_id > ignite_flow.documents.id
+Ref: propuesta_neon.entrada_factura.extraction_id > ignite.extractions.id
+Ref: propuesta_neon.evidencia_local.document_id > ignite_flow.documents.id
+Ref: mirror.reconciliation_runs.run_id - ignite_flow.reconciliation_runs.id
+Ref: propuesta_azure.factura_publicada.extraction_id - ignite.extractions.id
+Ref: propuesta_azure.corrida_factura.(run_id, mirror_version, posicion) - propuesta_neon.entrada_factura.(run_id, mirror_version, posicion)
+Ref: propuesta_azure.corrida_factura.run_id > mirror.reconciliation_runs.run_id
+Ref: propuesta_azure.corrida_factura.extraction_id > propuesta_azure.factura_publicada.extraction_id
+Ref: propuesta_azure.linea_publicada.extraction_id > propuesta_azure.factura_publicada.extraction_id
+Ref: propuesta_azure.facturas_operativas.extraction_id - propuesta_azure.factura_publicada.extraction_id
+Ref: propuesta_azure.lineas_operativas.extraction_id > propuesta_azure.facturas_operativas.extraction_id
+Ref: propuesta_azure.lineas_operativas.(extraction_id, item_number) - propuesta_azure.linea_publicada.(extraction_id, item_number)
+
+TableGroup Neon {
+  ignite.extractions
+  ignite_flow.documents
+  ignite_flow.reconciliation_runs
+  ignite_flow.reconciliation_matches
+  propuesta_neon.entrada_factura
+  propuesta_neon.evidencia_local
+}
+TableGroup Azure {
+  mirror.reconciliation_runs
+  propuesta_azure.corrida_factura
+  propuesta_azure.factura_publicada
+  propuesta_azure.linea_publicada
+  propuesta_azure.facturas_operativas
+  propuesta_azure.lineas_operativas
+}

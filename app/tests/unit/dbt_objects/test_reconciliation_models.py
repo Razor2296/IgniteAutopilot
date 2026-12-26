@@ -146,6 +146,42 @@ def test_operation_diagram_covers_neon_views():
     assert Counter(relations) == Counter(views)
 
 
+def test_governance_dictionary_matches_current_diagram():
+    """Keep ownership, scope and row keys aligned with the current DBML, excluding proposed tables."""
+    diagram = (DBT.parents[1] / "docs/dbt/gobernanza/01_actual.dbml").read_text(encoding="utf-8")
+    entities = dict(re.findall(r"^Table (\w+\.\w+)[^\n]*\{\n(.*?)^\}", diagram, re.MULTILINE | re.DOTALL))
+    governed = {}
+    for folder in TARGET_FOLDERS:
+        sources = yaml.safe_load((MODELS / folder / "sources.yml").read_text(encoding="utf-8"))["sources"]
+        for source in sources:
+            for table in source["tables"]:
+                name = f"{source['schema']}.{table.get('identifier', table['name'])}"
+                if name in entities or folder == "erp" or "governance" in table.get("config", {}).get("meta", {}):
+                    governed[name] = table
+    catalog = NeonCatalog()
+    models = yaml.safe_load((NEON / "schema.yml").read_text(encoding="utf-8"))["models"]
+    roles = {"invoice_export", "item_export", "mirror_outcomes"}
+    for model in models:
+        config = model["config"]
+        if config.get("meta", {}).get("runtime_view") in roles:
+            governed[f"{catalog.schema}.{config.get('alias', model['name'])}"] = model
+    assert len(governed) >= 13
+    for name, entity in governed.items():
+        assert name in entities, name
+        policy = entity["config"]["meta"]["governance"]
+        assert policy["owner"] and policy["role"], name
+        assert policy["scope"] in {"operacion", "mixto", "sin_clasificar"}, name
+        keys = policy["grain"]
+        primary = [column["name"] for column in entity["columns"]
+                   if column.get("config", {}).get("meta", {}).get("primary_key")]
+        assert keys and keys == primary, name
+        diagram_keys = re.findall(r"^  (\w+) \S+ \[pk\]", entities[name], re.MULTILINE)
+        composite = re.search(r"^    \(([^)]+)\) \[pk\]", entities[name], re.MULTILINE)
+        if composite:
+            diagram_keys = [key.strip() for key in composite[1].split(",")]
+        assert diagram_keys == keys, name
+
+
 def offline_cases():
     """Select the SQLite-compatible cases explicitly tagged in the native dbt suite."""
     cases = yaml.safe_load((NEON / "unit_tests.yml").read_text(encoding="utf-8"))["unit_tests"]

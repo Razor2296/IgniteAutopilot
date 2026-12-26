@@ -100,6 +100,11 @@ models:
     config:
       meta:
         runtime_view: mirror_outcomes
+        governance:
+          owner: Autopilot
+          role: vista_exportacion
+          grain: [run_id]
+          scope: mixto
       tags: [metadata]
     description: "Una lista ordenada de resultados por ejecución terminada con informe listo, antes de aplicar los filtros de publicación."
     columns:
@@ -203,6 +208,11 @@ models:
     config:
       meta:
         runtime_view: invoice_export
+        governance:
+          owner: Autopilot
+          role: vista_exportacion
+          grain: [extraction_id]
+          scope: sin_clasificar
       tags: [metadata]
     description: "Una extracción de factura de Ignite API preparada para su publicación en Azure SQL, con datos y metadatos en JSON."
     columns:
@@ -229,6 +239,11 @@ models:
     config:
       meta:
         runtime_view: item_export
+        governance:
+          owner: Autopilot
+          role: vista_exportacion
+          grain: [extraction_id, item_number]
+          scope: sin_clasificar
       tags: [metadata]
     description: "Una fila por partida de una extracción compatible, en el orden original. Las plantillas no compatibles se conservan solo en la cabecera."
     data_tests:
@@ -459,7 +474,7 @@ models:
         data_tests: [unique, not_null]
       - name: sha256
         data_type: text
-        description: "Huella SHA-256 del contenido del archivo. Permite reconocer el mismo archivo aunque cambie de nombre."
+        description: "Clave de ingreso. Para archivos recibidos contiene el SHA-256 de los bytes. Para extracciones adoptadas contiene ignite:<id> y no verifica los bytes originales."
       - name: archivo
         data_type: text
         description: "Nombre del archivo registrado al recibir el documento."
@@ -1020,7 +1035,7 @@ models:
         description: "Tamaño del archivo en bytes."
       - name: sha256
         data_type: text
-        description: "Huella SHA-256 del contenido del archivo. Permite reconocer el mismo archivo aunque cambie de nombre."
+        description: "Clave de ingreso. Para archivos recibidos contiene el SHA-256 de los bytes. Para extracciones adoptadas contiene ignite:<id> y no verifica los bytes originales."
         data_tests: [unique, not_null]
       - name: origen
         data_type: text

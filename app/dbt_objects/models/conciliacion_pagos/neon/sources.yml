@@ -110,7 +110,14 @@ sources:
             data_type: timestamp with time zone
             description: "Fecha y hora en que Autopilot registró el mensaje."
       - name: documents
-        description: "Un archivo único por huella SHA-256. Las recepciones repetidas se contabilizan en el mismo registro."
+        description: "Un documento por clave de ingreso. Las recepciones repetidas con la misma clave se contabilizan en el mismo registro."
+        config:
+          meta:
+            governance:
+              owner: "Autopilot"
+              role: registro_operativo
+              grain: [id]
+              scope: mixto
         columns:
           - name: id
             data_type: uuid
@@ -121,7 +128,7 @@ sources:
             data_tests: [unique, not_null]
           - name: sha256
             data_type: text
-            description: "Huella SHA-256 del contenido del archivo. Permite reconocer el mismo archivo aunque cambie de nombre."
+            description: "Clave de ingreso. Para archivos recibidos contiene el SHA-256 de los bytes. Para extracciones adoptadas contiene ignite:<id> y no verifica los bytes originales."
             data_tests:
               - unique:
                   config:
@@ -215,6 +222,13 @@ sources:
             description: "Metadatos adicionales en JSON que el servicio de recepción asocia al documento."
       - name: extractions
         description: "La extracción asociada a cada documento de Autopilot, con datos normalizados y referencias a las versiones de Ignite API."
+        config:
+          meta:
+            governance:
+              owner: "Autopilot"
+              role: copia_normalizada
+              grain: [id]
+              scope: mixto
         columns:
           - name: id
             data_type: uuid
@@ -278,7 +292,7 @@ sources:
             description: "Método o servicio por el que se obtuvo la extracción."
           - name: rows
             data_type: jsonb
-            description: "Arreglo JSON con los campos de cada línea o movimiento leído en el documento."
+            description: "Líneas normalizadas del documento. Si falta el vínculo con Ignite API, pueden ser la única evidencia de la extracción."
           - name: insights
             data_type: jsonb
             description: "Información complementaria en JSON obtenida durante el análisis del documento."
@@ -394,6 +408,13 @@ sources:
             description: "Función de la fuente. El código invoices aporta facturas y payments aporta pagos."
       - name: reconciliation_runs
         description: "Una ejecución de conciliación, operativa o de prueba, con sus totales, decisiones y estado de publicación."
+        config:
+          meta:
+            governance:
+              owner: "Autopilot"
+              role: registro_operativo
+              grain: [id]
+              scope: mixto
         columns:
           - name: id
             data_type: uuid
@@ -514,6 +535,13 @@ sources:
                     field: id
       - name: reconciliation_matches
         description: "Un resultado de conciliación de una factura o un pago, con la evidencia del cruce y la referencia a una eventual corrección."
+        config:
+          meta:
+            governance:
+              owner: "Autopilot"
+              role: registro_operativo
+              grain: [id]
+              scope: mixto
         columns:
           - name: id
             data_type: uuid
@@ -641,6 +669,13 @@ sources:
     tables:
       - name: extractions
         description: "Una ejecución de extracción de Ignite API, con su resultado original, metadatos del archivo y consumo del modelo."
+        config:
+          meta:
+            governance:
+              owner: "Ignite API"
+              role: extraccion_original
+              grain: [id]
+              scope: sin_clasificar
         columns:
           - name: id
             data_type: uuid
