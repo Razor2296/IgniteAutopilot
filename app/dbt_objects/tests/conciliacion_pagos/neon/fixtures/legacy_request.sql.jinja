@@ -1,0 +1,29 @@
+{% macro relation() -%}{{ source('ignite_flow', 'reconciliation_requests') }}{%- endmacro %}
+
+{% macro insert_evidence() %}
+insert into {{ relation() }} (id, operation, payload)
+               values (%s, 'invoice_amounts', '{"extractions":[{"idx":0,"rows":[]}]}') returning result
+{% endmacro %}
+
+{% macro old_update() %}
+update {{ relation() }} set result = '[]' where id = %s and result is null
+{% endmacro %}
+
+{% macro insert_match() %}
+insert into {{ relation() }} (id, operation, payload) values (%s, 'match', '{}')
+{% endmacro %}
+
+{% macro count_requests() %}
+select count(*) as total from {{ relation() }}
+{% endmacro %}
+
+{% macro add_expired() %}
+insert into {{ relation() }} (id, operation, payload, result, created_at)
+               values ('10000000-0000-0000-0000-000000000001', 'match', '{}', '[]', now() - interval '7 days'),
+                      ('10000000-0000-0000-0000-000000000002', 'validate', '{}', null, now())
+{% endmacro %}
+
+{% macro remaining() %}
+select id::text from {{ relation() }}
+               where id in ('10000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000002')
+{% endmacro %}

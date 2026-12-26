@@ -499,6 +499,26 @@ def runtime_sql(key: str) -> str:
     return dbt_query(_runtime_statements()[key])
 
 
+def purge_legacy_requests(conn: psycopg.Connection, hours: int, seconds: int) -> None:
+    """Expire abandoned requests from older callers without waiting on active ones.
+
+    Raises:
+        psycopg.Error: The cleanup query failed.
+    """
+    conn.execute(runtime_sql("purge_legacy_requests"), (hours, seconds))
+
+
+def evaluate_reconciliation(conn: psycopg.Connection, operation: str, payload: dict, settings: dict) -> list | None:
+    """Evaluate with the deployed rules only if workbook settings and field bindings still match.
+
+    Raises:
+        psycopg.Error: The database could not run the versioned function.
+    """
+    return conn.execute(
+        runtime_sql("evaluate_reconciliation"), (Jsonb(settings), operation, Jsonb(payload)),
+    ).fetchone()["result"]
+
+
 def invoice_reconciliation_scope(conn: psycopg.Connection, document_id: str) -> dict[str, Any] | None:
     """Resolve an invoice version to its current extraction and complete document lineage."""
     return conn.execute(

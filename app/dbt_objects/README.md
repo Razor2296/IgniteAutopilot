@@ -96,29 +96,42 @@ sqlcmd -S . -E -C -I -i sql\conciliacion_pagos\02_ejemplo_nuevas_facturas.sql  #
 .\run_dbt.ps1 -Command "docs generate"; .\run_dbt.ps1 -Target erp -Command "docs serve"   # lineage graph
 ```
 
-For each document reconciliation stage, the MCP stages its normalized inputs under a UUID,
-runs dbt and reads the results. dbt first resolves the invoice amount and flags conflicting
-totals or incomplete invoice lines. When an explicit payable total exists, it is the sole
-amount candidate. The legacy subtotal and tax fallback applies only when no total is
-present. A run with registered ERP invoices then validates them before matching payments.
-The same command applies to these stages:
+### Publicación de reglas y vistas de Neon
 
-```text
-dbt run --target neon --select int_ejecutar_conciliacion --vars '{reconciliation_request_id: "<request UUID without hyphens>"}'
+Al integrar en `main`, el flujo de ACA calcula qué publicar mediante
+`scripts/ci/neon_release.py`. Un cambio exclusivo del SQL de vistas de Neon
+o de la macro de reglas omite la imagen MCP. Los cambios mixtos publican
+primero las vistas y las reglas, luego despliegan la aplicación. El flujo
+usa la identidad de Azure para leer `AUTOPILOT-DATABASE-URL` de Key Vault.
+La opción manual `neon_only` vuelve a publicar desde la revisión vigente
+de `main`. Una reversión de imagen no modifica las reglas. Para revertir
+el SQL, revierte su cambio en Git e integra la corrección en `main`.
+
+El despliegue prueba las vistas, ejecuta los modelos de vista de Neon y
+publica las funciones mediante el siguiente comando desde esta carpeta.
+Las vistas se actualizan por separado. La publicación de funciones,
+el trigger y sus comprobaciones comparten una transacción.
+
+```sh
+dbt run --profiles-dir . --target neon --select config.materialized:reconciliation_request --vars 'publish_reconciliation_rules: true'
 ```
 
-The `invoice_amounts` operation receives every extraction, including empty row sets. It returns
-`unreadable` for an empty extraction so its position is preserved alongside the other invoices.
-The `match` operation marks review and incomplete results with `needs_attention`. The MCP saves
-the flag with the proposal so decision emails can reuse it without repeating the reconciliation.
+El MCP consulta `ignite_rules_v1.evaluate` con parámetros vinculados para
+`invoice_amounts`, `validate` y `match`. Cada consulta comprueba el mapa de
+campos y los criterios que se muestran en Excel. Si difieren, actualiza
+el cliente. La conciliación manual hace esta comprobación antes de extraer
+archivos. El servidor no recurre a una copia local del cálculo.
 
-The model runs the SQL in a session private to that dbt invocation and writes the outcome to
-`ignite_flow.reconciliation_requests`. The MCP removes the handoff row after reading it and
-persists outcomes through the existing audit path. Each new request also purges abandoned handoffs older
-than the configured retention plus the dbt timeout, skipping rows that are locked. The cloud image includes
-the dbt CLI.
-Windows uses `dbt` on PATH or `%LOCALAPPDATA%\IgniteAutopilot\dbt-venv\Scripts\dbt.exe`
-with the PostgreSQL adapter installed. The installer creates that folder when the executable is missing.
+Los clientes anteriores todavía ejecutan su CLI. El trigger resuelve la
+solicitud al insertar en `ignite_flow.reconciliation_requests`, antes del
+UPDATE condicionado a un resultado nulo. El contrato inicial se conserva
+en `ignite_rules_v1.legacy_contract()`. Si el contrato cambia, esos clientes
+deben actualizarse. Este mecanismo presupone el formato de solicitudes
+vigente durante la migración. No repara instalaciones con archivos duplicados.
+Las vistas del ERP local y la publicación del espejo de Azure SQL conservan
+sus procesos propios. El proyecto instalado aún aporta metadatos, consultas
+de ejecución y la configuración de campos que interpreta Python.
+
 Business defaults are defined in `dbt_project.yml`.
 The `invoice_extraction_fields` mapping in that file assigns template properties to
 reconciliation roles. Add an alias there when an Ignite API field is renamed. Extra
@@ -198,8 +211,8 @@ Para consultar el catálogo de un destino desde esta carpeta, ejecuta
 `dbt docs generate --profiles-dir . --target erp` y luego
 `dbt docs serve --profiles-dir . --target erp`. Para Neon, configura la
 conexión y sustituye `erp` por `neon` en ambos comandos.
-El modelo `int_ejecutar_conciliacion` actualiza una solicitud y no expone
-columnas propias. Sus entradas y resultados se describen en
+El modelo `int_ejecutar_conciliacion` publica funciones y no expone
+columnas propias. Las solicitudes de clientes anteriores se describen en
 `ignite_flow.reconciliation_requests`.
 
 ### Unit tests for ERP and Neon views

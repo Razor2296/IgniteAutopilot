@@ -80,7 +80,7 @@ def test_conflicting_stated_invoice_totals_are_incomplete(reconciliation_sql):
     assert invoice.missing_required_fields
 
 
-def test_invoice_template_aliases_and_additional_fields(reconciliation_sql, monkeypatch):
+def test_invoice_template_aliases_and_additional_fields(deploy_rules, monkeypatch):
     """Resolve renamed template properties through configuration and ignore unrelated fields."""
     configured = rec.DBT_RULES["invoice_extraction_fields"]
     monkeypatch.setitem(rec.DBT_RULES, "invoice_extraction_fields", {
@@ -89,6 +89,7 @@ def test_invoice_template_aliases_and_additional_fields(reconciliation_sql, monk
         "amounts": {**configured["amounts"], "stated_total": ["PayableAmount"]},
     })
 
+    deploy_rules(rec.DBT_RULES)
     invoice = rec.invoice_from_rows([{"InvoiceNo": "SV-2026-403", "PayableAmount": "41682.75", "Extra": "99"}], "invoice.pdf")
 
     assert invoice.number == "SV-2026-403"

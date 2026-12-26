@@ -64,7 +64,7 @@ def test_runtime_statements():
     assert keys == set(flow_store._runtime_statements())
 
 
-@pytest.mark.parametrize("module", ["flow_store.py", "reconciliation_mirror.py"])
+@pytest.mark.parametrize("module", ["flow_store.py", "reconciliation_mirror.py", "reconciliation.py"])
 def test_no_hardcoded_relations(module):
     """Reject embedded view names, including unqualified names and the bootstrap view."""
     source = Path(flow_store.__file__).with_name(module).read_text(encoding="utf-8")

@@ -94,6 +94,29 @@ def types_of(run: Run) -> list[EventType]:
 
 
 @pytest.mark.asyncio
+async def test_unavailable_rules_stop_reconciliation_before_another_extraction(tmp_path, monkeypatch):
+    """A broken installation cannot be repaired by asking the model for another attempt."""
+    name = "documents__reconcile_payments"
+    script = [([tool_use("t1", name, {}), tool_use("t2", "documents__extract_document", {})], "tool_use")]
+    runner, brain, host = make_runner(tmp_path, script, {name: Risk.READ})
+
+    async def unavailable_rules(tool, arguments):
+        """Simulate a failed rules preflight."""
+        host.calls.append((tool, arguments))
+        return "Incompatible dbt contract\nAUTOPILOT_DBT_UNAVAILABLE=true", True
+
+    monkeypatch.setattr(host, "call", unavailable_rules)
+    run = Run("thr_duplicate")
+    await runner.execute(run, RunRequest(text="Reconcile"))
+    assert run.state is RunState.FAILED
+    assert len(host.calls) == len(brain.requests) == 1
+    assert types_of(run)[-2:] == [EventType.ERROR, EventType.DONE]
+    assert run.events[-2].data["text"] == "Incompatible dbt contract"
+    results = runner.threads.load("thr_duplicate")["messages"][-1]["content"]
+    assert [item["tool_use_id"] for item in results] == ["t1", "t2"]
+
+
+@pytest.mark.asyncio
 async def test_read_tool_runs_without_approval_and_thread_is_saved(tmp_path):
     """A read tool executes directly; the answer and the tool step land in the transcript."""
     script = [

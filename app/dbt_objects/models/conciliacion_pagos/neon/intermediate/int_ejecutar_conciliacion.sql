@@ -2,26 +2,22 @@
     materialized='reconciliation_request',
     alias='int_ejecutar_conciliacion',
     tags=['conciliacion_documentos'],
-    enabled=var('reconciliation_request_id', none) is not none
+    enabled=var('publish_reconciliation_rules', false)
 ) }}
 
-{% set request_id = var('reconciliation_request_id', none) %}
-{% if request_id %}
-{% if not modules.re.fullmatch('[0-9a-f]{32}', request_id) %}
-    {{ exceptions.raise_compiler_error('Invalid reconciliation request ID') }}
-{% endif %}
-
-update {{ source('ignite_flow', 'reconciliation_requests') }} request
-set result = case request.operation
+-- The legacy queue stays in the graph for clients installed before the direct SQL interface.
+-- depends_on: {{ source('ignite_flow', 'reconciliation_requests') }}
+select case request.operation
+    when 'check' then '[]'::jsonb
     when 'invoice_amounts' then (
         select coalesce(jsonb_agg(to_jsonb(row) || jsonb_build_object(
             'unreadable', jsonb_array_length(request.payload->'extractions'->row.idx->'rows') = 0
         )), '[]'::jsonb)
-        from pg_temp.resolver_importe_factura(request.payload->'extractions') row
+        from ignite_rules_v1.resolver_importe_factura(request.payload->'extractions') row
     )
     when 'validate' then (
         select coalesce(jsonb_agg(to_jsonb(row)), '[]'::jsonb)
-        from pg_temp.validar_facturas(
+        from ignite_rules_v1.validar_facturas(
             request.payload->'invoices', request.payload->'registered',
             coalesce((request.payload->>'tolerance')::double precision, {{ var('tolerancia_monto') }})
         ) row
@@ -30,7 +26,7 @@ set result = case request.operation
         select coalesce(jsonb_agg(to_jsonb(row) || jsonb_build_object(
             'needs_attention', row.outcome in ('review', 'incomplete')
         )), '[]'::jsonb)
-        from pg_temp.conciliar_documentos(
+        from ignite_rules_v1.conciliar_documentos(
             request.payload->'invoices', request.payload->'payments',
             coalesce((request.payload->>'tolerance')::double precision, {{ var('tolerancia_monto') }}),
             coalesce((request.payload->>'days_window')::integer, {{ var('ventana_dias_despues') }}),
@@ -43,5 +39,4 @@ set result = case request.operation
         ) row
     )
 end
-where request.id = '{{ request_id }}'::uuid and request.result is null
-{% endif %}
+from (select $1 as operation, $2 as payload) request

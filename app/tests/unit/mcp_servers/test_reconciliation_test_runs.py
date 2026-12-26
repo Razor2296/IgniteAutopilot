@@ -3,7 +3,9 @@
 import asyncio
 import json
 import logging
+import os
 import shutil
+import subprocess
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
@@ -15,12 +17,14 @@ from unittest.mock import MagicMock, Mock
 import psycopg
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
+from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
 
+from backend.core.settings import NO_WINDOW
 from mcp_servers.business import documents_server, flow_store, ignite_client, reconciliation, reconciliation_mirror
 from mcp_servers.business.reconciliation import Invoice, Payment, reconcile, validate_invoices
 
-from ..dbt_objects.neon_catalog import NeonCatalog, request_model
+from ..dbt_objects.neon_catalog import NeonCatalog
 
 logger = logging.getLogger(__name__)
 
@@ -182,8 +186,23 @@ def test_inputs(cached_inputs, monkeypatch):
          "score": 90, "reasons": ["amount", "invoice number", "date"], "confidence": "high"},
     ]
     invoice_evidence = [{"idx": 0, "amounts": [100.0], "lines": 1, "missing_required_fields": False}]
-    monkeypatch.setattr(reconciliation, "_execute_dbt", Mock(side_effect=[invoice_evidence, rows]))
+    monkeypatch.setattr(reconciliation, "_execute_dbt", Mock(side_effect=[[], invoice_evidence, rows]))
     return cached_inputs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("label", ["", "test"])
+async def test_incompatible_rules_block_extraction(test_inputs, monkeypatch, label):
+    """Surface the mismatch before any invoice can be submitted again."""
+    monkeypatch.setattr(reconciliation, "_execute_dbt", Mock(side_effect=RuntimeError("incompatible")))
+    monkeypatch.setattr(flow_store, "start_reconciliation_test", Mock(return_value={}))
+    monkeypatch.setattr(flow_store, "finish_reconciliation_test", Mock())
+    process = Mock()
+    monkeypatch.setattr(documents_server, "process_file", process)
+    with pytest.raises(ToolError, match="AUTOPILOT_DBT_UNAVAILABLE=true") as error:
+        await documents_server.reconcile_payments(**{**test_inputs, "language": "es", "test_label": label})
+    assert "verificar las reglas" in str(error.value)
+    process.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -757,58 +776,63 @@ async def test_retry_of_completed_request_reuses_existing_neon_run(test_inputs, 
     mirror.assert_called_once_with(run_id)
     finish.assert_not_called()
 
-def test_dbt_handoff_uses_same_id_and_cleans_up_after_failure(monkeypatch):
-    """A failed dbt run is surfaced and only its own transient payload is deleted."""
+def test_incompatible_workbook_cannot_run(reconciliation_sql, monkeypatch):
+    """A stale MCP cannot silently display incorrect thresholds."""
+    monkeypatch.setitem(reconciliation.DBT_RULES, "ventana_dias_antes", -1)
+    with pytest.raises(RuntimeError, match="Incompatible Neon"):
+        reconciliation._execute_dbt("check", {})
+
+
+@pytest.fixture
+def legacy_request():
+    """Resolve the legacy handoff using the same Neon source as dbt."""
+    return NeonCatalog().fixture("legacy_request")
+
+
+def test_old_mcp_cannot_override_published_rules(reconciliation_sql, legacy_request):
+    """An older client sees a populated result before its local dbt model can write."""
+    with reconciliation_sql.transaction(force_rollback=True):
+        key = uuid.uuid4()
+        row = reconciliation_sql.execute(
+            legacy_request.insert_evidence(), (key,),
+        ).fetchone()
+        assert row["result"][0]["unreadable"]
+        assert reconciliation_sql.execute(
+            legacy_request.old_update(), (key,),
+        ).rowcount == 0
+
+
+def test_contract_change_blocks_old_clients(deploy_rules, reconciliation_sql, legacy_request):
+    """A pre-upgrade client cannot display stale criteria after an incompatible release."""
+    deploy_rules({**reconciliation.DBT_RULES, "ventana_dias_antes": 999})
+    with pytest.raises(psycopg.errors.RaiseException, match="client upgrade required"), reconciliation_sql.transaction():
+        reconciliation_sql.execute(
+            legacy_request.insert_match(),
+            (uuid.uuid4(),),
+        )
+
+
+def test_rule_update_does_not_need_a_client_restart(deploy_rules, reconciliation_sql):
+    """Both client paths use the new server threshold without a local settings update."""
+    payload = {"extractions": [{"idx": 0, "rows": []}]}
+    deploy_rules({**reconciliation.DBT_RULES, "umbral_sin_importe_flujo": 1000})
+    invoice = Invoice("A", date(2026, 1, 1), "Company", "", "", "USD", [10.0], "a.pdf")
+    assert reconcile([invoice], [])["no_charge"] == [invoice]
+    assert reconciliation._execute_dbt("invoice_amounts", payload)[0]["unreadable"]
+
+
+def test_new_client_uses_shared_rules_without_local_dbt(monkeypatch):
+    """Each operation uses one bound query and never invokes a subprocess."""
     database = MagicMock()
-    launch = Mock(side_effect=RuntimeError("dbt failed"))
-    monkeypatch.setattr(reconciliation, "_run_dbt_model", launch)
-
-    with pytest.raises(RuntimeError, match="dbt failed"):
-        reconciliation._execute_dbt("match", {"invoices": [], "payments": []}, database)
-
-    stage, purge, cleanup = [call.args for call in database.execute.call_args_list]
-    assert "for update skip locked" in purge[0]
-    request_id = stage[1][0]
-    assert stage[1][1] == "match"
-    launch.assert_called_once_with(request_id.hex)
-    assert cleanup[0].startswith("delete from ignite_flow.reconciliation_requests")
-    assert cleanup[1] == (request_id,)
+    database.execute.return_value.fetchone.return_value = {"result": []}
+    launch = Mock(side_effect=AssertionError("Unexpected dbt subprocess"))
+    monkeypatch.setattr(subprocess, "run", launch)
+    assert reconciliation._execute_dbt("match", {}, database) == []
+    database.execute.assert_called_once()
+    launch.assert_not_called()
 
 
-def test_dbt_cli_runs_only_the_request_model(monkeypatch):
-    """Use a real dbt run command and carry the connection password outside its arguments."""
-    launch = Mock(return_value=Mock(returncode=0))
-    monkeypatch.setattr(reconciliation.shutil, "which", Mock(return_value="dbt"))
-    monkeypatch.setattr(reconciliation, "database_url", lambda: "postgresql://test:example@localhost:5555/autopilot_test?sslmode=disable")
-    monkeypatch.setattr(reconciliation.subprocess, "run", launch)
-
-    request_id = "12345678123412341234123456789012"
-    reconciliation._run_dbt_model(request_id)
-
-    args = launch.call_args.args[0]
-    env = launch.call_args.kwargs["env"]
-    assert args[:4] == ["dbt", "run", "--target", "neon"]
-    assert args[args.index("--select") + 1] == request_model().stem
-    assert args[args.index("--vars") + 1] == f"reconciliation_request_id: '{request_id}'"
-    assert all("example" not in arg for arg in args)
-    assert env["DBT_NEON_PASSWORD"] == "example"
-    assert env["DBT_NEON_PORT"] == "5555"
-    assert env["DBT_NEON_SSLMODE"] == "disable"
-
-
-def test_dbt_cli_keeps_ssl_negotiable_when_the_url_omits_it(monkeypatch):
-    """The CI Postgres service has no certificate, so a missing sslmode must not force one."""
-    launch = Mock(return_value=Mock(returncode=0, stdout=b"", stderr=b""))
-    monkeypatch.setattr(reconciliation.shutil, "which", Mock(return_value="dbt"))
-    monkeypatch.setattr(reconciliation, "database_url", lambda: "postgresql://postgres:test-only@127.0.0.1:5432/autopilot_test")
-    monkeypatch.setattr(reconciliation.subprocess, "run", launch)
-
-    reconciliation._run_dbt_model("12345678123412341234123456789012")
-
-    assert launch.call_args.kwargs["env"]["DBT_NEON_SSLMODE"] == "prefer"
-
-
-def test_dbt_cli_completes_validation_and_payment_match(reconciliation_dsn, monkeypatch):
+def test_dbt_cli_completes_validation_and_payment_match(reconciliation_dsn, monkeypatch, tmp_path, legacy_request):
     """Resolve a stated total, validate it and match it using the actual dbt CLI.
 
     Raises:
@@ -818,7 +842,16 @@ def test_dbt_cli_completes_validation_and_payment_match(reconciliation_dsn, monk
     if not shutil.which("dbt"):
         pytest.skip("The actual dbt integration test requires dbt on PATH")
     monkeypatch.setattr(flow_store, "database_url", lambda: reconciliation_dsn)
-    monkeypatch.setattr(reconciliation, "database_url", lambda: reconciliation_dsn)
+    options = conninfo_to_dict(reconciliation_dsn)
+    env = dict(os.environ, DBT_NEON_HOST=options["host"], DBT_NEON_PORT=options.get("port", "5432"),
+               DBT_NEON_USER=options["user"], DBT_NEON_PASSWORD=options.get("password", ""),
+               DBT_NEON_DBNAME=options["dbname"], DBT_NEON_SSLMODE=options.get("sslmode", "prefer"),
+               DBT_SEND_ANONYMOUS_USAGE_STATS="false")
+    subprocess.run(
+        ["dbt", "run", "--profiles-dir", ".", "--target", "neon", "--select", "config.materialized:reconciliation_request",
+         "--vars", "publish_reconciliation_rules: true", "--target-path", str(tmp_path), "--log-path", str(tmp_path)],
+        cwd=reconciliation.DBT_PROJECT, env=env, check=True, timeout=120, creationflags=NO_WINDOW,
+    )
     date_paid = date(2026, 12, 2)
     invoice = reconciliation.invoice_from_rows([{
         "Numero_Factura": "F001-123", "Fecha_Factura": "2026-12-01", "Emisor": "Supplier",
@@ -832,7 +865,7 @@ def test_dbt_cli_completes_validation_and_payment_match(reconciliation_dsn, monk
     result = reconcile([invoice], [payment], today=date_paid)
     assert result["matched"][0]["score"] == 100
     with flow_store.connect() as database:
-        remaining = database.execute("select count(*) as total from ignite_flow.reconciliation_requests").fetchone()
+        remaining = database.execute(legacy_request.count_requests()).fetchone()
     assert remaining["total"] == 0
 
 
@@ -1063,18 +1096,15 @@ def test_save_extraction_cleans_nuls_in_postgres(reconciliation_dsn):
         finally:
             database.rollback()
 
-def test_dbt_purges_only_expired_handoffs(reconciliation_sql):
+def test_dbt_purges_only_expired_handoffs(reconciliation_sql, legacy_request):
     """Preserve fresh requests and remove abandoned inputs and results."""
     with reconciliation_sql.transaction(force_rollback=True):
         reconciliation_sql.execute(
-            """insert into ignite_flow.reconciliation_requests (id, operation, payload, result, created_at)
-               values ('10000000-0000-0000-0000-000000000001', 'match', '{}', '[]', now() - interval '7 days'),
-                      ('10000000-0000-0000-0000-000000000002', 'validate', '{}', null, now())"""
+            legacy_request.add_expired()
         )
         reconciliation._purge_stale_dbt_requests(reconciliation_sql)
         remaining = reconciliation_sql.execute(
-            """select id::text from ignite_flow.reconciliation_requests
-               where id in ('10000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000002')"""
+            legacy_request.remaining()
         ).fetchall()
         assert remaining == [{"id": "10000000-0000-0000-0000-000000000002"}]
 

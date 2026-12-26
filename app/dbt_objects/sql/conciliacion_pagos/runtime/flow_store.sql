@@ -1,3 +1,18 @@
+-- name: purge_legacy_requests
+delete from ignite_flow.reconciliation_requests
+where id in (
+    select id from ignite_flow.reconciliation_requests
+    where created_at < now() - make_interval(hours => %s, secs => %s)
+    for update skip locked
+)
+
+-- name: evaluate_reconciliation
+select case when not exists (
+    select 1 from jsonb_each(ignite_rules_v1.contract()) as c
+    where (%s::jsonb -> c.key) is distinct from c.value
+)
+            then ignite_rules_v1.evaluate(%s, %s::jsonb) end as result
+
 -- name: configure_session
 select set_config('search_path', 'ignite_flow,ignite,public,extensions', false)
 

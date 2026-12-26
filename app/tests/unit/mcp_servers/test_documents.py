@@ -117,6 +117,7 @@ async def test_reconcile_payments_refreshes_cached_invoice(env, reconciliation_s
 async def test_failed_folder_extraction_preserves_progress_and_provider_errors(env, monkeypatch):
     """A failed fallback explains both failures and keeps earlier successful extractions."""
     ws, calls = env
+    monkeypatch.setattr(docs.reconciliation, "_execute_dbt", lambda *args: [])
     first = ws / "factura1.pdf"
     second = ws / "factura2.pdf"
     first.write_bytes(b"invoice one")

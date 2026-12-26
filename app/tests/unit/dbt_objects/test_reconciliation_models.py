@@ -171,7 +171,7 @@ def test_no_literal_dbt_views_in_reconciliation_fixtures():
         for model in models_in(folder):
             names.update((model.stem, model_config(model)["alias"]))
     tests = DBT.parent / "tests/unit"
-    for path in (tests / "dbt_objects/test_reconciliation_models.py", tests / "dbt_objects/neon_catalog.py",
+    for path in (DBT.parent.parent / "scripts/ci/neon_release.py", tests / "dbt_objects/test_reconciliation_models.py", tests / "dbt_objects/neon_catalog.py",
                  tests / "mcp_servers/conftest.py",
                  tests / "mcp_servers/test_reconciliation_integrity.py", tests / "mcp_servers/test_reconciliation_test_runs.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"))

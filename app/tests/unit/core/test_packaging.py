@@ -3,6 +3,7 @@
 import json
 import logging
 import re
+import runpy
 from pathlib import Path
 
 import pytest
@@ -48,6 +49,13 @@ def test_build_is_windowless_and_outside_onedrive():
     assert "'--noconsole'" in BUILD_SCRIPT and "$env:TEMP" in BUILD_SCRIPT and "desktop\\autopilot.py" in BUILD_SCRIPT
 
 
+def test_upgrade_replaces_only_the_bundled_dbt_models():
+    """Moved SQL files must not survive in the old staging directories."""
+    cleanup = INSTALLER.split("[InstallDelete]")[1].split("[Files]")[0].strip()
+    assert cleanup == r'Type: filesandordirs; Name: "{app}\_internal\dbt_objects\models"'
+    assert 'Source: "{#SourceDir}\\*"; DestDir: "{app}"; Flags: recursesubdirs' in INSTALLER
+
+
 def test_installer_creates_the_existing_dbt_venv_when_it_is_missing():
     """The installer checks existing dbt environments as well as new installations."""
     script = (REPO_DIR / "packaging" / "Install-DbtVenv.ps1").read_text(encoding="utf-8")
@@ -87,3 +95,15 @@ def test_no_workflow_uploads_artifacts():
     offenders = [p.name for p in WORKFLOWS.glob("*.yml") if "upload-artifact" in p.read_text(encoding="utf-8")]
     logger.info("Workflows checked for artifacts: %s", offenders or "none")
     assert not offenders
+
+def test_neon_release_scope():
+    """A SQL-only Neon change publishes independently. Mixed releases also update the image."""
+    release = runpy.run_path(str(REPO_DIR / "scripts/ci/neon_release.py"))
+    targets = release["targets"]
+    view = release["NEON"] + "marts/example.sql"
+    assert targets([view, "docs/guide.md"]) == (True, False)
+    assert targets([release["RULES"]]) == (True, False)
+    assert targets([view, "app/backend/processors/agent.py"]) == (True, True)
+    assert targets(["app/dbt_objects/dbt_project.yml"]) == (True, True)
+    assert targets(["app/backend/processors/agent.py"]) == (False, True)
+    assert targets(["app/tests/unit/core/test_packaging.py"]) == (False, False)

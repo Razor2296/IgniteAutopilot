@@ -1,4 +1,4 @@
-"""Normalize payment evidence and run the reconciliation model through dbt."""
+"""Normalize payment evidence and call the reconciliation functions published by dbt."""
 
 import hashlib
 import json
@@ -6,7 +6,6 @@ import logging
 import os
 import re
 import shutil
-import subprocess
 import unicodedata
 from collections.abc import Callable
 from contextlib import nullcontext
@@ -14,27 +13,19 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Any, TypeVar
-from uuid import uuid4
 
 import psycopg
 import yaml
-from psycopg.conninfo import conninfo_to_dict
-from psycopg.types.json import Jsonb
 
 from backend.core.module_config import module_value
 from backend.core.paths import APP_DIR, DATA_FOLDER_NAME, LOCAL_APPDATA_ENV
-from backend.core.settings import NO_WINDOW, database_url
 from mcp_servers.business import flow_store
 
 logger = logging.getLogger("autopilot.mcp.documents.reconciliation")
 
 DBT_PROJECT = APP_DIR / "dbt_objects"
 """The bundled project that defines and runs document reconciliation."""
-
-REQUEST_SCHEMA_SQL = (DBT_PROJECT / "sql" / "conciliacion_pagos" / "reconciliation_requests.sql").read_text(encoding="utf-8")
-"""DDL for initializing or upgrading the short-lived reconciliation handoff."""
 
 DBT_TIMEOUT_SECONDS = module_value("reconciliation", "dbt_timeout_seconds")
 """Maximum duration of one targeted dbt invocation."""
@@ -545,95 +536,26 @@ def dbt_executable() -> str | None:
     return executable
 
 
-def _run_dbt_model(request_id: str) -> None:
-    """Run only the request model, with separate artifacts for concurrent invocations.
-
-    Raises:
-        RuntimeError: dbt is absent, is unconfigured, or cannot complete the request.
-    """
-    executable = dbt_executable()
-    url = database_url()
-    if not executable or not url:
-        raise RuntimeError("The reconciliation dbt executable or Neon connection is unavailable.")
-
-    try:
-        options = conninfo_to_dict(url)
-        env = os.environ.copy()
-        env.update({
-            "DBT_NEON_HOST": options["host"], "DBT_NEON_USER": options["user"],
-            "DBT_NEON_PASSWORD": options.get("password", ""), "DBT_NEON_DBNAME": options["dbname"],
-            # An omitted sslmode must stay negotiable: Neon URLs already say require, and the CI Postgres service has no SSL.
-            "DBT_NEON_PORT": options.get("port", "5432"), "DBT_NEON_SSLMODE": options.get("sslmode") or "prefer",
-            "DBT_SEND_ANONYMOUS_USAGE_STATS": "false",
-        })
-        with TemporaryDirectory(prefix="autopilot-dbt-") as artifacts:
-            completed = subprocess.run(
-                [executable, "run", "--target", "neon", "--threads", "1", "--select", "int_ejecutar_conciliacion",
-                 "--project-dir", str(DBT_PROJECT), "--profiles-dir", str(DBT_PROJECT),
-                 "--target-path", artifacts, "--log-path", artifacts, "--vars", f"reconciliation_request_id: '{request_id}'"],
-                env=env, capture_output=True, timeout=DBT_TIMEOUT_SECONDS, check=False, creationflags=NO_WINDOW,
-            )
-    except (OSError, KeyError, psycopg.Error, subprocess.TimeoutExpired) as exc:
-        raise RuntimeError("The reconciliation dbt process could not complete.") from exc
-    if completed.returncode:
-        secret = env.get("DBT_NEON_PASSWORD") or ""
-        detail = b"\n".join(part for part in (completed.stdout, completed.stderr) if part).decode("utf-8", errors="replace")
-        if secret:
-            detail = detail.replace(secret, "[REDACTED]")
-        logger.error("dbt reconciliation request %s exited with code %d: %s", request_id, completed.returncode, detail.strip())
-        raise RuntimeError("The reconciliation dbt model failed.")
-
-
 def _purge_stale_dbt_requests(database: psycopg.Connection) -> None:
     """Remove expired handoffs while skipping rows still locked by another writer."""
     try:
         with database.transaction():
-            database.execute(
-                """delete from ignite_flow.reconciliation_requests
-                   where id in (
-                       select id from ignite_flow.reconciliation_requests
-                       where created_at < now() - make_interval(hours => %s, secs => %s)
-                       for update skip locked
-                   )""",
-                (DBT_REQUEST_RETENTION_HOURS, DBT_TIMEOUT_SECONDS),
-            )
+            flow_store.purge_legacy_requests(database, DBT_REQUEST_RETENTION_HOURS, DBT_TIMEOUT_SECONDS)
     except psycopg.Error as exc:
         logger.warning("Could not purge expired reconciliation requests (%s)", type(exc).__name__)
 
 
 def _execute_dbt(operation: str, payload: dict[str, Any], conn: psycopg.Connection | None = None) -> list[dict[str, Any]]:
-    """Stage normalized inputs and read the result written by dbt.
+    """Call the shared versioned Neon rules without executing any packaged SQL model.
 
     Raises:
-        RuntimeError: dbt failed or did not write the result.
-        psycopg.Error: The request or its result could not be accessed.
+        RuntimeError: The installed client contract and deployed rules disagree.
+        psycopg.Error: Neon could not evaluate the request.
     """
-    request_id = uuid4()
     with nullcontext(conn) if conn is not None else flow_store.connect() as database:
-        insert = "insert into ignite_flow.reconciliation_requests (id, operation, payload) values (%s, %s, %s)"
-        params = (request_id, operation, Jsonb(payload))
-        try:
-            with database.transaction():
-                database.execute(insert, params)
-        except (psycopg.errors.UndefinedTable, psycopg.errors.InvalidSchemaName, psycopg.errors.CheckViolation) as exc:
-            if isinstance(exc, psycopg.errors.CheckViolation) and exc.diag.constraint_name != "reconciliation_requests_operation_check":
-                raise
-            logger.info("Initializing or updating the dbt reconciliation request table")
-            with database.transaction(), database.cursor() as cursor:
-                cursor.execute("select pg_advisory_xact_lock(hashtext('ignite_flow.reconciliation_requests'))")
-                cursor.execute(REQUEST_SCHEMA_SQL)
-            database.execute(insert, params)
-        try:
+        rows = flow_store.evaluate_reconciliation(database, operation, payload, DBT_RULES)
+        if not isinstance(rows, list):
+            raise RuntimeError("Incompatible Neon reconciliation rules. Update the client or deploy compatible rules.")
+        if operation == "check":
             _purge_stale_dbt_requests(database)
-            _run_dbt_model(request_id.hex)
-            row = database.execute(
-                "select result from ignite_flow.reconciliation_requests where id = %s", (request_id,),
-            ).fetchone()
-            if row is None or row["result"] is None:
-                raise RuntimeError("dbt did not write a reconciliation result.")
-            return row["result"]
-        finally:
-            try:
-                database.execute("delete from ignite_flow.reconciliation_requests where id = %s", (request_id,))
-            except psycopg.Error as exc:
-                logger.warning("Could not clean reconciliation request %s (%s)", request_id, type(exc).__name__)
+        return rows

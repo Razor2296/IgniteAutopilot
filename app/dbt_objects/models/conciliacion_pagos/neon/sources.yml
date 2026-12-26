@@ -6,7 +6,7 @@ sources:
     schema: ignite_flow
     tables:
       - name: reconciliation_requests
-        description: "Una solicitud temporal de cálculo que intercambian Autopilot y dbt, con sus datos de entrada y su respuesta."
+        description: "Solicitud temporal de un cliente anterior. Neon calcula la respuesta al recibir los datos de entrada."
         columns:
           - name: id
             data_type: uuid

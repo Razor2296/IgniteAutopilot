@@ -264,7 +264,7 @@ models:
   - name: int_ejecutar_conciliacion
     config:
       tags: [business]
-    description: "Ejecuta la operación solicitada y guarda la respuesta en ignite_flow.reconciliation_requests. No crea una tabla ni una vista de salida."
+    description: "Publica las funciones de conciliación en Neon y conecta las solicitudes de versiones anteriores con las mismas reglas."
   - name: int_flow_calidad_extraccion
     config:
       tags: [metadata]
