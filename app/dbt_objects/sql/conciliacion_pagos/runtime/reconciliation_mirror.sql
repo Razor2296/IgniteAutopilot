@@ -1,6 +1,6 @@
 -- name: publish_invoice_extractions
 with target as (
-    select id, mirror_version, es_prueba, case when es_prueba then summary::jsonb->'invoice_inputs' end as inputs
+    select id, es_prueba, case when es_prueba then summary::jsonb->'invoice_inputs' end as inputs
     from ignite_flow.reconciliation_runs
     where id = %s::uuid and product = 'autopilot' and status = 'done' and report_ready
 ), inputs as (
@@ -45,8 +45,7 @@ with target as (
 ), counts as (
     select extraction_id, count(*) as item_count from items group by extraction_id
 )
-select t.mirror_version,
-       case when t.es_prueba and not exists (select 1 from invoices) then greatest(1, (select count(*) from resolved))
+select case when t.es_prueba and not exists (select 1 from invoices) then greatest(1, (select count(*) from resolved))
             else (select count(*) from resolved r
              where not exists (select 1 from counts c where c.extraction_id::text = r.ref)) end as missing_inputs,
        jsonb_build_object(

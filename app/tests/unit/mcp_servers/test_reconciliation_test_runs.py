@@ -438,13 +438,13 @@ def test_azure_retry_acknowledges_only_after_commit(monkeypatch):
     monkeypatch.setattr(reconciliation_mirror, "_publish_dbt", events.dbt)
     monkeypatch.setattr(reconciliation_mirror, "publish_invoice_extractions", Mock())
     neon = Mock()
-    neon.execute.side_effect = [Mock(**{"fetchall.return_value": [run]}), psycopg.OperationalError(),
-                                Mock(**{"fetchall.return_value": [run]}), Mock(rowcount=1)]
+    neon.execute.side_effect = [Mock(**{"fetchall.return_value": [run]}), Mock(), psycopg.OperationalError(),
+                                Mock(**{"fetchall.return_value": [run]}), Mock(), Mock(rowcount=1)]
     events.attach_mock(neon.execute, "neon")
 
     assert reconciliation_mirror.publish_test_run(neon, run_id) is False
     assert reconciliation_mirror.publish_test_run(neon, run_id) is True
-    assert [call[0] for call in events.mock_calls] == ["neon", "dbt", "neon", "neon", "dbt", "neon"]
+    assert [call[0] for call in events.mock_calls] == ["neon", "neon", "dbt", "neon"] * 2
     first, second = events.dbt.call_args_list
     assert first == second
     stage, data = first.args
@@ -639,6 +639,12 @@ def test_unadopted_cache_links_and_incomplete_retry(reconciliation_dsn, monkeypa
         assert [call.args[0] for call in publish.call_args_list] == ["invoices", "runs"]
         assert len(json.loads(publish.call_args_list[0].args[1])["items"]) == 3
         assert not flow_store.reconciliation_history(db, run_id, 1)[0]["azure_mirror_pending"]
+        publish.side_effect = [None, RuntimeError("Azure unavailable after item publication")]
+        assert not reconciliation_mirror.publish_test_run(neon, run_id)
+        assert flow_store.reconciliation_history(db, run_id, 1)[0]["azure_mirror_pending"]
+        publish.side_effect = None
+        assert reconciliation_mirror.publish_test_run(neon, run_id)
+        assert not flow_store.reconciliation_history(db, run_id, 1)[0]["azure_mirror_pending"]
 
 
 def test_azure_mirror_uses_dbt_virtual_environment(monkeypatch, tmp_path):
@@ -667,7 +673,7 @@ def test_incomplete_reporting_settings_preserve_saved_test(monkeypatch, executab
         reconciliation_mirror._publish_dbt("invoices", "{}")
     connection = MagicMock()
     cursor = connection.return_value.__enter__.return_value.execute.return_value
-    cursor.fetchall.return_value = [{"id": "test"}]
+    cursor.fetchall.return_value = [{"id": "test", "mirror_version": 1}]
     cursor.fetchone.return_value = {"payload": "{}", "missing_inputs": 0}
     monkeypatch.setattr(flow_store, "connect", connection)
     monkeypatch.setattr(flow_store, "reconciliation_history", Mock(return_value=[
@@ -686,7 +692,7 @@ def test_missing_dbt_adapter_is_reported_on_explicit_retry(monkeypatch):
     monkeypatch.setattr(reconciliation_mirror, "_azure_dbt_credentials", lambda: {})
     connection = MagicMock()
     cursor = connection.return_value.__enter__.return_value.execute.return_value
-    cursor.fetchall.return_value = [{"id": "test"}]
+    cursor.fetchall.return_value = [{"id": "test", "mirror_version": 1}]
     cursor.fetchone.return_value = {"payload": "{}", "missing_inputs": 0}
     monkeypatch.setattr(flow_store, "connect", connection)
     error = Mock(returncode=1, stdout=b"The optional dependency `pyodbc` is not installed.", stderr=b"")
