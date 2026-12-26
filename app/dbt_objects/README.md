@@ -68,7 +68,7 @@ Two databases, each folder enabled only on its own target (one dbt run talks to 
 | `neon` | Neon (`ignite-rag`), Autopilot's shared flow | `models/conciliacion_pagos/neon` | `rpt_conciliacion` |
 
 - `sql/conciliacion_pagos/01_crear_base_y_datos.sql` — the ERP: 5 related tables in schema `ap` (proveedores, cuentas_bancarias, facturas, movimientos_bancarios, pagos), each with its primary key and natural key, and sample data covering every outcome. Run it again to reset the sample.
-- `models/conciliacion_pagos/erp` — staging (`stg_erp__*`, one per table) → `int_cruce_conciliacion` (each invoice with the bank movement that pays it, one to one) → reports `rpt_conciliacion`, `rpt_resumen_conciliacion`, `rpt_facturas_por_vencer`, `rpt_antiguedad_saldos`, plus `rpt_facturas_para_conciliar` / `rpt_movimientos_para_conciliar`, the two sources Ignite Autopilot reads.
+- `models/conciliacion_pagos/erp` — staging (`stg_erp__*`, one per table; accounts and payments are ephemeral) → `int_cruce_conciliacion` (each invoice with the bank movement that pays it, one to one) → reports `rpt_conciliacion`, `rpt_resumen_conciliacion`, `rpt_facturas_por_vencer`, `rpt_antiguedad_saldos`, plus `rpt_facturas_para_conciliar` / `rpt_movimientos_para_conciliar`, the two sources Ignite Autopilot reads.
 - `models/conciliacion_pagos/neon` — Autopilot's flow (`ignite_flow.*`) and Ignite API's RAG (`ignite.extractions`) → `rpt_flow_documentos`, `rpt_flow_cruce_erp` (latest reconciliation), `rpt_flow_lotes` (per batch).
 - `macros/conciliacion_pagos/crear_llaves_erp.sql` — natural keys of the ERP tables, idempotent. `crear_procedimientos_erp.sql` — the stored procedures (upsert by natural key): `ap.usp_registrar_proveedor`, `usp_registrar_factura`, `usp_registrar_facturas_lote` (JSON), `usp_registrar_movimiento`, `usp_registrar_pago`, `usp_anular_factura`, `usp_conciliar`.
 - `seeds/conciliacion_pagos/` — cross criteria and their score (English and Spanish), bank-charge words.
@@ -180,6 +180,8 @@ de unicidad, valores permitidos y relaciones cuando corresponden.
 Cada modelo SQL declara su materialización y su alias en `config()`. Las vistas
 conservan el nombre del modelo. Si se cambia un alias, hay que actualizar
 también `config.alias` en el YAML para que Autopilot resuelva el mismo nombre.
+`stg_erp__cuentas_bancarias` y `stg_erp__pagos` son efímeros: dbt los incorpora
+a sus consumidores y no deja una vista independiente en `rpt`.
 La operación de conciliación mantiene la materialización `reconciliation_request`.
 
 En cada columna, `config.meta.primary_key` identifica una clave o una parte
@@ -204,7 +206,7 @@ columnas propias. Sus entradas y resultados se describen en
 
 ### Unit tests for ERP and Neon views
 
-Every reporting, staging and intermediate view has a native dbt unit test.
+Every reporting, staging and intermediate model has a native dbt unit test.
 Keep synthetic SQL inputs and expected rows in one `unit_tests.yml` per target,
 grouped by layer and purpose. SQL fixtures supply their own column types, so the tests can run before
 any source tables or parent views exist. The request materialization is covered

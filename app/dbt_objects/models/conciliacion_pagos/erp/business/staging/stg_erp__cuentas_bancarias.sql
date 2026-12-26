@@ -1,5 +1,5 @@
 {{ config(
-    materialized='view',
+    materialized='ephemeral',
     alias='stg_erp__cuentas_bancarias'
 ) }}
 

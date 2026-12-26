@@ -112,6 +112,7 @@ Table rpt.stg_erp__cuentas_bancarias [headercolor: #00897B] {
   numero_cuenta nvarchar(40) [unique, not null]
   moneda char(3)
   titular nvarchar(200)
+  Note: 'Modelo efímero: dbt lo incorpora a los movimientos; no queda como vista en rpt.'
 }
 
 Table rpt.stg_erp__facturas [headercolor: #00897B] {
@@ -143,6 +144,7 @@ Table rpt.stg_erp__movimientos [headercolor: #00897B] {
   tipo nvarchar(10)
   conciliado bit
   clave_movimiento nvarchar(200)
+  moneda char(3)
   indexes {
     (cuenta_id, fecha, tipo, monto, clave_movimiento) [unique, note: 'Natural key (test unique_combination)']
   }
@@ -161,6 +163,7 @@ Table rpt.stg_erp__pagos [headercolor: #00897B] {
   indexes {
     (factura_id, fecha_pago, monto, clave_pago) [unique, note: 'Natural key (test unique_combination)']
   }
+  Note: 'Modelo efímero: dbt lo incorpora al cruce; no queda como vista en rpt.'
 }
 
 Table rpt.int_cruce_conciliacion [headercolor: #FB8C00] {

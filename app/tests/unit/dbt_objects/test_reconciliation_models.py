@@ -92,8 +92,13 @@ def test_sql_alias_matches_runtime_dictionary(folder):
     for path in models_in(folder):
         settings = model_config(path)
         assert settings["alias"] == aliases[path.stem], path
-        expected = "reconciliation_request" if path == request_model() else "view"
-        assert settings["materialized"] == expected, path
+        if path == request_model():
+            expected = {"reconciliation_request"}
+        elif path.stem.startswith("stg_"):
+            expected = {"view", "ephemeral"}
+        else:
+            expected = {"view"}
+        assert settings["materialized"] in expected, path
 
 
 @pytest.mark.parametrize("folder", TARGET_FOLDERS)
