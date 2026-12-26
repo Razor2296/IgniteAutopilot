@@ -411,6 +411,108 @@ def test_loopback_decide_task_uses_local_owner_when_header_missing():
                       "julian")]
 
 
+def test_loopback_named_reviewer_overrides_session_owner_header(monkeypatch):
+    """A loopback client that already sent one owner token can still vote as a named reviewer."""
+    host = FakeHost()
+    calls = []
+    julian = "j" * 43
+    digest = hashlib.sha256(julian.encode()).hexdigest()
+    monkeypatch.setattr(mcp_gateway, "get_secret", lambda _: json.dumps({"julian": digest}))
+
+    async def decide_task(arguments):
+        """Record the decision once the named reviewer was resolved."""
+        calls.append(("decide_task", arguments, mcp_gateway.approval_actor.get()))
+        return {"run_id": arguments["run_id"], "call_id": arguments["call_id"], "approved": True}
+
+    gateway = MCPGateway(
+        host, ["agent"], lambda: "t" * 43,
+        agent_handlers={"decide_task": decide_task},
+        local_owner=lambda reviewer: reviewer if reviewer in ("julian", "razor") else "",
+    )
+    app = Starlette(routes=[Mount("/mcp", app=gateway)])
+
+    async def scenario():
+        """Call decide_task with Julian's owner header and Razor's alias."""
+        await gateway.start()
+        try:
+            client = httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=app),
+                headers={"X-Autopilot-Token": "t" * 43, "X-Autopilot-Owner-Token": julian},
+                timeout=30,
+            )
+            async with client, streamable_http_client("http://cloud/mcp/agent", http_client=client) as (read, write), \
+                    ClientSession(read, write) as session:
+                await session.initialize()
+                return await session.call_tool(
+                    "decide_task",
+                    {"run_id": "proposal_x", "call_id": "call_x", "approved": True, "reviewer": "razor",
+                     "reason": "Checked"},
+                )
+        finally:
+            await gateway.stop()
+
+    result = asyncio.run(scenario())
+    assert not result.is_error
+    assert calls == [("decide_task",
+                      {"run_id": "proposal_x", "call_id": "call_x", "approved": True, "reviewer": "razor",
+                       "reason": "Checked"},
+                      "razor")]
+
+
+def test_hosted_named_reviewer_must_match_owner_token(monkeypatch):
+    """A hosted client cannot vote as a different reviewer with the session owner token."""
+    host = FakeHost()
+    calls = []
+    julian = "j" * 43
+    digest = hashlib.sha256(julian.encode()).hexdigest()
+    monkeypatch.setattr(mcp_gateway, "get_secret", lambda _: json.dumps({"julian": digest}))
+
+    async def decide_task(arguments):
+        """Record a hosted decision only after the owner token was accepted."""
+        calls.append(("decide_task", arguments, mcp_gateway.approval_actor.get()))
+        return {"run_id": arguments["run_id"], "call_id": arguments["call_id"], "approved": True}
+
+    gateway = MCPGateway(
+        host, ["agent"], lambda: "t" * 43,
+        agent_handlers={"decide_task": decide_task},
+    )
+    app = Starlette(routes=[Mount("/mcp", app=gateway)])
+
+    async def scenario():
+        """Call decide_task with Julian's token and first a matching, then a different, alias."""
+        await gateway.start()
+        try:
+            client = httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=app),
+                headers={"X-Autopilot-Token": "t" * 43, "X-Autopilot-Owner-Token": julian},
+                timeout=30,
+            )
+            async with client, streamable_http_client("http://cloud/mcp/agent", http_client=client) as (read, write), \
+                    ClientSession(read, write) as session:
+                await session.initialize()
+                mismatched = await session.call_tool(
+                    "decide_task",
+                    {"run_id": "proposal_x", "call_id": "call_x", "approved": True, "reviewer": "razor",
+                     "reason": "Checked"},
+                )
+                matched = await session.call_tool(
+                    "decide_task",
+                    {"run_id": "proposal_x", "call_id": "call_x", "approved": True, "reviewer": "julian",
+                     "reason": "Checked"},
+                )
+            return mismatched, matched
+        finally:
+            await gateway.stop()
+
+    mismatched, matched = asyncio.run(scenario())
+    assert mismatched.is_error
+    assert not matched.is_error
+    assert calls == [("decide_task",
+                      {"run_id": "proposal_x", "call_id": "call_x", "approved": True, "reviewer": "julian",
+                       "reason": "Checked"},
+                      "julian")]
+
+
 def test_mcp_agent_start_cannot_auto_approve(monkeypatch):
     """Every MCP-created run starts with the regular approval gate enabled."""
     captured = {}
@@ -723,6 +825,9 @@ def test_mcp_decide_task_records_only_a_waiting_call(monkeypatch):
         with pytest.raises(PermissionError):
             await server._mcp_decide_task({"run_id": run.run_id, "call_id": "call_123456", "approved": True})
         mcp_gateway.approval_actor.set("reviewer")
+        with pytest.raises(PermissionError):
+            await server._mcp_decide_task({"run_id": run.run_id, "call_id": "call_123456", "approved": True,
+                                           "reviewer": "razor"})
         with pytest.raises(ValueError):
             await server._mcp_decide_task({"run_id": run.run_id, "call_id": "call_123456", "approved": "yes"})
         with pytest.raises(ValueError):

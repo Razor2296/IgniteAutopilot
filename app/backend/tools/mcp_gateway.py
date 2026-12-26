@@ -103,8 +103,9 @@ class MCPGateway:
                  local_owner: Callable[[str], str] | None = None) -> None:
         """Bind the host and the servers to expose; `token` returns the engine token at request time.
 
-        `local_owner` is only for a loopback desktop engine: when the HTTP owner header is absent it may
-        resolve an enrolled alias from the machine's saved credentials. Cloud nodes leave it unset.
+        `local_owner` is only for a loopback desktop engine: it may resolve an enrolled alias from the
+        machine's saved credentials, including when a session owner header is already present. Cloud
+        nodes leave it unset and accept a named reviewer only when the owner token digest matches.
         """
         self.host = host
         self.token = token
@@ -220,8 +221,9 @@ class MCPGateway:
                                 "records one vote, false rejects it. Check is_test first. A first approval leaves the draft "
                                 "waiting for a different person at the same level. Never repeat a vote or reuse a stale call ID. "
                                 "Only final confirmation releases a report. Review cases record advice only. "
-                                "Optional reviewer selects which enrolled local credential to present (julian, razor, …); "
-                                "the server still authenticates by token digest only. "
+                                "Optional reviewer selects which enrolled local credential to present (julian, razor, …). "
+                                "On a hosted connection the owner token must belong to that alias. "
+                                "The server still authenticates by token digest only. "
                                 "Poll status for the final result before reporting success.",
                     inputSchema={**MCPDecideTaskRequest.model_json_schema(), "additionalProperties": False},
                     annotations=types.ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False),
@@ -244,15 +246,26 @@ class MCPGateway:
                 return error_result(f"Autopilot agent has no tool {params.name}")
             arguments = dict(params.arguments or {})
             owner_token = None
-            if params.name == "decide_task" and not approval_actor.get():
+            if params.name == "decide_task":
                 reviewer = str(arguments.get("reviewer") or "").strip()
-                local = ""
-                if self.local_owner is not None:
+                actor = approval_actor.get()
+                if self.local_owner is not None and (reviewer or not actor):
                     local = await asyncio.to_thread(self.local_owner, reviewer)
-                if not local:
+                    if reviewer and (not local or local.lower() != reviewer.lower()):
+                        logger.info("Named reviewer could not be verified from a saved approval credential")
+                        return error_result(tr("reviewer_unverified", reviewer=reviewer))
+                    if not local:
+                        return error_result(tr("owner_required"))
+                    if actor and actor.lower() != local.lower():
+                        logger.info("Named reviewer credential replaced the session owner header")
+                    owner_token = approval_actor.set(local)
+                    actor = local
+                    logger.info("Resolved loopback MCP decision actor from a saved approval credential")
+                elif not actor:
                     return error_result(tr("owner_required"))
-                owner_token = approval_actor.set(local)
-                logger.info("Resolved loopback MCP decision actor from a saved approval credential")
+                elif reviewer and actor.lower() != reviewer.lower():
+                    logger.info("Named reviewer does not match the authenticated owner token")
+                    return error_result(tr("reviewer_mismatch", reviewer=reviewer))
             try:
                 result = handler(arguments)
                 if hasattr(result, "__await__"):

@@ -98,6 +98,8 @@ The personal credential lives in Windows Credential Manager under `IgniteAutopil
 
 The installer publishes `AUTOPILOT_OWNER_TOKEN` from the credential saved during enrollment. Do not ask the user to set that variable or to paste the token. Inject `AUTOPILOT_MCP_AUTH` and `AUTOPILOT_APIM_AUTOPILOT_KEY` into the client process from a trusted secret store. Restart the client after installation. Check that it discovers `decide_task` at the APIM endpoint. Do not fall back to a direct container URL. Never commit values. Do not change the APIM URL or the header names to fix an approval.
 
+On the loopback desktop MCP, `decide_task` with `reviewer` presents that alias's saved credential. On the hosted APIM connection the owner header must already belong to that alias. A session token cannot record a different person's vote.
+
 ## 4. Durable pending proposals
 
 Saved tests waiting for approval live in Neon (`ignite_flow.reconciliation_runs`, status `waiting`). They do **not** need the original agent session.

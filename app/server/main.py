@@ -432,12 +432,15 @@ async def _mcp_decide_task(arguments: dict[str, Any]) -> dict:
 
     Raises:
         HTTPException: The run id is unknown.
+        PermissionError: No owner is authenticated, or the named reviewer does not match that owner.
         ValueError: That call is not waiting for a decision.
     """
     actor = approval_actor.get()
     if not actor:
         raise PermissionError("An authenticated owner is required")
     decision = MCPDecideTaskRequest.model_validate(arguments)
+    if decision.reviewer and decision.reviewer.lower() != actor.lower():
+        raise PermissionError("Named reviewer does not match the authenticated owner")
     if decision.run_id.startswith(("proposal_", "review_")):
         return await _decide_saved_proposal(decision, actor)
     run = _run_or_404(decision.run_id)
