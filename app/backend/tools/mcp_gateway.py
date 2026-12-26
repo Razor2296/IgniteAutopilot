@@ -103,9 +103,9 @@ class MCPGateway:
                  local_owner: Callable[[str], str] | None = None) -> None:
         """Bind the host and the servers to expose; `token` returns the engine token at request time.
 
-        `local_owner` is only for a loopback desktop engine: it may resolve an enrolled alias from the
-        machine's saved credentials, including when a session owner header is already present. Cloud
-        nodes leave it unset and accept a named reviewer only when the owner token digest matches.
+        `local_owner` may resolve an enrolled alias from this machine's saved credentials, including
+        when a session owner header is already present. Off loopback it returns empty, and a named
+        reviewer is accepted only when the owner token digest matches that alias.
         """
         self.host = host
         self.token = token
@@ -249,18 +249,21 @@ class MCPGateway:
             if params.name == "decide_task":
                 reviewer = str(arguments.get("reviewer") or "").strip()
                 actor = approval_actor.get()
+                local = ""
                 if self.local_owner is not None and (reviewer or not actor):
                     local = await asyncio.to_thread(self.local_owner, reviewer)
-                    if reviewer and (not local or local.lower() != reviewer.lower()):
+                if local:
+                    if reviewer and local.lower() != reviewer.lower():
                         logger.info("Named reviewer could not be verified from a saved approval credential")
                         return error_result(tr("reviewer_unverified", reviewer=reviewer))
-                    if not local:
-                        return error_result(tr("owner_required"))
                     if actor and actor.lower() != local.lower():
                         logger.info("Named reviewer credential replaced the session owner header")
                     owner_token = approval_actor.set(local)
                     actor = local
                     logger.info("Resolved loopback MCP decision actor from a saved approval credential")
+                elif reviewer and self.local_owner is not None and not actor:
+                    logger.info("Named reviewer could not be verified from a saved approval credential")
+                    return error_result(tr("reviewer_unverified", reviewer=reviewer))
                 elif not actor:
                     return error_result(tr("owner_required"))
                 elif reviewer and actor.lower() != reviewer.lower():

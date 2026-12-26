@@ -475,6 +475,7 @@ def test_hosted_named_reviewer_must_match_owner_token(monkeypatch):
     gateway = MCPGateway(
         host, ["agent"], lambda: "t" * 43,
         agent_handlers={"decide_task": decide_task},
+        local_owner=lambda _reviewer: "",
     )
     app = Starlette(routes=[Mount("/mcp", app=gateway)])
 
