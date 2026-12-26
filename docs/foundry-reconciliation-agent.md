@@ -18,7 +18,8 @@ operational history.
 
 ## Output contract
 
-The agent returns JSON with `recommendation` (`suggested_match`, `review`, or `no_match`), candidate IDs, confidence,
+The agent returns JSON with `recommendation` (`suggested_match`, `review`, or `no_match`), candidate IDs, a confidence
+number between 0 and 1 that reflects the supplied evidence,
 supporting evidence, concerns, a short explanation, an actionable next step, and any cited Neon evidence references.
 Autopilot stores the response and agent metadata in
 `ignite_flow.extractions.foundry_recommendation`; it does not apply it. The deterministic dbt/reconciliation result

@@ -45,7 +45,7 @@ def main(argv: list[str] | None = None) -> int:
             for run_id in targets:
                 confirmed |= reconciliation_mirror.publish_pending(neon, run_id=run_id, raise_on_error=True)
                 confirmed |= reconciliation_mirror.publish_test_runs(
-                    neon, run_id=run_id, refresh_extractions=True, raise_on_error=True,
+                    neon, run_id=run_id, raise_on_error=True,
                 )
         if not confirmed:
             logger.info("Empty mirror queue for run id(s): %s", ", ".join(targets))

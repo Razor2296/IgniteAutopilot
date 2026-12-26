@@ -1,41 +1,32 @@
 -- name: publish_invoice_extractions
 with target as (
-    select id, case when es_prueba then summary::jsonb->'invoice_inputs' end as inputs
+    select id, es_prueba, case when es_prueba then summary::jsonb->'invoice_inputs' end as inputs
     from ignite_flow.reconciliation_runs
     where id = %s::uuid and product = 'autopilot' and status = 'done' and report_ready
 ), inputs as (
-    select entry
+    select entry, ordinal
     from target t
     cross join lateral jsonb_array_elements(
         case when jsonb_typeof(t.inputs) = 'array' then t.inputs else '[]'::jsonb end
-    ) entry
+    ) with ordinality as saved(entry, ordinal)
+), resolved as (
+    {{ invoice_links }}
 ), unresolved as (
-    select entry->>'invoice_number' as number from inputs
-    where nullif(entry->>'ignite_extraction_id', '') is null
-      and not exists (
-          select 1 from ignite_flow.documents d
-          join ignite_flow.extractions x on x.document_id = d.id
-          where d.sha256 = entry->>'sha256' and x.ignite_extraction_id is not null
-      )
-    union
-    select m.invoice_number from target t
+    select m.invoice_number as number from target t
     join ignite_flow.reconciliation_matches m on m.run_id = t.id
-    where m.invoice_document_id is null and nullif(m.details->>'ignite_extraction_id', '') is null
+    where not exists (select 1 from inputs)
+      and m.invoice_document_id is null and nullif(m.details->>'ignite_extraction_id', '') is null
 ), linked as (
     select x.ignite_extraction_id::text as ref
     from target t join ignite_flow.reconciliation_matches m on m.run_id = t.id
     join ignite_flow.extractions x on x.document_id = m.invoice_document_id
+    where not exists (select 1 from inputs)
     union
     select m.details->>'ignite_extraction_id'
     from target t join ignite_flow.reconciliation_matches m on m.run_id = t.id
+    where not exists (select 1 from inputs)
     union
-    select entry->>'ignite_extraction_id' from inputs
-    union
-    select x.ignite_extraction_id::text
-    from inputs
-    join ignite_flow.documents d on d.sha256 = entry->>'sha256'
-    join ignite_flow.extractions x on x.document_id = d.id
-    where nullif(entry->>'sha256', '') is not null
+    select ref from resolved
     union
     -- A number alone cannot choose between suppliers or versions.
     select min(x.ignite_extraction_id::text)
@@ -54,13 +45,22 @@ with target as (
 ), counts as (
     select extraction_id, count(*) as item_count from items group by extraction_id
 )
-select jsonb_build_object(
+select case when t.es_prueba and not exists (select 1 from invoices) then greatest(1, (select count(*) from resolved))
+            else (select count(*) from resolved r
+             where not exists (select 1 from counts c where c.extraction_id::text = r.ref)) end as missing_inputs,
+       jsonb_build_object(
     'extractions', (select jsonb_agg(e.payload::jsonb || jsonb_build_object('item_count', coalesce(c.item_count, 0))
                                     order by e.extraction_id)
                     from invoices e left join counts c using (extraction_id)),
     'items', (select coalesce(jsonb_agg(to_jsonb(i) order by i.extraction_id, i.item_number), '[]'::jsonb)
               from items i)
-)::text as payload where exists (select 1 from invoices)
+)::text as payload
+from target t where t.es_prueba or exists (select 1 from invoices)
+
+-- name: defer_incomplete_test
+update ignite_flow.reconciliation_runs set azure_mirror_pending = true
+where id = %s and es_prueba and mirror_version = %s and not azure_mirror_pending
+  and product = 'autopilot' and status = 'done' and report_ready
 
 -- name: test_snapshot
 select r.id::text as id, coalesce(r.finished_at, r.started_at) as finished_at,
@@ -68,7 +68,7 @@ select r.id::text as id, coalesce(r.finished_at, r.started_at) as finished_at,
        p.outcomes
 from ignite_flow.reconciliation_runs r
 join {{ runtime_view(mirror_outcomes) }} p on p.run_id = r.id
-where r.id = %(id)s::uuid and r.es_prueba
+where r.id = %(id)s::uuid and r.es_prueba and r.product = 'autopilot' and r.status = 'done' and r.report_ready
 order by r.finished_at, r.id limit 1
 
 -- name: acknowledge_test

@@ -1007,7 +1007,6 @@ def mirror_reconciliation_test(run_id: str, *, diagnose: bool = False, language:
                     raise ToolError(text["sync_not_test"])
                 if rows[0]["status"] != "done" or not rows[0]["report_ready"]:
                     raise ToolError(reconciliation_message(rows[0], language))
-            reconciliation_mirror.publish_invoice_extractions(conn, run_id)
             return reconciliation_mirror.publish_test_run(conn, run_id)
     except ToolError:
         raise
@@ -1093,7 +1092,7 @@ async def reconcile_payment_test(label: str, invoices: list[str], payments: list
         record_foundry_outcomes(outcomes, foundry)
         invoice_numbers = {row["invoice_sha256"]: row["invoice_number"] for row in outcomes if row.get("invoice_sha256")}
         invoice_inputs = [
-            {"sha256": entry["sha"], "invoice_number": invoice_numbers.get(entry["sha"]),
+            {"sha256": entry["sha"], "file_name": entry["name"], "invoice_number": invoice_numbers.get(entry["sha"]),
              "source": entry["extraction_source"], "document_id": entry.get("document_id"),
              "autopilot_extraction_id": entry.get("autopilot_extraction_id"),
              "ignite_extraction_id": entry.get("ignite_extraction_id")}

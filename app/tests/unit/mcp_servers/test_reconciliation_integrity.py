@@ -169,16 +169,19 @@ def test_sql_server_item_snapshot():
 
     def publish(stage, payload):
         """Run each macro in its own batch without leaving the outer test transaction."""
+        data = json.dumps(payload)
+        size = reconciliation_mirror.PAYLOAD_CHUNK_SIZE
+        chunks = [data[start:start + size] for start in range(0, len(data), size)]
         sql = template.render(stage=stage, target=SimpleNamespace(name="azure_mirror"),
-                              env_var=lambda name, *args: "1" if name.endswith("CHUNKS") else json.dumps(payload),
+                              env_var=lambda name, *args: str(len(chunks)) if name.endswith("CHUNKS") else chunks[int(name.split("_")[-1])],
                               statement=lambda *args, caller, **kwargs: caller())
         cursor.execute("exec sp_executesql ?", sql.replace("mirror.", schema + "."))
         while cursor.nextset():
             pass
 
-    def snapshot(key, count):
+    def snapshot(key, count, number="A1"):
         """Build a complete invoice, including the explicit empty case."""
-        fields = {"Numero_Factura": "A1", "Emisor": "Supplier"}
+        fields = {"Numero_Factura": number, "Emisor": "Supplier"}
         status = "projected_items" if count else "empty_items"
         return {"extractions": [dict(extraction_id=key, item_count=count, item_projection=status, extracted_info=[fields] * count)],
                 "items": [dict(extraction_id=key, item_number=i + 1, fields=fields) for i in range(count)]}
@@ -187,9 +190,24 @@ def test_sql_server_item_snapshot():
         assert cursor.execute("select db_name()").fetchval() == "tempdb"
         cursor.execute("begin transaction")
         cursor.execute("create schema " + schema)
-        first, second = str(uuid.uuid4()), str(uuid.uuid4())
+        first = str(uuid.uuid4())
+        invoices = [snapshot(str(uuid.uuid4()), 20, f"TEST-{index}") for index in range(15)]
+        second = invoices[0]["extractions"][0]["extraction_id"]
+        batch_data = {key: [row for invoice in invoices for row in invoice[key]] for key in ("extractions", "items")}
         publish("invoices", snapshot(first, 5))
-        publish("invoices", snapshot(second, 2))
+        # Match the cloud writer's grants. A new invoice and its retry need no deletion.
+        cursor.execute(f"create user [{schema}] without login")
+        cursor.execute(f"grant select, insert, update on schema::{schema} to [{schema}]")
+        cursor.execute(f"execute as user = '{schema}'")
+        try:
+            for _ in range(2):
+                publish("invoices", batch_data)
+                counts = cursor.execute(
+                    f"select Numero_Factura, count(*), count(distinct item_number) from {schema}.invoice_extraction_items "
+                    "where Numero_Factura like 'TEST-%' group by Numero_Factura")
+                assert {tuple(row) for row in counts} == {(f"TEST-{index}", 20, 20) for index in range(15)}
+        finally:
+            cursor.execute("revert")
         for batch in re.split(r"(?im)^GO\s*$", views.replace("mirror.", schema + ".").replace("N'mirror'", "N'" + schema + "'")):
             if batch.strip():
                 cursor.execute(batch)
@@ -197,7 +215,7 @@ def test_sql_server_item_snapshot():
         for size in (3, 3, 0):
             publish("invoices", snapshot(first, size))
             assert cursor.execute(count_sql, first).fetchval() == size
-            assert cursor.execute(count_sql, second).fetchval() == 2
+            assert cursor.execute(count_sql, second).fetchval() == 20
         runs = [dict(id=str(uuid.uuid4()), finished_at="2026-12-24T14:00:00Z", matched=1, review=0, pending=0,
                      unidentified=0, outcomes=[dict(outcome="matched")], is_test=False, mirror_version=1) for _ in range(2)]
         publish("runs", runs[:1])
