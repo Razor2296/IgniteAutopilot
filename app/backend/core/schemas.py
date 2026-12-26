@@ -100,7 +100,7 @@ class MCPDecideTaskRequest(BaseModel):
         max_length=48,
         pattern=r"^$|^[a-zA-Z0-9_-]{1,48}$",
         description="Optional enrolled alias so the local MCP client selects that person's saved credential. "
-                    "Identity still comes only from the verified owner token digest, never from this name alone.",
+                    "On a hosted connection a valid session owner token may record the vote as this provisioned alias.",
     )
 
 

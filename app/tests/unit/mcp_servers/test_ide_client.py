@@ -178,6 +178,8 @@ async def test_named_reviewer_decision_uses_that_saved_credential(monkeypatch):
     monkeypatch.setattr(ide_client, "reviewer_credential",
                         lambda alias: "razor-secret" if alias == "razor" else "")
     monkeypatch.setattr(ide_client, "personal_token", lambda: "julian-secret")
+    monkeypatch.setattr(ide_client, "owner_identity",
+                        lambda _headers, _engine: "razor")
     server = ide_client.ide_server({"X-Autopilot-Token": "engine"})
     named = types.CallToolRequestParams(
         name="decide_task",
@@ -185,3 +187,31 @@ async def test_named_reviewer_decision_uses_that_saved_credential(monkeypatch):
     )
     assert not (await server.on_call_tool(None, named)).is_error
     assert calls == [{"X-Autopilot-Token": "engine", "X-Autopilot-Owner-Token": "razor-secret"}]
+
+
+@pytest.mark.asyncio
+async def test_named_reviewer_decision_rejects_a_different_saved_credential(monkeypatch):
+    """A named reviewer cannot present another person's saved credential to APIM."""
+    calls = []
+
+    @asynccontextmanager
+    async def remote(headers):
+        """Collect a snapshot of request headers without contacting a server."""
+        calls.append(dict(headers))
+        yield SimpleNamespace(call_tool=call)
+
+    async def call(name, arguments):
+        """Return an empty tool response for the mocked client."""
+        return types.CallToolResult(content=[])
+
+    monkeypatch.setattr(ide_client, "remote", remote)
+    monkeypatch.setattr(ide_client, "Server", lambda name, **kwargs: SimpleNamespace(**kwargs))
+    monkeypatch.setattr(ide_client, "reviewer_credential", lambda _alias: "julian-secret")
+    monkeypatch.setattr(ide_client, "owner_identity", lambda _headers, _engine: "julian")
+    server = ide_client.ide_server({"X-Autopilot-Token": "engine"})
+    named = types.CallToolRequestParams(
+        name="decide_task",
+        arguments={"run_id": "proposal_x", "call_id": "call_x", "approved": True, "reviewer": "razor"},
+    )
+    assert (await server.on_call_tool(None, named)).is_error
+    assert not calls

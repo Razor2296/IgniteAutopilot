@@ -66,6 +66,15 @@ def approval_aliases() -> list[str]:
     return [name for name in owners if re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", name)]
 
 
+def provisioned_alias(name: str) -> str:
+    """Return the configured approval alias matching name, or empty when it is not enrolled."""
+    wanted = name.strip().lower()
+    if not wanted:
+        return ""
+    matches = [alias for alias in approval_aliases() if alias.lower() == wanted]
+    return matches[0] if len(matches) == 1 else ""
+
+
 def owner_identity(headers: list, engine_token: str) -> str:
     """Resolve one credential to a configured pseudonymous owner. Never trust caller-supplied names."""
     tokens = [value for key, value in headers if key.lower() == OWNER_HEADER]
@@ -100,16 +109,20 @@ class MCPGateway:
 
     def __init__(self, host: MCPHost, server_ids: list[str], token: Callable[[], str],
                  agent_handlers: dict[str, Callable[..., Any]] | None = None,
-                 local_owner: Callable[[str], str] | None = None) -> None:
+                 local_owner: Callable[[str], str] | None = None,
+                 hosted_session_reviewer: bool = False) -> None:
         """Bind the host and the servers to expose; `token` returns the engine token at request time.
 
-        `local_owner` is only for a loopback desktop engine: when the HTTP owner header is absent it may
-        resolve an enrolled alias from the machine's saved credentials. Cloud nodes leave it unset.
+        `local_owner` may resolve an enrolled alias from this machine's saved credentials, including
+        when a session owner header is already present. `hosted_session_reviewer` is the cloud proof
+        of concept: one valid session owner token may record a vote as another provisioned alias
+        named in `reviewer`. Loopback leaves that flag false and keeps the saved-credential path.
         """
         self.host = host
         self.token = token
         self.agent_handlers = agent_handlers or {}
         self.local_owner = local_owner
+        self.hosted_session_reviewer = hosted_session_reviewer
         self.managers = {server_id: StreamableHTTPSessionManager(self._server(server_id), json_response=True, stateless=True)
                          for server_id in server_ids}
         self._stack = AsyncExitStack()
@@ -220,8 +233,9 @@ class MCPGateway:
                                 "records one vote, false rejects it. Check is_test first. A first approval leaves the draft "
                                 "waiting for a different person at the same level. Never repeat a vote or reuse a stale call ID. "
                                 "Only final confirmation releases a report. Review cases record advice only. "
-                                "Optional reviewer selects which enrolled local credential to present (julian, razor, …); "
-                                "the server still authenticates by token digest only. "
+                                "Optional reviewer selects which enrolled local credential to present (julian, razor, …). "
+                                "On a hosted connection a valid session owner token may record the vote as that "
+                                "provisioned alias. "
                                 "Poll status for the final result before reporting success.",
                     inputSchema={**MCPDecideTaskRequest.model_json_schema(), "additionalProperties": False},
                     annotations=types.ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False),
@@ -244,15 +258,34 @@ class MCPGateway:
                 return error_result(f"Autopilot agent has no tool {params.name}")
             arguments = dict(params.arguments or {})
             owner_token = None
-            if params.name == "decide_task" and not approval_actor.get():
+            if params.name == "decide_task":
                 reviewer = str(arguments.get("reviewer") or "").strip()
+                actor = approval_actor.get()
                 local = ""
-                if self.local_owner is not None:
+                if self.local_owner is not None and (reviewer or not actor):
                     local = await asyncio.to_thread(self.local_owner, reviewer)
-                if not local:
+                if local:
+                    if reviewer and local.lower() != reviewer.lower():
+                        logger.info("Named reviewer could not be verified from a saved approval credential")
+                        return error_result(tr("reviewer_unverified", reviewer=reviewer))
+                    if actor and actor.lower() != local.lower():
+                        logger.info("Named reviewer credential replaced the session owner header")
+                    owner_token = approval_actor.set(local)
+                    actor = local
+                    logger.info("Resolved loopback MCP decision actor from a saved approval credential")
+                elif reviewer and self.local_owner is not None and not actor:
+                    logger.info("Named reviewer could not be verified from a saved approval credential")
+                    return error_result(tr("reviewer_unverified", reviewer=reviewer))
+                elif not actor:
                     return error_result(tr("owner_required"))
-                owner_token = approval_actor.set(local)
-                logger.info("Resolved loopback MCP decision actor from a saved approval credential")
+                elif reviewer and actor.lower() != reviewer.lower():
+                    mapped = provisioned_alias(reviewer) if self.hosted_session_reviewer else ""
+                    if not mapped:
+                        logger.info("Named reviewer does not match the authenticated owner token")
+                        return error_result(tr("reviewer_mismatch", reviewer=reviewer))
+                    owner_token = approval_actor.set(mapped)
+                    actor = mapped
+                    logger.info("Mapped hosted decision reviewer to a provisioned approval alias")
             try:
                 result = handler(arguments)
                 if hasattr(result, "__await__"):

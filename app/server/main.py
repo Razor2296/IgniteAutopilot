@@ -159,6 +159,7 @@ async def lifespan(_app: FastAPI):
             engine.host, server_ids, lambda: engine.token,
             agent_handlers=agent_handlers if "agent" in server_ids else None,
             local_owner=local_owner,
+            hosted_session_reviewer=get_settings().host not in ("127.0.0.1", "localhost", "::1"),
         )
         await engine.gateway.start()
     delivery_task = asyncio.create_task(engine.activity.deliver_decisions())
@@ -432,12 +433,15 @@ async def _mcp_decide_task(arguments: dict[str, Any]) -> dict:
 
     Raises:
         HTTPException: The run id is unknown.
+        PermissionError: No owner is authenticated, or the named reviewer does not match that owner.
         ValueError: That call is not waiting for a decision.
     """
     actor = approval_actor.get()
     if not actor:
         raise PermissionError("An authenticated owner is required")
     decision = MCPDecideTaskRequest.model_validate(arguments)
+    if decision.reviewer and decision.reviewer.lower() != actor.lower():
+        raise PermissionError("Named reviewer does not match the authenticated owner")
     if decision.run_id.startswith(("proposal_", "review_")):
         return await _decide_saved_proposal(decision, actor)
     run = _run_or_404(decision.run_id)

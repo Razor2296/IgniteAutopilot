@@ -21,7 +21,7 @@ from backend.core.module_config import module_value
 from backend.core.paths import data_dir
 from backend.core.runtime import module_command
 from backend.core.settings import get_secret, get_settings
-from backend.tools.mcp_gateway import error_result
+from backend.tools.mcp_gateway import OWNER_HEADER, error_result, owner_identity
 
 try:
     import win32api
@@ -197,6 +197,12 @@ def ide_server(headers: dict[str, str]) -> Server:
             token = reviewer_credential(reviewer) if reviewer else personal_token()
             if not token or token == headers["X-Autopilot-Token"]:
                 return error_result(tr("ide_owner_missing"))
+            if reviewer:
+                alias = await asyncio.to_thread(
+                    owner_identity, [(OWNER_HEADER, token.encode())], headers["X-Autopilot-Token"])
+                if alias.lower() != reviewer.lower():
+                    logger.info("Named reviewer does not match the saved approval credential")
+                    return error_result(tr("reviewer_unverified", reviewer=reviewer))
             request_headers["X-Autopilot-Owner-Token"] = token
         try:
             async with remote(request_headers) as session:
