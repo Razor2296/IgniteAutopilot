@@ -166,6 +166,8 @@ Cursor, Ignite Chat and Autopilot share one owner-approval path. Checklist: [`do
 
 Without a valid independent owner credential, hosted decisions fail closed. The local desktop continues to use its local engine authentication.
 
+Hosted same-chat proof of concept: the Cursor HTTP connection keeps one session owner token. After that token is accepted, `decide_task` with `reviewer` records the vote as that provisioned alias, so Julian and Razor can both approve from the same cloud chat. Local MCP still selects the named reviewer's saved credential. APIM keeps forwarding the existing owner header; no APIM configuration change is required. See [hosted same-chat dual approval](docs/owner-approvals-provisioning.md#hosted-same-chat-dual-approval-proof-of-concept).
+
 ## Data on this PC
 
 `%LOCALAPPDATA%\IgniteAutopilot`: `activity.db`, threads, logs, `backups/` (every file Autopilot overwrites), voice notes, `uploads/` (pasted or dropped bytes) and `attachment_grants.json` (paths you attached), `documents/` (extraction ledger, contracts registry), Steam wishlist tracking, encrypted tokens, engine token, venv.

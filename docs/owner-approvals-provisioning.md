@@ -98,7 +98,31 @@ The personal credential lives in Windows Credential Manager under `IgniteAutopil
 
 The installer publishes `AUTOPILOT_OWNER_TOKEN` from the credential saved during enrollment. Do not ask the user to set that variable or to paste the token. Inject `AUTOPILOT_MCP_AUTH` and `AUTOPILOT_APIM_AUTOPILOT_KEY` into the client process from a trusted secret store. Restart the client after installation. Check that it discovers `decide_task` at the APIM endpoint. Do not fall back to a direct container URL. Never commit values. Do not change the APIM URL or the header names to fix an approval.
 
-On the loopback desktop MCP, `decide_task` with `reviewer` presents that alias's saved credential. On the hosted APIM connection the owner header must already belong to that alias. A session token cannot record a different person's vote.
+On the loopback desktop MCP, `decide_task` with `reviewer` presents that alias's saved credential. On the hosted APIM connection the proof of concept keeps the session owner token and records the vote as the provisioned `reviewer` alias named on that call.
+
+### Hosted same-chat dual approval (proof of concept)
+
+The Cursor HTTP connection sends one session owner token for the whole chat. Julian and Razor can still both approve from that same chat because hosted `decide_task` maps the `reviewer` argument to a provisioned alias after the session token has already identified an enrolled owner.
+
+How a same-chat pair of votes works:
+
+1. The client keeps sending the existing `X-Autopilot-Token`, `X-Autopilot-Owner-Token` and APIM subscription key. No header name or APIM URL changes.
+2. The cloud node still requires a valid session owner token. A missing or unknown token is rejected.
+3. `decide_task` with `reviewer=julian` records Julian. The next call in the same chat with `reviewer=razor` records Razor, even though both calls carry the same session owner token.
+4. An alias that is not in `AUTOPILOT_APPROVAL_OWNERS` is rejected. The vote is stored under the mapped alias, so the two-person rule still sees two distinct reviewers.
+5. Local MCP is unchanged. On loopback, `reviewer` still selects that person's saved Windows credential. A named reviewer without that saved credential is still refused.
+
+No APIM configuration change is required. The existing policy already forwards the session owner token. The mapping happens on the cloud node after that token is accepted.
+
+| File | What changed | Why |
+| --- | --- | --- |
+| `app/backend/tools/mcp_gateway.py` | Hosted `decide_task` maps a named `reviewer` to a provisioned alias when `hosted_session_reviewer` is true. `provisioned_alias` returns only enrolled names. | One cloud chat can record Julian and Razor as distinct voters under the single session owner token. |
+| `app/server/main.py` | The cloud host enables `hosted_session_reviewer`. Loopback leaves it false. | The mapping applies only off the desktop loopback engine. |
+| `app/backend/core/schemas.py` | The `reviewer` field description covers the hosted mapping. | The MCP schema matches the cloud proof of concept. |
+| `app/tests/unit/server/test_cloud_runtime.py` | Hosted coverage records Julian, then Razor, with one session token, and rejects an unknown alias. Loopback coverage still requires a saved credential. | The cloud path and the unchanged local path are both locked by tests. |
+| `.agents/skills/autopilot-core/SKILL.md` | Reviewer guidance describes the hosted mapping and the unchanged loopback credential path. | Agents follow the same-chat cloud vote without changing local MCP. |
+| `docs/owner-approvals-provisioning.md` | This section. | Operators can see what changed, why, and that APIM stays as configured. |
+| `README.md` | Remote-approver notes point at the hosted same-chat mapping. | The public setup text matches the cloud proof of concept. |
 
 ## 4. Durable pending proposals
 

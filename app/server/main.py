@@ -159,6 +159,7 @@ async def lifespan(_app: FastAPI):
             engine.host, server_ids, lambda: engine.token,
             agent_handlers=agent_handlers if "agent" in server_ids else None,
             local_owner=local_owner,
+            hosted_session_reviewer=get_settings().host not in ("127.0.0.1", "localhost", "::1"),
         )
         await engine.gateway.start()
     delivery_task = asyncio.create_task(engine.activity.deliver_decisions())
