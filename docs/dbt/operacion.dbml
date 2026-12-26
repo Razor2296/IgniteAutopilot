@@ -36,7 +36,7 @@ Table ignite_flow.batches {
 Table ignite_flow.inbound_messages {
   id uuid [pk, default: `gen_random_uuid()`]
   message_id text [not null, unique, note: 'Message-ID del correo (natural key)']
-  mailbox text [not null]
+  mailbox text [not null, note: 'Carpeta IMAP del mensaje. Por sí sola no identifica la cuenta.']
   uid text [not null, default: '']
   sender text [not null, default: '']
   subject text [not null, default: '']
@@ -646,7 +646,7 @@ Table mirror.invoice_extraction_items [note: 'Detalle Invoice Standard en Azure 
 Ref: rpt_conciliacion.rpt_azure_invoice_extraction_items.extraction_id > rpt_conciliacion.rpt_azure_invoice_extractions.extraction_id [note: 'Linaje lógico de dbt.']
 Ref: mirror.invoice_extraction_items.extraction_id > mirror.invoice_extractions.extraction_id
 
-Table mirror.latest_invoices [note: 'Vista de la última extracción por factura y emisor. Puede incluir pruebas aunque el resultado operativo esté vacío.'] {
+Table mirror.latest_invoices [note: 'Última extracción por factura y emisor con ID explícito en un resultado operativo vigente.'] {
   extraction_id uniqueidentifier [pk]
   file_name nvarchar
   processed_at datetimeoffset
@@ -668,7 +668,7 @@ Table mirror.latest_invoices [note: 'Vista de la última extracción por factura
   payment_amount decimal
 }
 
-Table mirror.latest_invoice_items [note: 'Vista de las líneas de la extracción vigente. Hereda la posible inclusión de pruebas.'] {
+Table mirror.latest_invoice_items [note: 'Vista de las líneas de la extracción vigente. Excluye extracciones sin vínculo operativo vigente.'] {
   extraction_id uniqueidentifier [not null]
   invoice_number nvarchar
   invoice_date nvarchar
@@ -763,11 +763,17 @@ Note solicitudes_dbt {
   '''
 }
 
-Table ignite_flow.mailbox_state {
+Note cursor_de_correo {
+  '''
+  ignite_flow.mailbox_state
   mailbox text [pk]
   uidvalidity text
   last_uid bigint
   updated_at timestamptz
+
+  El cursor se identifica por cuenta y carpeta IMAP separadas por /.
+  Los mensajes solo guardan la carpeta. No hay una clave foránea entre ambos.
+  '''
 }
 
 Note bloqueos {
@@ -868,11 +874,11 @@ Table mirror.invoice_projection_status {
 
 Ref: mirror.reconciliation_runs.run_id - ignite_flow.reconciliation_runs.id [note: 'Linaje lógico entre Azure SQL y Neon, sin clave física entre motores.']
 Ref: mirror.latest_invoices.reconciliation_run_id > mirror.reconciliation_runs.run_id
-Ref: ignite_flow.inbound_messages.mailbox > ignite_flow.mailbox_state.mailbox [note: 'Buzón lógico de recepción.']
 Ref: ignite_flow.event_deliveries.document_id > ignite_flow.documents.id
 Ref: rpt_conciliacion.int_flow_publication_dependencies.run_id > ignite_flow.reconciliation_runs.id
 Ref: rpt_conciliacion.int_flow_publication_dependencies.prior_id > ignite_flow.reconciliation_runs.id
 Ref: rpt_conciliacion.rpt_flow_resumen_historico.corrida_id - ignite_flow.reconciliation_runs.id
+Ref: rpt_conciliacion.rpt_flow_cruce_erp.corrida_id > rpt_conciliacion.rpt_flow_resumen_historico.corrida_id
 Ref: rpt_conciliacion.rpt_flow_cruce_erp.motivo_estado_negocio > rpt_conciliacion.rpt_flow_resumen_vigente.estado [note: 'Agrupación lógica por estado.']
 Ref: mirror.reconciliation_outcomes.run_id > mirror.reconciliation_runs.run_id
 Ref: mirror.invoice_projection_status.extraction_id - mirror.invoice_extractions.extraction_id

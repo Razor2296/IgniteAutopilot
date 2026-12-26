@@ -39,7 +39,31 @@ Una vista con `runtime_view` conserva su rol de ejecución. Python orquesta y db
 
 ## Riesgo y diseño propuesto
 
-La vista de resultados de Azure excluye pruebas y cruces sustituidos. Las vistas de facturas vigentes y sus líneas pueden incluir una extracción de prueba aun cuando no haya un cruce visible. Un cruce nulo tampoco demuestra que sea una prueba.
+La vista de resultados de Azure excluye pruebas y cruces sustituidos. Las vistas de facturas y líneas exigen un ID de extracción explícito en un resultado operativo vigente antes de seleccionar la última versión por emisor y factura. Las tablas de auditoría conservan también las pruebas y las extracciones sin vínculo. La ausencia de vínculo no demuestra que una extracción sea de prueba.
+
+### Recuperación histórica en Azure SQL
+
+1. Respaldar las definiciones de las vistas y el JSON original por corrida y versión. Comparar los resultados ordenados de Neon (rol `mirror_outcomes`) con Azure para la misma corrida operativa terminada, publicada y con informe listo. Verificar versión, conteos, orden, número, resultado, puntaje, importes y sustitución. Detenerse ante cualquier discrepancia.
+2. Dentro de una transacción explícita, ejecutar [09_recover_invoice_links.sql](../../../app/dbt_objects/sql/conciliacion_pagos/09_recover_invoice_links.sql) por corrida con cuatro parámetros en orden — UUID, versión, JSON original de Azure y JSON verificado de Neon. Solo completar IDs ausentes en resultados vigentes con cabecera en Azure. Conservar los demás campos.
+3. Aplicar la definición de `mirror.latest_invoices` de [04_neon_mirror.sql](../../../app/dbt_objects/sql/conciliacion_pagos/04_neon_mirror.sql). Comparar datos de auditoría, versiones, columnas, resultados y líneas únicas. Verificar que cada factura visible tenga vínculo vigente. Simular con reversión antes de confirmar y repetir las verificaciones desde otra conexión.
+4. Guardar el estado posterior. Para revertir, comprobar que versiones, JSON y definiciones siguen iguales al estado posterior y restaurar solo la definición modificada y los JSON afectados dentro de una transacción. Si hubo publicaciones posteriores, detenerse y revisar las diferencias.
+
+### Controles de integridad de facturas
+
+Ejecutar con los perfiles de cada entorno desde `app/dbt_objects`. Cada prueba consulta una sola base.
+
+```sh
+dbt test --target erp --select tag:invoice_integrity
+dbt test --target neon --select tag:invoice_integrity
+dbt test --target azure_mirror --select tag:invoice_integrity
+```
+
+- El control ERP busca tablas o vistas residuales con el esquema y alias de modelos efímeros del proyecto. Usar el perfil del entorno que se quiere comprobar y una identidad con visibilidad del catálogo. No ejecuta bajas.
+- Neon compara los vínculos del resultado con el documento y la corrida de sustitución. Azure comprueba los identificadores presentes en el JSON, las cabeceras y la secuencia de partidas. Una sustitución debe apuntar a otra corrida del mismo ámbito.
+- Una alerta agrupa por extracción las diferencias de número, emisor, moneda o total entre líneas. Se ignoran espacios exteriores, mayúsculas y valores vacíos. Diferencias de formato también pueden producir una alerta. Revisar los bloques 8 y 7 de [consultas de Azure](../../../app/dbt_objects/sql/conciliacion_pagos/08_azure_mirror_consultas.sql) y contrastar con el documento original. Las alertas conservan la visibilidad y los datos originales.
+- Para comparar los motores, limitar el control a los UUID publicados en Azure. Contrastar versión, ámbito, conteos, resultados por ordinal, importes decimales y pares de extracción y partida con sus campos JSON en Neon. No exigir que las extracciones aún sin publicar existan en Azure.
+
+### Trabajo posterior
 
 1. Conservar por entrada de factura una asociación auditable con la corrida, su versión, su ordinal y la extracción verificada. No modificar los votos históricos. Si falta el ID, verificar la huella real y exigir una coincidencia inequívoca. Ante varios emisores o versiones posibles, dejar pendiente.
 2. Publicar la asociación junto con las proyecciones. Una extracción puede pertenecer a varias corridas. La clasificación de prueba pertenece a la corrida. Si falta la asociación, mantener la factura fuera del informe operativo hasta revisarla.
@@ -52,7 +76,7 @@ La vista de resultados de Azure excluye pruebas y cruces sustituidos. Las vistas
 | Prueba | Evidencia exigida |
 |---|---|
 | Lote de referencia de 15 facturas con 20 líneas | 15 extracciones distintas y 300 pares únicos. Verificar por factura ordinales 1 a 20, importes y moneda. Las 20 líneas son propias de este ejemplo. |
-| Solo pruebas | 15 facturas y 300 líneas consultables para auditoría. Cero de esas filas en informes operativos. Es un objetivo pendiente. |
+| Solo pruebas | 15 facturas y 300 líneas consultables para auditoría. Cero de esas filas en informes operativos. Cubierto por la prueba de integración de SQL Server. |
 | Uso mixto y versiones | Una prueba posterior no desplaza la versión operativa. Dos corridas de la misma factura no duplican líneas. |
 | Vínculos parciales, ambiguos o sin original | Conservar la evidencia y mantener el estado pendiente hasta resolver la entrada. No inferir identidad por importe o número aislado. |
 | Fallo y reintento | Repetir por la misma corrida y versión sin duplicar resultados ni pedir nuevos votos. Confirmar solo después de verificar ambas escrituras. |
