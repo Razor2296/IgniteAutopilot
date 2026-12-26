@@ -186,6 +186,16 @@ models:
       - name: first_approver
         data_type: text
         description: "Alias de quien registró la primera aprobación, si la hubo."
+        config:
+          meta:
+            foreign_key: true
+            referenced_source: ignite_flow.approval_identities
+            referenced_column: alias
+        data_tests:
+          - relationships:
+              arguments:
+                to: source('ignite_flow', 'approval_identities')
+                field: alias
       - name: approval_level
         data_type: text
         description: "Nivel de autorización de la persona que registró la primera aprobación."

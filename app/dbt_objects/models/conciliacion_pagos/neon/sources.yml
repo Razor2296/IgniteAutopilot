@@ -216,7 +216,19 @@ sources:
             description: "Dirección del archivo en Azure Blob Storage cuando existe una copia en la nube."
           - name: eventgrid_event_id
             data_type: text
-            description: "Identificador del evento de Azure Event Grid asociado a la recepción del archivo."
+            description: "Identificador del evento de Azure Event Grid asociado a la recepción del archivo. Permanece vacío cuando no hay una entrega registrada."
+            config:
+              meta:
+                foreign_key: true
+                referenced_source: ignite_flow.event_deliveries
+                referenced_column: event_id
+            data_tests:
+              - relationships:
+                  arguments:
+                    to: source('ignite_flow', 'event_deliveries')
+                    field: event_id
+                  config:
+                    where: "eventgrid_event_id <> ''"
           - name: service_metadata
             data_type: jsonb
             description: "Metadatos adicionales en JSON que el servicio de recepción asocia al documento."
@@ -662,6 +674,94 @@ sources:
                   arguments:
                     to: source('ignite_flow', 'reconciliation_runs')
                     field: id
+      - name: approval_identities
+        description: "Un alias autenticado de aprobación, vinculado a la persona estable y a su nivel de autorización."
+        columns:
+          - name: alias
+            data_type: text
+            description: "Alias autenticado del propietario. Las etiquetas compartidas de escritorio y de sistema quedan excluidas."
+            config:
+              meta:
+                primary_key: true
+            data_tests: [unique, not_null]
+          - name: person_id
+            data_type: uuid
+            description: "Identificador estable de la persona. Todas las credenciales de la misma persona usan este valor."
+            data_tests: [not_null]
+          - name: approval_level
+            data_type: text
+            description: "Nivel de autorización asignado al alias para las decisiones de conciliación."
+            data_tests: [not_null]
+          - name: enabled
+            data_type: boolean
+            description: "Indica si el alias puede registrar una decisión de aprobación."
+            data_tests: [not_null]
+      - name: event_deliveries
+        description: "Una entrega de Azure Event Grid por identificador de evento, con el documento recibido y el estado de recuperación."
+        columns:
+          - name: event_id
+            data_type: text
+            description: "Identificador del evento de Azure Event Grid que originó la entrega."
+            config:
+              meta:
+                primary_key: true
+            data_tests: [unique, not_null]
+          - name: document_id
+            data_type: uuid
+            description: "Identificador del documento de Autopilot en ignite_flow.documents."
+            config:
+              meta:
+                foreign_key: true
+                referenced_source: ignite_flow.documents
+                referenced_column: id
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('ignite_flow', 'documents')
+                    field: id
+          - name: blob_name
+            data_type: text
+            description: "Nombre del objeto dentro del contenedor de Azure Blob Storage."
+            data_tests: [not_null]
+          - name: topic
+            data_type: text
+            description: "Tema de Azure Event Grid que publicó el evento."
+            data_tests: [not_null]
+          - name: subject
+            data_type: text
+            description: "Asunto del evento de Azure Event Grid asociado a la recepción."
+            data_tests: [not_null]
+          - name: event_type
+            data_type: text
+            description: "Tipo de evento de Azure Event Grid registrado para la entrega."
+            data_tests: [not_null]
+          - name: event_time
+            data_type: timestamp with time zone
+            description: "Fecha y hora del evento informada por Azure Event Grid, si está disponible."
+          - name: status
+            data_type: text
+            description: "Estado de la entrega. Los códigos processing, completed, failed y dead_lettered indican proceso, éxito, fallo y carta muerta."
+            data_tests:
+              - not_null
+              - accepted_values:
+                  arguments:
+                    values: ["processing", "completed", "failed", "dead_lettered"]
+          - name: attempt
+            data_type: integer
+            description: "Número de intentos de procesamiento de la entrega, incluido el primero."
+            data_tests: [not_null]
+          - name: error
+            data_type: text
+            description: "Detalle del fallo técnico de la entrega. Permanece vacío cuando no hay error."
+            data_tests: [not_null]
+          - name: received_at
+            data_type: timestamp with time zone
+            description: "Fecha y hora en que Autopilot registró o reintentó la entrega."
+            data_tests: [not_null]
+          - name: completed_at
+            data_type: timestamp with time zone
+            description: "Fecha y hora de finalización de la entrega, si ha concluido."
 
   - name: ignite
     description: "Extracciones que procesa Ignite API para los productos que consumen el servicio."
