@@ -6,18 +6,19 @@
 ) }}
 
 -- The legacy queue stays in the graph for clients installed before the direct SQL interface.
--- depends_on: {{ source('ignite_flow', 'reconciliation_requests') }}
+{% set queue = var('reconciliation_objects').queue %}
+-- depends_on: {{ source(queue.source, queue.table) }}
 select case request.operation
     when 'check' then '[]'::jsonb
     when 'invoice_amounts' then (
         select coalesce(jsonb_agg(to_jsonb(row) || jsonb_build_object(
             'unreadable', jsonb_array_length(request.payload->'extractions'->row.idx->'rows') = 0
         )), '[]'::jsonb)
-        from ignite_rules_v1.resolver_importe_factura(request.payload->'extractions') row
+        from {{ reconciliation_function('amounts') }}(request.payload->'extractions') row
     )
     when 'validate' then (
         select coalesce(jsonb_agg(to_jsonb(row)), '[]'::jsonb)
-        from ignite_rules_v1.validar_facturas(
+        from {{ reconciliation_function('validate') }}(
             request.payload->'invoices', request.payload->'registered',
             coalesce((request.payload->>'tolerance')::double precision, {{ var('tolerancia_monto') }})
         ) row
@@ -26,7 +27,7 @@ select case request.operation
         select coalesce(jsonb_agg(to_jsonb(row) || jsonb_build_object(
             'needs_attention', row.outcome in ('review', 'incomplete')
         )), '[]'::jsonb)
-        from ignite_rules_v1.conciliar_documentos(
+        from {{ reconciliation_function('match') }}(
             request.payload->'invoices', request.payload->'payments',
             coalesce((request.payload->>'tolerance')::double precision, {{ var('tolerancia_monto') }}),
             coalesce((request.payload->>'days_window')::integer, {{ var('ventana_dias_despues') }}),

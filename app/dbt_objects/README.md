@@ -116,7 +116,9 @@ el trigger y sus comprobaciones comparten una transacción.
 dbt run --profiles-dir . --target neon --select config.materialized:reconciliation_request --vars 'publish_reconciliation_rules: true'
 ```
 
-El MCP consulta `ignite_rules_v1.evaluate` con parámetros vinculados para
+Los nombres físicos del esquema, funciones, trigger y restricción se definen
+en `vars.reconciliation_objects` de `dbt_project.yml`. La tabla temporal se
+resuelve desde `sources.yml`. El MCP consulta la función del rol `dispatch` con parámetros vinculados para
 `invoice_amounts`, `validate` y `match`. Cada consulta comprueba el mapa de
 campos y los criterios que se muestran en Excel. Si difieren, actualiza
 el cliente. La conciliación manual hace esta comprobación antes de extraer
@@ -125,7 +127,7 @@ archivos. El servidor no recurre a una copia local del cálculo.
 Los clientes anteriores todavía ejecutan su CLI. El trigger resuelve la
 solicitud al insertar en `ignite_flow.reconciliation_requests`, antes del
 UPDATE condicionado a un resultado nulo. El contrato inicial se conserva
-en `ignite_rules_v1.legacy_contract()`. Si el contrato cambia, esos clientes
+mediante la función del rol `baseline`. Si el contrato cambia, esos clientes
 deben actualizarse. Este mecanismo presupone el formato de solicitudes
 vigente durante la migración. No repara instalaciones con archivos duplicados.
 Las vistas del ERP local y la publicación del espejo de Azure SQL conservan

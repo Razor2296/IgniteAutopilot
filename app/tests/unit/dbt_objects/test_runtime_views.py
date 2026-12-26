@@ -7,6 +7,7 @@ import shutil
 from pathlib import Path
 
 import pytest
+import yaml
 
 from mcp_servers.business import flow_store
 
@@ -83,6 +84,33 @@ def test_view_binding_preserves_parameters_and_json():
     suffix = " where id = %(id)s and details <> '{}'::jsonb"
     query = flow_store.dbt_query("select * from {{ runtime_view(invoice_versions) }}" + suffix)
     assert query == "select * from " + flow_store._runtime_views()["invoice_versions"] + suffix
+
+
+def test_rule_identifiers_are_configured_only_in_dbt_properties():
+    """Prevent physical rule schema, trigger and function names leaking back into SQL."""
+    root = flow_store.APP_DIR / "dbt_objects"
+    objects = yaml.safe_load((root / "dbt_project.yml").read_text(encoding="utf-8"))["vars"]["reconciliation_objects"]
+    names = {objects["schema"], objects["trigger"], objects["operation_check"], *objects["functions"].values()}
+    for folder in ("models", "macros", "sql/conciliacion_pagos/runtime"):
+        for path in (root / folder).rglob("*.sql"):
+            sql = path.read_text(encoding="utf-8")
+            assert objects["schema"] not in sql, path
+            assert not names.intersection(re.findall(r"\b([a-z_][a-z0-9_]*)\s*\(", sql.lower())), path
+
+
+def test_rule_binding_rejects_invalid_names(tmp_path, monkeypatch):
+    """Reject identifiers that could inject SQL through the deployment configuration."""
+    project = tmp_path / "dbt_objects"
+    properties = Path("models/conciliacion_pagos/neon/sources.yml")
+    (project / properties).parent.mkdir(parents=True)
+    source = flow_store.APP_DIR / "dbt_objects"
+    shutil.copyfile(source / properties, project / properties)
+    settings = yaml.safe_load((source / "dbt_project.yml").read_text(encoding="utf-8"))
+    settings["vars"]["reconciliation_objects"]["functions"]["dispatch"] = "bad.name"
+    (project / "dbt_project.yml").write_text(yaml.safe_dump(settings), encoding="utf-8")
+    monkeypatch.setattr(flow_store, "APP_DIR", tmp_path)
+    with pytest.raises(ValueError, match="Invalid reconciliation identifier"):
+        flow_store._runtime_rules.__wrapped__()
 
 
 def test_session_search_path():

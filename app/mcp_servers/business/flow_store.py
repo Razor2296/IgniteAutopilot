@@ -467,9 +467,35 @@ def _runtime_views() -> dict[str, str]:
     return views
 
 
+@cache
+def _runtime_rules() -> dict[str, str]:
+    """Resolve the API and the legacy queue from the same properties used for publication.
+
+    Raises:
+        ValueError: A configured identifier is invalid or a role is ambiguous.
+        KeyError: The required source or configuration is missing.
+    """
+    root = APP_DIR / "dbt_objects"
+    objects = yaml.safe_load((root / "dbt_project.yml").read_text(encoding="utf-8"))["vars"]["reconciliation_objects"]
+    properties = root / "models" / "conciliacion_pagos" / "neon" / "sources.yml"
+    sources = yaml.safe_load(properties.read_text(encoding="utf-8"))["sources"]
+    queue = objects["queue"]
+    source, = (s for s in sources if s["name"] == queue["source"])
+    table, = (t for t in source["tables"] if t["name"] == queue["table"])
+    roles = {role: (objects["schema"], name) for role, name in objects["functions"].items()}
+    if "queue" in roles:
+        raise ValueError("Reserved reconciliation role")
+    roles["queue"] = (source.get("schema", source["name"]), table.get("identifier", table["name"]))
+    for role, (schema, name) in roles.items():
+        if not all(isinstance(part, str) and re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", part) for part in (role, schema, name)):
+            raise ValueError("Invalid reconciliation identifier")
+    return {role: ".".join(parts) for role, parts in roles.items()}
+
+
 def dbt_query(template: str) -> str:
-    """Resolve trusted SQL templates by view role. Values remain psycopg parameters."""
-    return re.sub(r"\{\{ runtime_view\(([a-z_]+)\) \}\}", lambda m: _runtime_views()[m[1]], template)
+    """Resolve trusted view and rule roles. Values remain psycopg parameters."""
+    sql = re.sub(r"\{\{ runtime_view\(([a-z_]+)\) \}\}", lambda m: _runtime_views()[m[1]], template)
+    return re.sub(r"\{\{ runtime_rule\(([a-z_]+)\) \}\}", lambda m: _runtime_rules()[m[1]], sql)
 
 
 @cache

@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import re
 from contextlib import nullcontext
 from pathlib import Path
 
@@ -47,12 +48,14 @@ def render_rules(variables):
     macro = project / "macros" / "conciliacion_pagos" / "instalar_reglas_flujo_neon.sql"
     environment = Environment(undefined=StrictUndefined, extensions=["jinja2.ext.do"])
     template = environment.from_string(macro.read_text(encoding="utf-8").split("{% materialization", 1)[0])
-    rules = template.make_module({"var": variables.__getitem__, "tojson": json.dumps})
+    rules = template.make_module({"var": variables.__getitem__, "tojson": json.dumps, "modules": {"re": re}})
     catalog = NeonCatalog()
     model = environment.from_string(request_model().read_text(encoding="utf-8")).render(
-        config=lambda **_: "", source=catalog.source, var=variables.get, tojson=json.dumps,
+        config=lambda **_: "", source=catalog.source, reconciliation_function=rules.reconciliation_function, var=variables.get, tojson=json.dumps,
     )
-    return rules.publicar_reglas_sql(model, catalog.fixture("legacy_request").relation())
+    queue = variables["reconciliation_objects"]["queue"]
+    relation = catalog.source(queue["source"], queue["table"])
+    return rules.publicar_reglas_sql(model, relation, *relation.split("."))
 
 
 @pytest.fixture

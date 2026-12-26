@@ -16,6 +16,7 @@ from unittest.mock import MagicMock, Mock
 
 import psycopg
 import pytest
+import yaml
 from mcp.server.mcpserver.exceptions import ToolError
 from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
@@ -800,6 +801,35 @@ def test_old_mcp_cannot_override_published_rules(reconciliation_sql, legacy_requ
         assert reconciliation_sql.execute(
             legacy_request.old_update(), (key,),
         ).rowcount == 0
+
+
+def test_renamed_rule_objects_work_end_to_end(deploy_rules, monkeypatch, tmp_path, reconciliation_sql):
+    """Rename the schema, functions, constraint and trigger with no SQL or client edits."""
+    project = tmp_path / "dbt_objects"
+    properties = Path("models/conciliacion_pagos/neon/sources.yml")
+    (project / properties).parent.mkdir(parents=True)
+    shutil.copyfile(reconciliation.DBT_PROJECT / properties, project / properties)
+    settings = yaml.safe_load((reconciliation.DBT_PROJECT / "dbt_project.yml").read_text(encoding="utf-8"))
+    objects = settings["vars"]["reconciliation_objects"]
+    objects["schema"] = "renamed_api"
+    objects["functions"] = {role: f"renamed_{role}" for role in objects["functions"]}
+    objects["trigger"] = "renamed_trigger"
+    objects["operation_check"] = "renamed_check"
+    (project / "dbt_project.yml").write_text(yaml.safe_dump(settings), encoding="utf-8")
+    deploy_rules(settings["vars"])
+    monkeypatch.setattr(flow_store, "APP_DIR", tmp_path)
+    flow_store._runtime_rules.cache_clear()
+    flow_store.runtime_sql.cache_clear()
+    try:
+        assert flow_store._runtime_rules()["dispatch"] == "renamed_api.renamed_dispatch"
+        evidence = reconciliation._execute_dbt("invoice_amounts", {"extractions": [{"idx": 0, "rows": []}]})
+        assert evidence[0]["unreadable"]
+        assert reconciliation_sql.execute(
+            "select exists(select 1 from pg_trigger where tgname = %s) as ok", (objects["trigger"],),
+        ).fetchone()["ok"]
+    finally:
+        flow_store._runtime_rules.cache_clear()
+        flow_store.runtime_sql.cache_clear()
 
 
 def test_contract_change_blocks_old_clients(deploy_rules, reconciliation_sql, legacy_request):

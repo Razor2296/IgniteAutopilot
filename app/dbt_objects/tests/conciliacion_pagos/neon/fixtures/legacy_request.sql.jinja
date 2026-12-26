@@ -1,4 +1,4 @@
-{% macro relation() -%}{{ source('ignite_flow', 'reconciliation_requests') }}{%- endmacro %}
+{% macro relation() -%}{% set queue = var('reconciliation_objects').queue %}{{ source(queue.source, queue.table) }}{%- endmacro %}
 
 {% macro insert_evidence() %}
 insert into {{ relation() }} (id, operation, payload)
