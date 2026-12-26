@@ -646,7 +646,7 @@ Table mirror.invoice_extraction_items [note: 'Detalle Invoice Standard en Azure 
 Ref: rpt_conciliacion.rpt_azure_invoice_extraction_items.extraction_id > rpt_conciliacion.rpt_azure_invoice_extractions.extraction_id [note: 'Linaje lógico de dbt.']
 Ref: mirror.invoice_extraction_items.extraction_id > mirror.invoice_extractions.extraction_id
 
-Table mirror.latest_invoices [note: 'Vista de la última extracción por factura y emisor. Puede incluir pruebas aunque el resultado operativo esté vacío.'] {
+Table mirror.latest_invoices [note: 'Última extracción por factura y emisor con ID explícito en un resultado operativo vigente.'] {
   extraction_id uniqueidentifier [pk]
   file_name nvarchar
   processed_at datetimeoffset
@@ -668,7 +668,7 @@ Table mirror.latest_invoices [note: 'Vista de la última extracción por factura
   payment_amount decimal
 }
 
-Table mirror.latest_invoice_items [note: 'Vista de las líneas de la extracción vigente. Hereda la posible inclusión de pruebas.'] {
+Table mirror.latest_invoice_items [note: 'Vista de las líneas de la extracción vigente. Excluye extracciones sin vínculo operativo vigente.'] {
   extraction_id uniqueidentifier [not null]
   invoice_number nvarchar
   invoice_date nvarchar

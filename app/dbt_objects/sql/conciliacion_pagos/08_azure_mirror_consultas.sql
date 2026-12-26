@@ -1,7 +1,7 @@
 /* Ignite · 08 · Latest conciliation invoices and their line items in Azure SQL.
    Apply 04_neon_mirror.sql first so the mirror views exist. Select a block and press F5 in SSMS. */
 
--- 1. Latest invoice headers, with the current operational reconciliation outcome when one exists
+-- 1. Latest invoice headers, with an explicit current operational link
 SELECT invoice_number, invoice_date, issuer, invoice_total, currency, item_count,
        outcome, payment_amount, file_name, processed_at, extraction_id
 FROM mirror.latest_invoices
@@ -13,7 +13,7 @@ SELECT invoice_number, issuer, invoice_total, currency, outcome,
 FROM mirror.latest_invoice_items
 ORDER BY processed_at DESC, invoice_number, item_number;
 
--- 3. One invoice and its items (change the number)
+-- 3. One operational invoice and its items (change the number)
 DECLARE @invoice nvarchar(200) = N'OAI-2026-8844';
 SELECT invoice_number, issuer, invoice_total, currency, outcome, item_count
 FROM mirror.latest_invoices
@@ -46,3 +46,11 @@ ORDER BY projection_status, extraction_id;
 SELECT outcome, COUNT_BIG(*) AS active_outcomes
 FROM mirror.reconciliation_outcomes
 GROUP BY outcome;
+
+-- 7. Audit any extraction, including test data, by its exact ID. Set the ID before running.
+DECLARE @extraction uniqueidentifier = NULL;
+SELECT e.extraction_id, e.file_name, i.item_number, i.Numero_Factura, i.Descripcion, i.Importe_Total
+FROM mirror.invoice_extractions AS e
+LEFT JOIN mirror.invoice_extraction_items AS i ON i.extraction_id = e.extraction_id
+WHERE e.extraction_id = @extraction
+ORDER BY i.item_number;

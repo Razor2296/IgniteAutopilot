@@ -154,7 +154,7 @@ def test_invoice_projection(db, template, status):
             size if status == "projected_items" else 0)
 
 
-@pytest.mark.skipif(os.getenv("AUTOPILOT_TEST_LOCAL_SQLSERVER") != "1", reason="Opt in to localhost tempdb rollback tests")
+@pytest.mark.skipif(os.getenv("AUTOPILOT_TEST_LOCAL_SQLSERVER") not in {"1", "localdb"}, reason="Opt in to localhost tempdb rollback tests")
 def test_sql_server_item_snapshot():
     """Run the real publication macros and report views inside a disposable tempdb transaction."""
     driver = reconciliation_mirror.pyodbc
@@ -163,8 +163,13 @@ def test_sql_server_item_snapshot():
     macro = (project / "macros/conciliacion_pagos/publish_azure_reconciliation_mirror.sql").read_text(encoding="utf-8")
     views = (project / "sql/conciliacion_pagos/04_neon_mirror.sql").read_text(encoding="utf-8")
     template = Environment(undefined=StrictUndefined).from_string(macro + "{{ publish_azure_reconciliation_mirror(stage) }}")
-    connection = driver.connect("DRIVER={ODBC Driver 18 for SQL Server};SERVER=localhost;DATABASE=tempdb;"
-                                "Trusted_Connection=yes;TrustServerCertificate=yes", timeout=6, autocommit=True)
+    localdb = os.getenv("AUTOPILOT_TEST_LOCAL_SQLSERVER") == "localdb"
+    server = r"(localdb)\AutopilotUnit" if localdb else "localhost"
+    installed = driver.drivers()
+    odbc = next(name for name in ("ODBC Driver 18 for SQL Server", "ODBC Driver 17 for SQL Server") if name in installed)
+    connection = driver.connect(f"DRIVER={{{odbc}}};SERVER={server};DATABASE=tempdb;"
+                                f"Trusted_Connection=yes;TrustServerCertificate=yes;Encrypt={'no' if localdb else 'yes'}",
+                                timeout=6, autocommit=True)
     cursor = connection.cursor()
 
     def publish(stage, payload):
@@ -192,6 +197,7 @@ def test_sql_server_item_snapshot():
         cursor.execute("create schema " + schema)
         first = str(uuid.uuid4())
         invoices = [snapshot(str(uuid.uuid4()), 20, f"TEST-{index}") for index in range(15)]
+        invoices[0]["extractions"][0]["processed_at"] = "2026-12-01T00:00:00Z"
         second = invoices[0]["extractions"][0]["extraction_id"]
         batch_data = {key: [row for invoice in invoices for row in invoice[key]] for key in ("extractions", "items")}
         publish("invoices", snapshot(first, 5))
@@ -222,6 +228,7 @@ def test_sql_server_item_snapshot():
         runs[0].update(mirror_version=2, outcomes=[dict(outcome="matched", superseded_by_run_id=runs[1]["id"])])
         publish("runs", runs)
         assert cursor.execute(f"select count(*) from {schema}.reconciliation_outcomes").fetchval() == 1
+        check_invoice_isolation(cursor, schema, publish, snapshot, invoices, project)
         incomplete = snapshot(second, 3)
         incomplete["items"].pop()
         with pytest.raises(driver.Error, match="50004"):
@@ -232,3 +239,51 @@ def test_sql_server_item_snapshot():
             assert cursor.execute("select schema_id(?)", schema).fetchval() is None
         finally:
             connection.close()
+
+
+def check_invoice_isolation(cursor, schema, publish, snapshot, invoices, project):
+    """Test mixed use, collisions, supersession and the 15-invoice audit batch with real SQL Server views."""
+    checks = (project / "tests/conciliacion_pagos/azure/invoice_visibility.sql.jinja").read_text(encoding="utf-8")
+
+    def visible():
+        """Read the operational invoice and item counts without embedding production relations."""
+        return tuple(cursor.execute(checks.replace("mirror.", schema + ".")).fetchone())
+
+    def run(test, entries, day):
+        """Build a published snapshot with the requested provenance."""
+        return dict(id=str(uuid.uuid4()), finished_at=f"2026-12-{day:02d}T14:00:00Z", matched=len(entries),
+                    review=0, pending=0, unidentified=0, outcomes=entries, is_test=test, mirror_version=1)
+
+    test_rows = [dict(outcome="matched", invoice_number=f"TEST-{index}",
+                      extraction_id=invoice["extractions"][0]["extraction_id"] if index else None)
+                 for index, invoice in enumerate(invoices)]
+    practice = run(True, test_rows, 20)
+    no_link = run(False, [dict(outcome="matched", invoice_number="TEST-0")], 10)
+    publish("runs", [practice, no_link])
+    assert visible() == (0, 0, 15, 300)
+    # A newer test-only revision of the same invoice cannot displace the operational extraction.
+    key = str(uuid.uuid4())
+    live = snapshot(key, 2, "TEST-0")
+    live["extractions"][0]["processed_at"] = "2025-01-01T00:00:00Z"
+    publish("invoices", live)
+    evidence = dict(outcome="matched", invoice_number="TEST-0", extraction_id=key)
+    migration = (project / "sql/conciliacion_pagos/09_recover_invoice_links.sql").read_text(encoding="utf-8")
+    migration = migration.replace("mirror.", schema + ".")
+    saved = f"select outcomes from {schema}.reconciliation_runs where run_id=?"
+    older, current = run(False, [evidence], 11), run(False, [evidence], 12)
+    older["outcomes"] = [dict(outcome="matched", invoice_number="TEST-0", audit="keep")]
+    publish("runs", [older])
+    assert visible() == (0, 0, 16, 302)
+    for _ in range(2):
+        original = cursor.execute(saved, older["id"]).fetchval()
+        cursor.execute(migration, older["id"], 1, original, json.dumps([evidence]))
+        while cursor.nextset():
+            pass
+        assert json.loads(cursor.execute(saved, older["id"]).fetchval()) == [dict(evidence, audit="keep")]
+    assert visible() == (1, 2, 16, 302)
+    publish("runs", [current, run(True, [evidence], 21)])
+    assert visible() == (1, 2, 16, 302)
+    for record in (current, older):
+        record.update(mirror_version=2, outcomes=[dict(evidence, superseded_by_run_id=no_link["id"])])
+        publish("runs", [record])
+        assert visible() == ((1, 2, 16, 302) if record is current else (0, 0, 16, 302))

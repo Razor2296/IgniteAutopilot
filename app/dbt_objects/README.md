@@ -268,10 +268,12 @@ as `extracted_info`, derived from the stored payload on every read.
 `mirror.invoice_extraction_items` stores one record per supported source
 row, keyed by extraction ID and source item number. It exposes the template
 fields as columns and keeps their original text representations.
-`mirror.latest_invoices` keeps the current extraction of each supplier invoice,
+`mirror.latest_invoices` requires an explicit extraction ID in an active operational outcome
+before selecting the latest version per supplier invoice,
 and `mirror.latest_invoice_items` lists that invoice's own line items. Apply
 `sql/conciliacion_pagos/04_neon_mirror.sql` to create those views, then query
 them with `sql/conciliacion_pagos/08_azure_mirror_consultas.sql`. The
+[historical recovery guide](../../docs/dbt/gobernanza/README.md) covers missing links. The
 publisher upserts by extraction ID, verifies the Azure snapshot before committing,
 and publishes eligible pending operational reconciliation runs through the existing
 publisher. Test runs continue to use the explicit test publication workflow.

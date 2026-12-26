@@ -105,13 +105,13 @@ Table mirror.reconciliation_outcomes [headercolor: #00897B] {
 Table mirror.latest_invoices [headercolor: #00897B] {
   extraction_id uniqueidentifier
   reconciliation_run_id uniqueidentifier
-  Note: 'Elige la última extracción por factura y emisor. Puede incluir pruebas sin cruce operativo.'
+  Note: 'Última extracción por factura y emisor con ID explícito en un resultado operativo vigente.'
 }
 
 Table mirror.latest_invoice_items [headercolor: #00897B] {
   extraction_id uniqueidentifier
   item_number bigint
-  Note: 'Hereda la selección de facturas y el riesgo de incluir pruebas.'
+  Note: 'Solo líneas de la extracción operativa seleccionada.'
 }
 
 Table mirror.invoice_projection_status [headercolor: #00897B] {

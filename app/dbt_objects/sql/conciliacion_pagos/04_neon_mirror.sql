@@ -84,10 +84,20 @@ normalized AS (
         h.invoice_total,
         h.currency,
         h.item_count,
+        o.run_id AS reconciliation_run_id,
+        o.finished_at AS reconciled_at,
+        o.outcome, o.score, o.payment_amount, o.foundry_status, o.foundry_agent, o.recommendation, o.confidence,
         NULLIF(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(LTRIM(RTRIM(h.invoice_number))), N' ', N''), N'-', N''), N'.', N''), N'/', N''), N'_', N''), N'') AS invoice_key,
         NULLIF(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(LTRIM(RTRIM(h.issuer))), N' ', N''), N'-', N''), N'.', N''), N'/', N''), N'_', N''), N'') AS issuer_key
     FROM mirror.invoice_extractions AS e
     INNER JOIN item_headers AS h ON h.extraction_id = e.extraction_id
+    -- Require an active production link before ranking. A number alone cannot identify an extraction.
+    CROSS APPLY (
+        SELECT TOP (1) c.*
+        FROM mirror.reconciliation_outcomes AS c
+        WHERE c.extraction_id = e.extraction_id
+        ORDER BY c.finished_at DESC, c.run_id DESC
+    ) AS o
     WHERE COALESCE(JSON_VALUE(e.payload, '$.item_projection'), N'legacy') IN (N'projected_items', N'legacy')
 ),
 ranked AS (
@@ -104,15 +114,6 @@ ranked AS (
             ORDER BY n.processed_at DESC, n.extraction_id DESC
         ) AS version_rank
     FROM normalized AS n
-),
-latest AS (
-    SELECT n.*, COUNT(*) OVER (PARTITION BY n.invoice_key) AS candidate_count
-    FROM ranked AS n
-    WHERE n.version_rank = 1
-),
-current_outcomes AS (
-    SELECT o.*, NULLIF(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(LTRIM(RTRIM(o.invoice_number))), N' ', N''), N'-', N''), N'.', N''), N'/', N''), N'_', N''), N'') AS invoice_key
-    FROM mirror.reconciliation_outcomes AS o
 )
 SELECT
     r.extraction_id,
@@ -129,25 +130,17 @@ SELECT
     r.invoice_total,
     r.currency,
     r.item_count,
-    o.run_id AS reconciliation_run_id,
-    o.finished_at AS reconciled_at,
-    o.outcome,
-    o.score,
-    o.payment_amount,
-    o.foundry_status,
-    o.foundry_agent,
-    o.recommendation,
-    o.confidence
-FROM latest AS r
-OUTER APPLY (
-    SELECT TOP (1) c.*
-    FROM current_outcomes AS c
-    WHERE c.extraction_id = r.extraction_id
-       OR (c.extraction_id IS NULL AND r.candidate_count = 1
-           AND r.invoice_key <> N'NOENCONTRADO' AND c.invoice_key = r.invoice_key)
-    ORDER BY CASE WHEN c.extraction_id IS NOT NULL THEN 0 ELSE 1 END,
-             c.finished_at DESC, c.run_id DESC
-) AS o;
+    r.reconciliation_run_id,
+    r.reconciled_at,
+    r.outcome,
+    r.score,
+    r.payment_amount,
+    r.foundry_status,
+    r.foundry_agent,
+    r.recommendation,
+    r.confidence
+FROM ranked AS r
+WHERE r.version_rank = 1;
 GO
 
 CREATE OR ALTER VIEW mirror.latest_invoice_items AS
