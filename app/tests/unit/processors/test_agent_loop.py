@@ -103,7 +103,7 @@ async def test_unavailable_rules_stop_reconciliation_before_another_extraction(t
     async def unavailable_rules(tool, arguments):
         """Simulate a failed rules preflight."""
         host.calls.append((tool, arguments))
-        return "Incompatible dbt contract\nAUTOPILOT_DBT_UNAVAILABLE=true", True
+        return "Duplicate dbt models\nAUTOPILOT_DBT_UNAVAILABLE=true", True
 
     monkeypatch.setattr(host, "call", unavailable_rules)
     run = Run("thr_duplicate")
@@ -111,7 +111,7 @@ async def test_unavailable_rules_stop_reconciliation_before_another_extraction(t
     assert run.state is RunState.FAILED
     assert len(host.calls) == len(brain.requests) == 1
     assert types_of(run)[-2:] == [EventType.ERROR, EventType.DONE]
-    assert run.events[-2].data["text"] == "Incompatible dbt contract"
+    assert run.events[-2].data["text"] == "Duplicate dbt models"
     results = runner.threads.load("thr_duplicate")["messages"][-1]["content"]
     assert [item["tool_use_id"] for item in results] == ["t1", "t2"]
 

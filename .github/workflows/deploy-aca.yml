@@ -6,10 +6,6 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
-      neon_only:
-        description: "Publish Neon views and rules from main without deploying the MCP image"
-        type: boolean
-        default: false
       image_tag:
         description: "Skip rebuild and deploy this ACR tag (empty = build :sha + :latest then deploy)"
         required: false
@@ -46,18 +42,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Select Neon and MCP deployments
-        id: scope
-        env:
-          BEFORE: ${{ github.event.before }}
-          NEON_ONLY: ${{ inputs.neon_only }}
-        run: python scripts/ci/neon_release.py scope
 
       - name: Resolve image tag
-        if: steps.scope.outputs.mcp == 'true'
         id: image
         run: |
           INPUT="${{ github.event.inputs.image_tag }}"
@@ -70,7 +56,7 @@ jobs:
           fi
 
       - name: Login to ACR
-        if: steps.scope.outputs.mcp == 'true' && steps.image.outputs.skip_build != 'true'
+        if: steps.image.outputs.skip_build != 'true'
         uses: docker/login-action@v3
         with:
           registry: ${{ env.ACR_LOGIN_SERVER }}
@@ -78,11 +64,11 @@ jobs:
           password: ${{ secrets.ACR_PASSWORD }}
 
       - name: Set up Docker Buildx
-        if: steps.scope.outputs.mcp == 'true' && steps.image.outputs.skip_build != 'true'
+        if: steps.image.outputs.skip_build != 'true'
         uses: docker/setup-buildx-action@v3
 
       - name: Build & push image to ACR
-        if: steps.scope.outputs.mcp == 'true' && steps.image.outputs.skip_build != 'true'
+        if: steps.image.outputs.skip_build != 'true'
         uses: docker/build-push-action@v5
         with:
           context: .
@@ -96,7 +82,6 @@ jobs:
 
       # SIU MFA/passkey blocks UPN/password in Actions. Default: device code (you approve in browser).
       - name: Resolve Azure auth mode
-        if: steps.scope.outputs.neon == 'true' || steps.scope.outputs.mcp == 'true'
         id: auth
         run: |
           if [ -n "${{ secrets.AZURE_CREDENTIALS }}" ]; then
@@ -107,7 +92,6 @@ jobs:
           fi
 
       - name: Azure login
-        if: steps.scope.outputs.neon == 'true' || steps.scope.outputs.mcp == 'true'
         env:
           AZURE_AUTH_MODE: ${{ steps.auth.outputs.mode }}
           AZURE_CREDENTIALS: ${{ secrets.AZURE_CREDENTIALS }}
@@ -115,23 +99,13 @@ jobs:
           chmod +x scripts/ci/*.sh
           bash scripts/ci/azure-login-gh.sh
 
-      - name: Publish versioned reconciliation rules and views before switching MCP
-        if: steps.scope.outputs.neon == 'true'
-        run: |
-          python -m venv "$RUNNER_TEMP/dbt-neon"
-          source "$RUNNER_TEMP/dbt-neon/bin/activate"
-          python -m pip install "dbt-core>=1.12,<1.13" "dbt-postgres>=1.11,<1.12" "psycopg[binary]>=3.2,<4"
-          python scripts/ci/neon_release.py publish
-
       - name: Deploy ignite-autopilot (identity + Key Vault refs)
-        if: steps.scope.outputs.mcp == 'true'
         env:
           GITHUB_SHA: ${{ github.sha }}
           IMAGE_TAG: ${{ steps.image.outputs.tag }}
         run: bash scripts/ci/deploy-autopilot-aca.sh
 
       - name: Summary
-        if: steps.scope.outputs.mcp == 'true'
         run: |
           FQDN=$(az containerapp show -n "${CONTAINER_APP_NAME}" -g "${RESOURCE_GROUP}" --query properties.configuration.ingress.fqdn -o tsv)
           REV=$(az containerapp show -n "${CONTAINER_APP_NAME}" -g "${RESOURCE_GROUP}" --query properties.latestRevisionName -o tsv)

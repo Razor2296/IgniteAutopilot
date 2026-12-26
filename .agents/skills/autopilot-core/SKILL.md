@@ -5,6 +5,8 @@ description: "Ignite Autopilot architecture and product scope: local engine (Fas
 
 # Skill: Ignite Autopilot core
 
+For end-to-end MCP reconciliation tests in Cursor, use the workspace `ignite-autopilot` APIM connection exclusively. Verify the latest published main image and gateway with `python scripts/check_apim_mcp.py` first. Stop on failure. Never substitute the local MCP or a direct database run. Pass authorized local files through upload_file and upload_ids. Python orchestrates dbt run for each stage. Preserve the request materialization and business rules unless the owner explicitly changes them.
+
 ## Reconciliation database ownership
 
 Keep the existing business modules and transaction boundaries. In flow_store.py and reconciliation_mirror.py, Python selects named statements, binds values and handles workflow decisions. Keep SQL, table references, search paths and bootstrap views in app/dbt_objects/sql/conciliacion_pagos/. The runtime/ catalogs are packaged SQL resources executed by psycopg. The schema bootstrap owns v_batch_summary.
@@ -76,7 +78,7 @@ app/
 - Retry a requested Azure test publication with `documents__retry_reconciliation_test_mirror` and its existing run ID. It writes to the existing Azure mirror with `is_test=1` and acknowledges Neon only after committing and verifying the same result version and payload in Azure. Apply the Azure mirror DDL before an authorized end-to-end test.
 - Confirmation requires equal currency and amount to the cent, an eligible outgoing movement or receipt, valid dates, and invoice reference or supplier evidence. Ambiguous or incomplete candidates go to review.
 - For a manual reprocess, keep the existing `document_id`. When the extraction changes, use `documents__replace_invoice_extraction` to update the current extraction in place (SCD Type 1). Then call `documents__reconcile_flow(invoice_document_id=...)`. The successful run writes the new outcome and supersedes prior outcomes for that invoice in one transaction. Keep both outcomes in the audit history. Follow the deployment and migration order in `docs/e2e-payment-flow.md` before enabling this on shared Neon.
-- For every manual or automatic reconciliation stage, `reconciliation.py` sends bound inputs through `flow_store.evaluate_reconciliation` to Neon functions published on main. Never run bundled reconciliation rules as a fallback. Older MCP handoffs use a compatibility trigger. dbt evaluates the ERP validation and payment match rules. Python orchestrates execution, persists the audit and exports Excel. See `app/dbt_objects/README.md` for runtime requirements and the request contract.
+- For every manual or automatic reconciliation stage, `reconciliation.py` stages a UUID-scoped request and invokes `dbt run --target neon --select int_ejecutar_conciliacion`. dbt evaluates the ERP validation and payment match rules. Python orchestrates execution, persists the audit and exports Excel. See `app/dbt_objects/README.md` for runtime requirements and the request contract.
 
 ## Own MCP servers
 

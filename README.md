@@ -94,11 +94,11 @@ Approval policy: reads and reversible writes run on their own; destructive and e
 
 ## Payment reconciliation and manual reprocessing
 
-Autopilot sends normalized inputs to versioned functions deployed by dbt in Neon.
-The main release workflow publishes compatible SQL changes independently of the MCP image. The dbt project owns the ERP validation,
+For each reconciliation stage, Autopilot prepares the input and runs
+`dbt run --target neon --select int_ejecutar_conciliacion` with a request ID. The dbt project owns the ERP validation,
 matching criteria, scoring and business defaults. The MCP consumes the result, writes the audit and exports Excel.
 The cloud image includes dbt. On Windows the installer creates `%LOCALAPPDATA%\IgniteAutopilot\dbt-venv`
-when `dbt.exe` is missing and leaves an existing environment in place. The Azure SQL mirror also accepts `dbt` on PATH.
+when `dbt.exe` is missing and leaves an existing environment in place. Reconciliation also accepts `dbt` on PATH.
 See the [dbt project guide](app/dbt_objects/README.md).
 
 For a manual reprocess, Autopilot keeps the invoice's existing `document_id` and replaces its current extraction

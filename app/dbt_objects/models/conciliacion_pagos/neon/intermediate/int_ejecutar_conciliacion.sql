@@ -2,14 +2,17 @@
     materialized='reconciliation_request',
     alias='int_ejecutar_conciliacion',
     tags=['conciliacion_documentos'],
-    enabled=var('publish_reconciliation_rules', false)
+    enabled=var('reconciliation_request_id', none) is not none
 ) }}
 
--- The legacy queue stays in the graph for clients installed before the direct SQL interface.
-{% set queue = var('reconciliation_objects').queue %}
--- depends_on: {{ source(queue.source, queue.table) }}
-select case request.operation
-    when 'check' then '[]'::jsonb
+{% set request_id = var('reconciliation_request_id', none) %}
+{% if request_id %}
+{% if not modules.re.fullmatch('[0-9a-f]{32}', request_id) %}
+    {{ exceptions.raise_compiler_error('Invalid reconciliation request ID') }}
+{% endif %}
+
+update {{ source('ignite_flow', 'reconciliation_requests') }} request
+set result = case request.operation
     when 'invoice_amounts' then (
         select coalesce(jsonb_agg(to_jsonb(row) || jsonb_build_object(
             'unreadable', jsonb_array_length(request.payload->'extractions'->row.idx->'rows') = 0
@@ -40,4 +43,5 @@ select case request.operation
         ) row
     )
 end
-from (select $1 as operation, $2 as payload) request
+where request.id = '{{ request_id }}'::uuid and request.result is null
+{% endif %}

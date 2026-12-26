@@ -263,6 +263,7 @@ CODE_INVARIANTS = {
     ("backend/voice/voice_processor.py", "VOICE_ID"): "security: voice-note id format accepted in file paths",
     ("mcp_servers/business/reconciliation.py", "DBT_RULES"): "loads report settings from the dbt project",
     ("mcp_servers/business/reconciliation.py", "DBT_PROJECT"): "bootstrap: path of the bundled dbt project",
+    ("mcp_servers/business/reconciliation.py", "REQUEST_SCHEMA_SQL"): "loads transient handoff DDL from the dbt project",
     ("mcp_servers/business/database_server.py", "WRITE_KEYWORDS"): "security: the read-only SQL validator",
     ("mcp_servers/business/database_server.py", "SAFE_NAME"): "security: identifiers accepted in generated SQL",
     ("mcp_servers/business/documents_server.py", "SQL_IDENTIFIER"): "security: identifiers accepted in generated SQL",

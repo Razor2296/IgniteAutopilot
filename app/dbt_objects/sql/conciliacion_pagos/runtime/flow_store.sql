@@ -1,18 +1,3 @@
--- name: purge_legacy_requests
-delete from {{ runtime_rule(queue) }}
-where id in (
-    select id from {{ runtime_rule(queue) }}
-    where created_at < now() - make_interval(hours => %s, secs => %s)
-    for update skip locked
-)
-
--- name: evaluate_reconciliation
-select case when not exists (
-    select 1 from jsonb_each({{ runtime_rule(settings) }}()) as c
-    where (%s::jsonb -> c.key) is distinct from c.value
-)
-            then {{ runtime_rule(dispatch) }}(%s, %s::jsonb) end as result
-
 -- name: configure_session
 select set_config('search_path', 'ignite_flow,ignite,public,extensions', false)
 

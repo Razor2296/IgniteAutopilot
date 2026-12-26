@@ -1,13 +1,9 @@
-{% macro reconciliation_identifier(value) -%}
-    {%- if value is not string or not modules.re.fullmatch('[a-z_][a-z0-9_]{0,62}', value) -%}
-        {{ exceptions.raise_compiler_error('Invalid reconciliation identifier') }}
-    {%- endif -%}
-    {{- value -}}
-{%- endmacro %}
-
 {% macro reconciliation_function(role) -%}
-    {%- set objects = var('reconciliation_objects') -%}
-    {{- reconciliation_identifier(objects.schema) }}.{{ reconciliation_identifier(objects.functions[role]) -}}
+    {%- set name = var('reconciliation_functions')[role] -%}
+    {%- if name is not string or not modules.re.fullmatch('[a-z_][a-z0-9_]{0,62}', name) -%}
+        {{ exceptions.raise_compiler_error('Invalid reconciliation function name') }}
+    {%- endif -%}
+    pg_temp.{{ name }}
 {%- endmacro %}
 
 {% macro instalar_reglas_flujo_neon_sql() %}
@@ -227,108 +223,13 @@ end;
 $rules$;
 {% endmacro %}
 
-{% macro publicar_reglas_sql(query, legacy, legacy_schema, legacy_identifier) %}
-{% set objects = var('reconciliation_objects') %}
-{% set check_name = reconciliation_identifier(objects.operation_check) %}
-set local lock_timeout = '15s';
-select pg_advisory_xact_lock(hashtext('{{ legacy_schema }}.{{ reconciliation_identifier(legacy_identifier) }}'));
-create schema if not exists {{ reconciliation_identifier(objects.schema) }};
-create schema if not exists {{ reconciliation_identifier(legacy_schema) }};
-
--- Short-lived payloads shared by the MCP process and the dbt model.
-create table if not exists {{ legacy }} (
-    id uuid primary key,
-    operation text not null constraint {{ check_name }} check (operation in ('match', 'validate', 'invoice_amounts')),
-    payload jsonb not null,
-    result jsonb,
-    created_at timestamptz not null default now()
-);
-
-do $migration$
-begin
-    if exists (
-        select 1 from pg_constraint
-        where conrelid = '{{ legacy }}'::regclass
-          and conname = '{{ check_name }}'
-          and pg_get_constraintdef(oid) not like '%invoice_amounts%'
-    ) then
-        alter table {{ legacy }}
-            drop constraint {{ check_name }},
-            add constraint {{ check_name }}
-                check (operation in ('match', 'validate', 'invoice_amounts'));
-    end if;
-end
-$migration$;
-
-{{ instalar_reglas_flujo_neon_sql() }}
-
--- Keep the client-side field mapping and workbook labels in sync with the deployed rules.
-{% set contract = {} %}
-{% for key in ['invoice_extraction_fields','criterios_flujo','ventana_dias_antes','ventana_dias_despues','tolerancia_monto','tolerancia_relativa_flujo'] %}
-    {% do contract.update({key: var(key)}) %}
-{% endfor %}
-create or replace function {{ reconciliation_function('settings') }}() returns jsonb
-language sql immutable as $contract$
-    select '{{ tojson(contract) | replace("'", "''") }}'::jsonb
-$contract$;
-
--- Older clients cannot send their workbook contract. Pin the version at cutover.
-do $cutover$
-begin
-    if to_regprocedure('{{ reconciliation_function('baseline') }}()') is null then
-        execute format(
-            'create function {{ reconciliation_function('baseline') }}() returns jsonb language sql immutable as %L',
-            format('select %L::jsonb', {{ reconciliation_function('settings') }}()::text)
-        );
-    end if;
-end
-$cutover$;
-
-create or replace function {{ reconciliation_function('dispatch') }}(text, jsonb) returns jsonb
-language sql stable set search_path = pg_catalog as $evaluate$
-{{ query }}
-$evaluate$;
-
--- Old clients only update rows where result is null. Resolve them on insert first.
-create or replace function {{ reconciliation_function('on_insert') }}() returns trigger
-language plpgsql set search_path = pg_catalog as $legacy$
-begin
-    if {{ reconciliation_function('baseline') }}() is distinct from {{ reconciliation_function('settings') }}() then
-        raise exception 'Reconciliation client upgrade required';
-    end if;
-    new.result := {{ reconciliation_function('dispatch') }}(new.operation, new.payload);
-    if new.result is null then
-        raise exception 'Unsupported reconciliation operation';
-    end if;
-    return new;
-end;
-$legacy$;
-create or replace trigger {{ reconciliation_identifier(objects.trigger) }}
-before insert on {{ legacy }} for each row execute function {{ reconciliation_function('on_insert') }}();
-
--- Abort the whole publication if any operation fails to resolve its dependencies.
-do $verify$
-declare
-    operation text;
-begin
-    foreach operation in array array['check', 'invoice_amounts', 'validate', 'match'] loop
-        if {{ reconciliation_function('dispatch') }}(operation, '{"extractions":[],"invoices":[],"registered":[],"payments":[]}') is distinct from '[]'::jsonb then
-            raise exception 'Unexpected response for %', operation;
-        end if;
-    end loop;
-end
-$verify$;
-{% endmacro %}
-
 {% materialization reconciliation_request, adapter='postgres' %}
-  {% if target.name != 'neon' or not var('publish_reconciliation_rules', false) %}
-      {{ exceptions.raise_compiler_error('Rule publication requires an explicit Neon deployment') }}
+  {% if var('reconciliation_request_id', none) %}
+    {% call statement('main') %}
+      {{ instalar_reglas_flujo_neon_sql() }}
+      {{ sql }}
+    {% endcall %}
+    {{ adapter.commit() }}
   {% endif %}
-  {% call statement('main') %}
-      {% set queue = var('reconciliation_objects').queue %}
-      {% set legacy = source(queue.source, queue.table) %}
-      {{ publicar_reglas_sql(sql, legacy, legacy.schema, legacy.identifier) }}
-  {% endcall %}
-  {{ adapter.commit() }}
   {{ return({'relations': []}) }}
 {% endmaterialization %}

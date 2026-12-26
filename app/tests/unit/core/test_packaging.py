@@ -3,7 +3,6 @@
 import json
 import logging
 import re
-import runpy
 from pathlib import Path
 
 import pytest
@@ -95,15 +94,3 @@ def test_no_workflow_uploads_artifacts():
     offenders = [p.name for p in WORKFLOWS.glob("*.yml") if "upload-artifact" in p.read_text(encoding="utf-8")]
     logger.info("Workflows checked for artifacts: %s", offenders or "none")
     assert not offenders
-
-def test_neon_release_scope():
-    """A SQL-only Neon change publishes independently. Mixed releases also update the image."""
-    release = runpy.run_path(str(REPO_DIR / "scripts/ci/neon_release.py"))
-    targets = release["targets"]
-    view = release["NEON"] + "marts/example.sql"
-    assert targets([view, "docs/guide.md"]) == (True, False)
-    assert targets([release["RULES"]]) == (True, False)
-    assert targets([view, "app/backend/processors/agent.py"]) == (True, True)
-    assert targets(["app/dbt_objects/dbt_project.yml"]) == (True, True)
-    assert targets(["app/backend/processors/agent.py"]) == (False, True)
-    assert targets(["app/tests/unit/core/test_packaging.py"]) == (False, False)

@@ -49,22 +49,11 @@ vars:
       unit_price: [Precio_Unitario]
     text_presence:
       has_description: [Descripcion]
-  # Physical identifiers for the Neon calculation API. Callers use the roles below.
-  reconciliation_objects:
-    schema: ignite_rules_v1
-    functions:
-      amounts: resolver_importe_factura
-      validate: validar_facturas
-      match: conciliar_documentos
-      settings: contract
-      baseline: legacy_contract
-      dispatch: evaluate
-      on_insert: resolve_legacy
-    trigger: resolve_legacy_reconciliation
-    operation_check: reconciliation_requests_operation_check
-    queue:
-      source: ignite_flow
-      table: reconciliation_requests
+  # Session-local SQL functions installed by the request materialization.
+  reconciliation_functions:
+    amounts: resolver_importe_factura
+    validate: validar_facturas
+    match: conciliar_documentos
   criterios_flujo:
     score_amount: 50
     score_reference: 35

@@ -6,6 +6,7 @@ import os
 import re
 from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 
 import psycopg
 import pytest
@@ -14,9 +15,9 @@ from jinja2 import Environment, StrictUndefined
 from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
 
-from mcp_servers.business import flow_store, foundry_reconciliation
+from mcp_servers.business import flow_store, foundry_reconciliation, reconciliation
 
-from ..dbt_objects.neon_catalog import NeonCatalog, request_model
+from ..dbt_objects.neon_catalog import request_model
 
 logger = logging.getLogger(__name__)
 
@@ -42,29 +43,6 @@ def reconciliation_dsn():
     return dsn
 
 
-def render_rules(variables):
-    """Render the same deployment SQL used by the custom dbt materialization."""
-    project = Path(__file__).resolve().parents[3] / "dbt_objects"
-    macro = project / "macros" / "conciliacion_pagos" / "instalar_reglas_flujo_neon.sql"
-    environment = Environment(undefined=StrictUndefined, extensions=["jinja2.ext.do"])
-    template = environment.from_string(macro.read_text(encoding="utf-8").split("{% materialization", 1)[0])
-    rules = template.make_module({"var": variables.__getitem__, "tojson": json.dumps, "modules": {"re": re}})
-    catalog = NeonCatalog()
-    model = environment.from_string(request_model().read_text(encoding="utf-8")).render(
-        config=lambda **_: "", source=catalog.source, reconciliation_function=rules.reconciliation_function, var=variables.get, tojson=json.dumps,
-    )
-    queue = variables["reconciliation_objects"]["queue"]
-    relation = catalog.source(queue["source"], queue["table"])
-    return rules.publicar_reglas_sql(model, relation, *relation.split("."))
-
-
-@pytest.fixture
-def deploy_rules(reconciliation_sql):
-    """Temporarily deploy changed dbt settings in a rollback-only transaction."""
-    with reconciliation_sql.transaction(force_rollback=True):
-        yield lambda settings: reconciliation_sql.execute(render_rules(settings))
-
-
 @pytest.fixture(scope="module")
 def rules_database(reconciliation_dsn):
     """Install the production model SQL and roll it back after the tests.
@@ -75,17 +53,42 @@ def rules_database(reconciliation_dsn):
     """
     project = Path(__file__).resolve().parents[3] / "dbt_objects"
     variables = yaml.safe_load((project / "dbt_project.yml").read_text(encoding="utf-8"))["vars"]
+    macro = project / "macros" / "conciliacion_pagos" / "instalar_reglas_flujo_neon.sql"
+    environment = Environment(undefined=StrictUndefined)
+    template = environment.from_string(macro.read_text(encoding="utf-8").split("{% materialization", 1)[0])
+    rules = template.make_module({"var": variables.__getitem__, "modules": SimpleNamespace(re=re)})
+    environment.globals["reconciliation_function"] = rules.reconciliation_function
+    model_path = request_model()
+    model = environment.from_string(model_path.read_text(encoding="utf-8"))
     with psycopg.connect(reconciliation_dsn, row_factory=dict_row) as connection:
-        connection.execute(render_rules(variables))
+        connection.execute(reconciliation.REQUEST_SCHEMA_SQL)
+        # The real dbt CLI uses an independent connection and must see this handoff table.
         connection.commit()
+        connection.execute(rules.instalar_reglas_flujo_neon_sql())
         try:
-            yield connection
+            yield connection, model, variables
         finally:
             connection.rollback()
 
 
 @pytest.fixture
 def reconciliation_sql(rules_database, monkeypatch):
-    """Use the published SQL contract on a disposable local database."""
-    monkeypatch.setattr(flow_store, "connect", lambda **_: nullcontext(rules_database))
-    return rules_database
+    """Execute the compiled dbt request SQL locally while replacing only the CLI launch."""
+    connection, model, variables = rules_database
+
+    def run_model(request_id):
+        """Render and execute the request model in the fixture transaction.
+
+        Raises:
+            psycopg.Error: The model SQL cannot be executed.
+        """
+        sql = model.render(
+            config=lambda **_: "", source=lambda schema, table: f"{schema}.{table}",
+            var={**variables, "reconciliation_request_id": request_id}.get,
+            modules=SimpleNamespace(re=re), tojson=json.dumps,
+        )
+        connection.execute(sql)
+
+    monkeypatch.setattr(flow_store, "connect", lambda **_: nullcontext(connection))
+    monkeypatch.setattr(reconciliation, "_run_dbt_model", run_model)
+    return connection

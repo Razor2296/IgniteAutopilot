@@ -467,35 +467,9 @@ def _runtime_views() -> dict[str, str]:
     return views
 
 
-@cache
-def _runtime_rules() -> dict[str, str]:
-    """Resolve the API and the legacy queue from the same properties used for publication.
-
-    Raises:
-        ValueError: A configured identifier is invalid or a role is ambiguous.
-        KeyError: The required source or configuration is missing.
-    """
-    root = APP_DIR / "dbt_objects"
-    objects = yaml.safe_load((root / "dbt_project.yml").read_text(encoding="utf-8"))["vars"]["reconciliation_objects"]
-    properties = root / "models" / "conciliacion_pagos" / "neon" / "sources.yml"
-    sources = yaml.safe_load(properties.read_text(encoding="utf-8"))["sources"]
-    queue = objects["queue"]
-    source, = (s for s in sources if s["name"] == queue["source"])
-    table, = (t for t in source["tables"] if t["name"] == queue["table"])
-    roles = {role: (objects["schema"], name) for role, name in objects["functions"].items()}
-    if "queue" in roles:
-        raise ValueError("Reserved reconciliation role")
-    roles["queue"] = (source.get("schema", source["name"]), table.get("identifier", table["name"]))
-    for role, (schema, name) in roles.items():
-        if not all(isinstance(part, str) and re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", part) for part in (role, schema, name)):
-            raise ValueError("Invalid reconciliation identifier")
-    return {role: ".".join(parts) for role, parts in roles.items()}
-
-
 def dbt_query(template: str) -> str:
-    """Resolve trusted view and rule roles. Values remain psycopg parameters."""
-    sql = re.sub(r"\{\{ runtime_view\(([a-z_]+)\) \}\}", lambda m: _runtime_views()[m[1]], template)
-    return re.sub(r"\{\{ runtime_rule\(([a-z_]+)\) \}\}", lambda m: _runtime_rules()[m[1]], sql)
+    """Resolve trusted SQL templates by view role. Values remain psycopg parameters."""
+    return re.sub(r"\{\{ runtime_view\(([a-z_]+)\) \}\}", lambda m: _runtime_views()[m[1]], template)
 
 
 @cache
@@ -523,26 +497,6 @@ def _runtime_statements() -> dict[str, str]:
 def runtime_sql(key: str) -> str:
     """Resolve only view markers, leaving PostgreSQL JSON literals and bound parameters intact."""
     return dbt_query(_runtime_statements()[key])
-
-
-def purge_legacy_requests(conn: psycopg.Connection, hours: int, seconds: int) -> None:
-    """Expire abandoned requests from older callers without waiting on active ones.
-
-    Raises:
-        psycopg.Error: The cleanup query failed.
-    """
-    conn.execute(runtime_sql("purge_legacy_requests"), (hours, seconds))
-
-
-def evaluate_reconciliation(conn: psycopg.Connection, operation: str, payload: dict, settings: dict) -> list | None:
-    """Evaluate with the deployed rules only if workbook settings and field bindings still match.
-
-    Raises:
-        psycopg.Error: The database could not run the versioned function.
-    """
-    return conn.execute(
-        runtime_sql("evaluate_reconciliation"), (Jsonb(settings), operation, Jsonb(payload)),
-    ).fetchone()["result"]
 
 
 def invoice_reconciliation_scope(conn: psycopg.Connection, document_id: str) -> dict[str, Any] | None:

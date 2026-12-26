@@ -2,9 +2,11 @@
 
 import json
 import logging
+import runpy
 import tomllib
 import uuid
 from contextlib import asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -185,3 +187,23 @@ async def test_named_reviewer_decision_uses_that_saved_credential(monkeypatch):
     )
     assert not (await server.on_call_tool(None, named)).is_error
     assert calls == [{"X-Autopilot-Token": "engine", "X-Autopilot-Owner-Token": "razor-secret"}]
+
+
+@pytest.mark.asyncio
+async def test_apim_probe_stops_on_connection_failure(monkeypatch):
+    """The hosted test must stop on the first APIM failure without using another server."""
+    script = Path(__file__).resolve().parents[4] / "scripts/check_apim_mcp.py"
+    calls = []
+
+    @asynccontextmanager
+    async def unavailable(headers):
+        """Simulate an unavailable APIM session before a tool can run."""
+        calls.append(set(headers))
+        raise ConnectionError("APIM unavailable")
+        yield
+
+    monkeypatch.setattr(ide_client, "get_secret", lambda key: "fixture")
+    monkeypatch.setattr(ide_client, "remote", unavailable)
+    with pytest.raises(ConnectionError, match="APIM unavailable"):
+        await runpy.run_path(str(script))["probe"]()
+    assert calls == [{"X-Autopilot-Token", "Ocp-Apim-Subscription-Key"}]

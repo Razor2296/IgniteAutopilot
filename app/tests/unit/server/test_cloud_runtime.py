@@ -466,6 +466,7 @@ def test_cursor_and_example_mcp_clients_source_owner_token_from_env():
     cursor = json.loads((root / ".cursor" / "mcp.json").read_text(encoding="utf-8"))
     example = json.loads((root / "docs" / "mcp-clients" / "cursor-ignite-chat.mcp.example.json").read_text(encoding="utf-8"))
     assert cursor["mcpServers"] == example["mcpServers"]
+    assert set(cursor["mcpServers"]) == {"ignite-autopilot"}
     for config in (cursor, example):
         assert config["mcpServers"]["ignite-autopilot"]["url"].endswith(".azure-api.net/autopilot/mcp/agent")
         assert config["mcpServers"]["ignite-autopilot"]["headers"]["Ocp-Apim-Subscription-Key"] == "${env:AUTOPILOT_APIM_AUTOPILOT_KEY}"
