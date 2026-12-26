@@ -15,8 +15,9 @@ Project ignite_conciliacion_operacion {
   Caso de uso **conciliacion_pagos**, lado operación. Escriben: Ignite Autopilot (`ignite_flow.*`, documents_server /
   flow_store) e Ignite API (`ignite.*`, su RAG). Leen: dbt (vistas `rpt_conciliacion.*`) e Ignite Chat (contexto de
   conciliación, solo lectura). Se dibujan los objetos que dbt declara como fuentes o construye como modelos, todos
-  relacionados entre sí. Las notas independientes describen tablas técnicas sin relaciones físicas.
-  Las referencias entre motores indican linaje lógico. Consultar gobernanza/README.md antes de cambiar las copias.
+  relacionados entre sí. Las notas independientes describen tablas técnicas de control.
+  Las referencias de este diagrama son lógicas. La integridad la comprueban las pruebas y macros de dbt; no se
+  declaran claves foráneas físicas nuevas en Neon ni en Azure SQL. Consultar gobernanza/README.md antes de cambiar las copias.
   '''
 }
 
@@ -68,6 +69,11 @@ Table ignite_flow.documents {
   last_received_at timestamptz [not null, default: `now()`]
   created_at timestamptz [not null, default: `now()`, note: 'Primera recepción']
   updated_at timestamptz [not null, default: `now()`]
+  blob_container text [not null, default: '']
+  blob_name text [not null, default: '']
+  blob_url text [not null, default: '']
+  eventgrid_event_id text [not null, default: '', note: 'Vacío cuando no hay una entrega de Event Grid.']
+  service_metadata jsonb [not null, default: `'{}'::jsonb`]
   indexes {
     batch_id [name: 'documents_batch_idx']
     (status, updated_at) [name: 'documents_status_idx']
@@ -114,6 +120,9 @@ Table ignite_flow.extractions {
   rows jsonb [not null, default: `'[]'::jsonb`]
   insights jsonb [not null, default: `'{}'::jsonb`]
   created_at timestamptz [not null, default: `now()`]
+  foundry_recommendation jsonb [not null, default: `'{}'::jsonb`]
+  foundry_status text [not null, default: 'not_run']
+  foundry_agent text [not null, default: '']
   Note: 'Copia normalizada de Autopilot. Conservar las filas cuando no haya una extracción original enlazada o exista una corrección.'
 }
 
@@ -129,10 +138,11 @@ Table ignite_flow.reconciliation_sources {
 }
 
 Table ignite_flow.approval_identities {
-  alias text [pk, note: 'Authenticated owner alias. Shared desktop and service labels are excluded.']
-  person_id uuid [not null, note: 'Use one stable ID for all credentials belonging to a person.']
+  alias text [pk, note: 'Alias autenticado del propietario. Se excluyen las etiquetas compartidas desktop y system.']
+  person_id uuid [not null, note: 'Un mismo identificador estable para todas las credenciales de una persona.']
   approval_level text [not null]
   enabled boolean [not null, default: true]
+  Note: 'Alias de aprobación vinculados a una persona y a un nivel de autorización.'
 }
 
 Table ignite_flow.reconciliation_runs {
@@ -189,21 +199,22 @@ Table ignite_flow.reconciliation_matches {
   Note: 'Resultado de cada factura / pago en una conciliación.'
 }
 
-Ref: ignite_flow.inbound_messages.batch_id > ignite_flow.batches.id [delete: set null]
-Ref: ignite_flow.documents.batch_id > ignite_flow.batches.id [delete: set null]
-Ref: ignite_flow.documents.message_id > ignite_flow.inbound_messages.id [delete: set null]
-Ref: ignite_flow.extractions.document_id - ignite_flow.documents.id [delete: cascade]
-Ref: ignite_flow.processing_stats.document_id > ignite_flow.documents.id [delete: cascade]
-Ref: ignite_flow.extractions.ignite_extraction_id - ignite.extractions.id [delete: set null]
-Ref: ignite_flow.reconciliation_runs.batch_id > ignite_flow.batches.id [delete: set null]
-Ref: ignite_flow.reconciliation_matches.run_id > ignite_flow.reconciliation_runs.id [delete: cascade]
-Ref: ignite_flow.reconciliation_matches.superseded_by_run_id > ignite_flow.reconciliation_runs.id
-Ref: ignite_flow.run_sources.run_id > ignite_flow.reconciliation_runs.id [delete: cascade]
-Ref: ignite_flow.run_sources.source_id > ignite_flow.reconciliation_sources.id [delete: cascade]
-Ref: ignite_flow.reconciliation_matches.invoice_document_id > ignite_flow.documents.id [delete: set null]
-Ref: ignite_flow.reconciliation_matches.payment_document_id > ignite_flow.documents.id [delete: set null]
-Ref: ignite_flow.reconciliation_matches.invoice_source_id > ignite_flow.reconciliation_sources.id [delete: set null]
-Ref: ignite_flow.reconciliation_matches.payment_source_id > ignite_flow.reconciliation_sources.id [delete: set null]
+Ref: ignite_flow.inbound_messages.batch_id > ignite_flow.batches.id [note: 'Relación lógica; dbt comprueba la integridad.']
+Ref: ignite_flow.documents.batch_id > ignite_flow.batches.id [note: 'Relación lógica; dbt comprueba la integridad.']
+Ref: ignite_flow.documents.message_id > ignite_flow.inbound_messages.id [note: 'Relación lógica; dbt comprueba la integridad.']
+Ref: ignite_flow.extractions.document_id - ignite_flow.documents.id [note: 'Relación lógica; dbt comprueba la integridad.']
+Ref: ignite_flow.processing_stats.document_id > ignite_flow.documents.id [note: 'Relación lógica; dbt comprueba la integridad.']
+Ref: ignite_flow.extractions.ignite_extraction_id - ignite.extractions.id [note: 'Relación lógica entre esquemas; dbt comprueba la integridad.']
+Ref: ignite_flow.reconciliation_runs.batch_id > ignite_flow.batches.id [note: 'Relación lógica; dbt comprueba la integridad.']
+Ref: ignite_flow.reconciliation_matches.run_id > ignite_flow.reconciliation_runs.id [note: 'Relación lógica; dbt comprueba la integridad.']
+Ref: ignite_flow.reconciliation_matches.superseded_by_run_id > ignite_flow.reconciliation_runs.id [note: 'Relación lógica; dbt comprueba la integridad.']
+Ref: ignite_flow.run_sources.run_id > ignite_flow.reconciliation_runs.id [note: 'Relación lógica; dbt comprueba la integridad.']
+Ref: ignite_flow.run_sources.source_id > ignite_flow.reconciliation_sources.id [note: 'Relación lógica; dbt comprueba la integridad.']
+Ref: ignite_flow.reconciliation_matches.invoice_document_id > ignite_flow.documents.id [note: 'Relación lógica; dbt comprueba la integridad.']
+Ref: ignite_flow.reconciliation_matches.payment_document_id > ignite_flow.documents.id [note: 'Relación lógica; dbt comprueba la integridad.']
+Ref: ignite_flow.reconciliation_matches.invoice_source_id > ignite_flow.reconciliation_sources.id [note: 'Relación lógica; dbt comprueba la integridad.']
+Ref: ignite_flow.reconciliation_matches.payment_source_id > ignite_flow.reconciliation_sources.id [note: 'Relación lógica; dbt comprueba la integridad.']
+Ref: ignite_flow.documents.eventgrid_event_id > ignite_flow.event_deliveries.event_id [note: 'Relación lógica. El identificador vacío indica que no hay entrega.']
 
 // ───────────────────────── Fuente: RAG de Ignite API (esquema ignite) ─────────────────────────
 
@@ -581,7 +592,7 @@ Ref: rpt_conciliacion.rpt_flow_lotes.lote_id - rpt_conciliacion.stg_flow__lotes.
 Ref: rpt_conciliacion.rpt_flow_duplicados_confirmados.run_ids <> ignite_flow.reconciliation_runs.id [note: 'Relación de vista por pertenencia al arreglo']
 Ref: rpt_conciliacion.rpt_flow_aprobaciones.corrida_id - ignite_flow.reconciliation_runs.id
 Ref: rpt_conciliacion.rpt_flow_aprobaciones.lote_id > ignite_flow.batches.id
-Ref: rpt_conciliacion.rpt_flow_aprobaciones.first_approver > ignite_flow.approval_identities.alias [note: 'Logical lookup by the recorded alias']
+Ref: rpt_conciliacion.rpt_flow_aprobaciones.first_approver > ignite_flow.approval_identities.alias [note: 'Relación lógica por el alias registrado; dbt comprueba la integridad.']
 Ref: rpt_conciliacion.rpt_flow_lotes_publicables.run_id - ignite_flow.reconciliation_runs.id [note: 'El espejo recibe el UUID en texto']
 
 Table rpt_conciliacion.rpt_azure_invoice_extractions [note: 'Vista dbt de exportación con el JSON completo de extracción y metadatos.'] {
@@ -709,6 +720,7 @@ TableGroup flujo_fuentes [note: 'ignite_flow: escrito por Ignite Autopilot'] {
   ignite_flow.approval_identities
   ignite_flow.reconciliation_matches
   ignite_flow.run_sources
+  ignite_flow.event_deliveries
 }
 
 TableGroup rag_ignite_api [note: 'ignite: escrito por Ignite API'] {
@@ -788,16 +800,17 @@ Note bloqueos {
 Table ignite_flow.event_deliveries {
   event_id text [pk]
   document_id uuid [not null]
-  blob_name text
-  topic text
-  subject text
-  event_type text
+  blob_name text [not null]
+  topic text [not null, default: '']
+  subject text [not null, default: '']
+  event_type text [not null, default: '']
   event_time timestamptz
-  status text
-  attempt integer
-  error text
-  received_at timestamptz
+  status text [not null, note: 'processing | completed | failed | dead_lettered']
+  attempt integer [not null, default: 1]
+  error text [not null, default: '']
+  received_at timestamptz [not null, default: `now()`]
   completed_at timestamptz
+  Note: 'Entregas de Event Grid y su estado de recuperación.'
 }
 
 Note recursos {
@@ -874,7 +887,7 @@ Table mirror.invoice_projection_status {
 
 Ref: mirror.reconciliation_runs.run_id - ignite_flow.reconciliation_runs.id [note: 'Linaje lógico entre Azure SQL y Neon, sin clave física entre motores.']
 Ref: mirror.latest_invoices.reconciliation_run_id > mirror.reconciliation_runs.run_id
-Ref: ignite_flow.event_deliveries.document_id > ignite_flow.documents.id
+Ref: ignite_flow.event_deliveries.document_id > ignite_flow.documents.id [note: 'Relación lógica; dbt comprueba la integridad.']
 Ref: rpt_conciliacion.int_flow_publication_dependencies.run_id > ignite_flow.reconciliation_runs.id
 Ref: rpt_conciliacion.int_flow_publication_dependencies.prior_id > ignite_flow.reconciliation_runs.id
 Ref: rpt_conciliacion.rpt_flow_resumen_historico.corrida_id - ignite_flow.reconciliation_runs.id
