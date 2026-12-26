@@ -42,8 +42,7 @@ Desktop and hosted MCP requests call the same reconciliation implementation.
 ### Pruebas MCP desde Cursor
 
 Usa exclusivamente el servidor de proyecto `ignite-autopilot` de `.cursor/mcp.json`.
-Antes de comenzar, ejecuta desde la raíz con el entorno Python de Autopilot y
-las sesiones de Git y Azure autenticadas:
+Antes de comenzar, ejecuta desde la raíz con Python estándar, Git y Azure CLI autenticados. No se necesita instalar Ignite Autopilot ni paquetes de Python.
 
 ```powershell
 python scripts/check_apim_mcp.py
@@ -54,9 +53,12 @@ La comprobación compara la imagen lista de Container Apps con el SHA de
 modo de lectura. Con `--test-id <UUID>` comprueba una prueba existente.
 No inicia una conciliación ni aprueba una propuesta. Si la revisión no
 coincide o el MCP remoto no responde, detén la prueba. No cambies al MCP
-local. Cursor debe recibir las variables de autenticación de su perfil HTTP
-al iniciarse. La comprobación de Python también puede obtener las credenciales
-de Key Vault y por sí sola no valida las variables del proceso de Cursor.
+local. El script consulta Key Vault en cada ejecución y no guarda credenciales
+en archivos. Si Cursor aún no recibe las variables del perfil HTTP, ciérralo
+por completo y ejecuta `python scripts/check_apim_mcp.py --open-cursor`
+desde una terminal externa. Esto pasa las credenciales de servicio al
+nuevo proceso de Cursor. La credencial personal de aprobación se gestiona
+por separado. Una actualización del servidor no requiere reinstalar el cliente.
 
 En el servidor desplegado, Python invoca `dbt run` por etapa con la
 materialización de solicitud y lee el resultado asociado al UUID.
