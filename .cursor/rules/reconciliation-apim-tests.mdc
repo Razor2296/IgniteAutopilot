@@ -1,0 +1,10 @@
+---
+description: Run hosted reconciliation tests only against the released main image through APIM
+alwaysApply: true
+---
+
+For end-to-end MCP reconciliation tests, use only the workspace `ignite-autopilot` server in `.cursor/mcp.json`. Before starting, run `python scripts/check_apim_mcp.py` with standard Python, Git and Azure CLI. No desktop engine or Autopilot installation is required. If the check fails or the cloud MCP is unavailable, stop and report the blocker. Never switch to a localhost server, direct database execution or a checkout to complete a hosted test.
+
+Use the authenticated APIM connection throughout. For authorized local fixtures use `upload_file` and pass the returned IDs to `start_task`. Never send local Windows paths to the cloud. Use the same test ID for recovery, check status before retrying, and keep approvals separate. A status lookup does not execute dbt or start a test.
+
+These rules apply to hosted integration tests. Keep unit tests isolated from shared infrastructure.

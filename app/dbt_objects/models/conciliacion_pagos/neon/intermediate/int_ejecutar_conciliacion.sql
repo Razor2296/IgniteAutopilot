@@ -17,11 +17,11 @@ set result = case request.operation
         select coalesce(jsonb_agg(to_jsonb(row) || jsonb_build_object(
             'unreadable', jsonb_array_length(request.payload->'extractions'->row.idx->'rows') = 0
         )), '[]'::jsonb)
-        from pg_temp.resolver_importe_factura(request.payload->'extractions') row
+        from {{ reconciliation_function('amounts') }}(request.payload->'extractions') row
     )
     when 'validate' then (
         select coalesce(jsonb_agg(to_jsonb(row)), '[]'::jsonb)
-        from pg_temp.validar_facturas(
+        from {{ reconciliation_function('validate') }}(
             request.payload->'invoices', request.payload->'registered',
             coalesce((request.payload->>'tolerance')::double precision, {{ var('tolerancia_monto') }})
         ) row
@@ -30,7 +30,7 @@ set result = case request.operation
         select coalesce(jsonb_agg(to_jsonb(row) || jsonb_build_object(
             'needs_attention', row.outcome in ('review', 'incomplete')
         )), '[]'::jsonb)
-        from pg_temp.conciliar_documentos(
+        from {{ reconciliation_function('match') }}(
             request.payload->'invoices', request.payload->'payments',
             coalesce((request.payload->>'tolerance')::double precision, {{ var('tolerancia_monto') }}),
             coalesce((request.payload->>'days_window')::integer, {{ var('ventana_dias_despues') }}),

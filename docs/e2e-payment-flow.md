@@ -39,6 +39,31 @@ input provenance.
 ## What must be ready
 
 Desktop and hosted MCP requests call the same reconciliation implementation.
+### Pruebas MCP desde Cursor
+
+Usa exclusivamente el servidor de proyecto `ignite-autopilot` de `.cursor/mcp.json`.
+Antes de comenzar, ejecuta desde la raíz con Python estándar, Git y Azure CLI autenticados. No se necesita instalar Ignite Autopilot ni paquetes de Python.
+
+```powershell
+python scripts/check_apim_mcp.py
+```
+
+La comprobación compara la imagen lista de Container Apps con el SHA de
+`origin/main`, descubre las herramientas por APIM y consulta el estado en
+modo de lectura. Con `--test-id <UUID>` comprueba una prueba existente.
+No inicia una conciliación ni aprueba una propuesta. Si la revisión no
+coincide o el MCP remoto no responde, detén la prueba. No cambies al MCP
+local. El script consulta Key Vault en cada ejecución y no guarda credenciales
+en archivos. Si Cursor aún no recibe las variables del perfil HTTP, ciérralo
+por completo y ejecuta `python scripts/check_apim_mcp.py --open-cursor`
+desde una terminal externa. Esto pasa las credenciales de servicio al
+nuevo proceso de Cursor. La credencial personal de aprobación se gestiona
+por separado. Una actualización del servidor no requiere reinstalar el cliente.
+
+En el servidor desplegado, Python invoca `dbt run` por etapa con la
+materialización de solicitud y lee el resultado asociado al UUID.
+Las pruebas unitarias y de PostgreSQL aislado siguen sin usar servicios compartidos.
+
 For a complete hosted run with the normal completion email, start the task
 through `/mcp/agent` and poll its run ID. `/mcp/documents` also exposes
 `reconcile_flow` directly for callers that manage their own run lifecycle.

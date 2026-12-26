@@ -49,6 +49,11 @@ vars:
       unit_price: [Precio_Unitario]
     text_presence:
       has_description: [Descripcion]
+  # Session-local SQL functions installed by the request materialization.
+  reconciliation_functions:
+    amounts: resolver_importe_factura
+    validate: validar_facturas
+    match: conciliar_documentos
   criterios_flujo:
     score_amount: 50
     score_reference: 35

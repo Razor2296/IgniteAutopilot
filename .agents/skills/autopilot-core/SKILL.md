@@ -5,6 +5,8 @@ description: "Ignite Autopilot architecture and product scope: local engine (Fas
 
 # Skill: Ignite Autopilot core
 
+For end-to-end MCP reconciliation tests in Cursor, use the workspace `ignite-autopilot` APIM connection exclusively. Verify the latest published main image and gateway with `python scripts/check_apim_mcp.py` first. Stop on failure. Never substitute the local MCP or a direct database run. Pass authorized local files through upload_file and upload_ids. Python orchestrates dbt run for each stage. Preserve the request materialization and business rules unless the owner explicitly changes them.
+
 ## Reconciliation database ownership
 
 Keep the existing business modules and transaction boundaries. In flow_store.py and reconciliation_mirror.py, Python selects named statements, binds values and handles workflow decisions. Keep SQL, table references, search paths and bootstrap views in app/dbt_objects/sql/conciliacion_pagos/. The runtime/ catalogs are packaged SQL resources executed by psycopg. The schema bootstrap owns v_batch_summary.

@@ -1,5 +1,13 @@
-{% macro instalar_reglas_flujo_neon_sql(schema='ignite_flow') %}
-create or replace function {{ schema }}.resolver_importe_factura(extractions jsonb)
+{% macro reconciliation_function(role) -%}
+    {%- set name = var('reconciliation_functions')[role] -%}
+    {%- if name is not string or not modules.re.fullmatch('[a-z_][a-z0-9_]{0,62}', name) -%}
+        {{ exceptions.raise_compiler_error('Invalid reconciliation function name') }}
+    {%- endif -%}
+    pg_temp.{{ name }}
+{%- endmacro %}
+
+{% macro instalar_reglas_flujo_neon_sql() %}
+create or replace function {{ reconciliation_function('amounts') }}(extractions jsonb)
 returns table(idx integer, amounts numeric[], lines integer, missing_required_fields boolean)
 language sql immutable as $rules$
     with invoices as (
@@ -46,7 +54,7 @@ language sql immutable as $rules$
     order by e.idx;
 $rules$;
 
-create or replace function {{ schema }}.conciliar_documentos(
+create or replace function {{ reconciliation_function('match') }}(
     invoices jsonb, payments jsonb, tolerance double precision, days_window integer,
     as_of date, allow_future boolean, bank_keywords text[], criteria jsonb
 )
@@ -163,7 +171,7 @@ begin
 end;
 $rules$;
 
-create or replace function {{ schema }}.validar_facturas(
+create or replace function {{ reconciliation_function('validate') }}(
     extracted jsonb, registered jsonb, tolerance double precision
 )
 returns table(extracted_index integer, registered_index integer, reasons text[])
@@ -218,7 +226,7 @@ $rules$;
 {% materialization reconciliation_request, adapter='postgres' %}
   {% if var('reconciliation_request_id', none) %}
     {% call statement('main') %}
-      {{ instalar_reglas_flujo_neon_sql('pg_temp') }}
+      {{ instalar_reglas_flujo_neon_sql() }}
       {{ sql }}
     {% endcall %}
     {{ adapter.commit() }}

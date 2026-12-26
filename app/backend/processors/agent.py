@@ -350,7 +350,20 @@ class AgentRunner:
                 tool_uses = [block for block in content if block.get("type") == "tool_use"]
                 if response.stop_reason != "tool_use" or not tool_uses:
                     break
-                results = [await self._run_tool(run, block, request, thread, actions) for block in tool_uses]
+                results = []
+                for index, block in enumerate(tool_uses):
+                    result = await self._run_tool(run, block, request, thread, actions)
+                    results.append(result)
+                    if (block["name"] == "documents__reconcile_payments" and result["is_error"]
+                            and "AUTOPILOT_DBT_UNAVAILABLE=true" in result["content"]):
+                        # Close every tool id in the history without repeating paid extraction.
+                        results.extend({"type": "tool_result", "tool_use_id": other["id"], "is_error": True,
+                                        "content": "Skipped because dbt needs repair."}
+                                       for other in tool_uses[index + 1:])
+                        thread["messages"].append({"role": "user", "content": results})
+                        run.state = RunState.FAILED
+                        run.emit(EventType.ERROR, text=result["content"].replace("AUTOPILOT_DBT_UNAVAILABLE=true", "").strip())
+                        return
                 thread["messages"].append({"role": "user", "content": results})
                 logger.info("Run %s step %d: %d tool call(s)", run.run_id, step + 1, len(tool_uses))
             else:

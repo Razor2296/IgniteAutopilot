@@ -78,6 +78,10 @@ Name: "autostart"; Description: "{cm:AutostartTask}"; GroupDescription: "{cm:Sta
 [Dirs]
 Name: "{localappdata}\IgniteAutopilot"
 
+; Refresh only the bundled dbt models. Inno otherwise keeps old paths after a move.
+[InstallDelete]
+Type: filesandordirs; Name: "{app}\_internal\dbt_objects\models"
+
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion; Excludes: ".env,.env.*"
 Source: "Install-DbtVenv.ps1"; Flags: dontcopy

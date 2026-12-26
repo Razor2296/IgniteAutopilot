@@ -568,7 +568,7 @@ def _run_dbt_model(request_id: str) -> None:
         })
         with TemporaryDirectory(prefix="autopilot-dbt-") as artifacts:
             completed = subprocess.run(
-                [executable, "run", "--target", "neon", "--threads", "1", "--select", "int_ejecutar_conciliacion",
+                [executable, "run", "--target", "neon", "--threads", "1", "--select", "config.materialized:reconciliation_request",
                  "--project-dir", str(DBT_PROJECT), "--profiles-dir", str(DBT_PROJECT),
                  "--target-path", artifacts, "--log-path", artifacts, "--vars", f"reconciliation_request_id: '{request_id}'"],
                 env=env, capture_output=True, timeout=DBT_TIMEOUT_SECONDS, check=False, creationflags=NO_WINDOW,

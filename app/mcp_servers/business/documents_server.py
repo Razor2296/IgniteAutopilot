@@ -487,6 +487,24 @@ def _fmt_date(value: date | None) -> str:
     return value.strftime("%d/%m/%Y") if value else ""
 
 
+def check_reconciliation_models(language: str) -> None:
+    """Detect stale model paths before sending documents to the extractor.
+
+    Raises:
+        ToolError: The installed project has two files for one dbt model.
+    """
+    seen = set()
+    for model in (reconciliation.DBT_PROJECT / "models").rglob("*.sql"):
+        if model.stem in seen:
+            message = (
+                "Modelos dbt duplicados. Repara la instalación antes de reintentar."
+                if report_language(language) == "es" else
+                "Duplicate dbt models. Repair the installation before retrying."
+            )
+            raise ToolError(f"{message} ({model.stem})\nAUTOPILOT_DBT_UNAVAILABLE=true")
+        seen.add(model.stem)
+
+
 def report_language(language: str) -> str:
     """The requested language, else AUTOPILOT_REPORT_LANGUAGE; one of REPORT_LANGUAGES (the first when unknown)."""
     chosen = (language or get_settings().report_language or "").strip().lower()[:2]
@@ -1056,6 +1074,7 @@ async def reconcile_payment_test(label: str, invoices: list[str], payments: list
                 f"{text['test_mirrored' if mirrored else 'test_mirror_pending']}\n"
                 f"AUTOPILOT_AZURE_MIRROR={'confirmed' if mirrored else 'pending'}\nAUTOPILOT_RECONCILIATION_ID={run_id}")
     try:
+        check_reconciliation_models(language)
         ledger = load_ledger()
         if refresh_extractions:
             raise ToolError("Test runs use cached extractions and cannot refresh documents through the shared Ignite API.")
@@ -1245,6 +1264,7 @@ async def reconcile_payments(invoices: list[str] | None = None, payments: list[s
         if test_label.strip():
             return await reconcile_payment_test(test_label.strip(), invoices or [], payments or [], output_path,
                                                 tolerance, days_window, language, refresh_extractions, test_run_id)
+        check_reconciliation_models(language)
         ledger = load_ledger()
         reconciliation_mirror.start_warmup()
         if invoices or payments:

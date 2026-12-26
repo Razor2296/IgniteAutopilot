@@ -20,7 +20,7 @@ from psycopg.rows import dict_row
 from mcp_servers.business import documents_server, flow_store, ignite_client, reconciliation, reconciliation_mirror
 from mcp_servers.business.reconciliation import Invoice, Payment, reconcile, validate_invoices
 
-from ..dbt_objects.neon_catalog import NeonCatalog, request_model
+from ..dbt_objects.neon_catalog import NeonCatalog, model_config, request_model
 
 logger = logging.getLogger(__name__)
 
@@ -184,6 +184,24 @@ def test_inputs(cached_inputs, monkeypatch):
     invoice_evidence = [{"idx": 0, "amounts": [100.0], "lines": 1, "missing_required_fields": False}]
     monkeypatch.setattr(reconciliation, "_execute_dbt", Mock(side_effect=[invoice_evidence, rows]))
     return cached_inputs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("label", ["", "test"])
+async def test_duplicate_models_block_extraction(test_inputs, monkeypatch, tmp_path, label):
+    """Catch duplicate model files before making another paid extraction."""
+    for layer in ("staging", "business/staging"):
+        folder = tmp_path / "models" / layer
+        folder.mkdir(parents=True)
+        (folder / "duplicate.sql").write_text("select 1", encoding="utf-8")
+    monkeypatch.setattr(reconciliation, "DBT_PROJECT", tmp_path)
+    monkeypatch.setattr(flow_store, "start_reconciliation_test", Mock(return_value={}))
+    monkeypatch.setattr(flow_store, "finish_reconciliation_test", Mock())
+    process = Mock()
+    monkeypatch.setattr(documents_server, "process_file", process)
+    with pytest.raises(ToolError, match="AUTOPILOT_DBT_UNAVAILABLE=true"):
+        await documents_server.reconcile_payments(**{**test_inputs, "language": "es", "test_label": label})
+    process.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -788,7 +806,7 @@ def test_dbt_cli_runs_only_the_request_model(monkeypatch):
     args = launch.call_args.args[0]
     env = launch.call_args.kwargs["env"]
     assert args[:4] == ["dbt", "run", "--target", "neon"]
-    assert args[args.index("--select") + 1] == request_model().stem
+    assert args[args.index("--select") + 1] == "config.materialized:" + model_config(request_model())["materialized"]
     assert args[args.index("--vars") + 1] == f"reconciliation_request_id: '{request_id}'"
     assert all("example" not in arg for arg in args)
     assert env["DBT_NEON_PASSWORD"] == "example"

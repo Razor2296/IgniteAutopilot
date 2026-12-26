@@ -3,6 +3,7 @@
 import json
 import logging
 import re
+import runpy
 from pathlib import Path
 
 import pytest
@@ -48,6 +49,13 @@ def test_build_is_windowless_and_outside_onedrive():
     assert "'--noconsole'" in BUILD_SCRIPT and "$env:TEMP" in BUILD_SCRIPT and "desktop\\autopilot.py" in BUILD_SCRIPT
 
 
+def test_upgrade_replaces_only_the_bundled_dbt_models():
+    """Moved SQL files must not survive in the old staging directories."""
+    cleanup = INSTALLER.split("[InstallDelete]")[1].split("[Files]")[0].strip()
+    assert cleanup == r'Type: filesandordirs; Name: "{app}\_internal\dbt_objects\models"'
+    assert 'Source: "{#SourceDir}\\*"; DestDir: "{app}"; Flags: recursesubdirs' in INSTALLER
+
+
 def test_installer_creates_the_existing_dbt_venv_when_it_is_missing():
     """The installer checks existing dbt environments as well as new installations."""
     script = (REPO_DIR / "packaging" / "Install-DbtVenv.ps1").read_text(encoding="utf-8")
@@ -87,3 +95,35 @@ def test_no_workflow_uploads_artifacts():
     offenders = [p.name for p in WORKFLOWS.glob("*.yml") if "upload-artifact" in p.read_text(encoding="utf-8")]
     logger.info("Workflows checked for artifacts: %s", offenders or "none")
     assert not offenders
+
+
+def test_apim_probe_stops_on_connection_failure(monkeypatch):
+    """An unreachable gateway must not trigger another request or a local fallback."""
+    script = runpy.run_path(str(REPO_DIR / "scripts/check_apim_mcp.py"))
+    calls = []
+
+    def unavailable(headers, method, params, sequence):
+        """Reject the first protocol message without a real connection."""
+        calls.append(method)
+        raise ConnectionError("APIM unavailable")
+
+    monkeypatch.setitem(script["probe"].__globals__, "rpc", unavailable)
+    with pytest.raises(ConnectionError, match="APIM unavailable"):
+        script["probe"]({})
+    assert calls == ["initialize"]
+
+
+def test_apim_check_requires_ready_main(monkeypatch):
+    """A stale or still-starting revision is not a valid integration test target."""
+    script = runpy.run_path(str(REPO_DIR / "scripts/check_apim_mcp.py"))
+    settings = script["deployment"]()
+    revision = {"ready": "a", "latest": "b", "mode": "Single", "image": "stale"}
+    check = script["verify_revision"]
+    monkeypatch.setattr(script["subprocess"], "check_output", lambda *a, **kw: "current refs/heads/main")
+    monkeypatch.setitem(check.__globals__, "azure", lambda *a: json.dumps(revision))
+    for ready in ("a", "b"):
+        revision["ready"] = ready
+        with pytest.raises(RuntimeError, match="current main"):
+            check(settings)
+    revision["image"] = settings["ACR_LOGIN_SERVER"] + "/" + settings["IMAGE_NAME"] + ":current"
+    assert check(settings) == "current"

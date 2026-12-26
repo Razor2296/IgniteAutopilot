@@ -56,14 +56,15 @@ def rules_database(reconciliation_dsn):
     macro = project / "macros" / "conciliacion_pagos" / "instalar_reglas_flujo_neon.sql"
     environment = Environment(undefined=StrictUndefined)
     template = environment.from_string(macro.read_text(encoding="utf-8").split("{% materialization", 1)[0])
-    rules = template.make_module({"var": variables.__getitem__})
+    rules = template.make_module({"var": variables.__getitem__, "modules": SimpleNamespace(re=re)})
+    environment.globals["reconciliation_function"] = rules.reconciliation_function
     model_path = request_model()
     model = environment.from_string(model_path.read_text(encoding="utf-8"))
     with psycopg.connect(reconciliation_dsn, row_factory=dict_row) as connection:
         connection.execute(reconciliation.REQUEST_SCHEMA_SQL)
         # The real dbt CLI uses an independent connection and must see this handoff table.
         connection.commit()
-        connection.execute(rules.instalar_reglas_flujo_neon_sql("pg_temp"))
+        connection.execute(rules.instalar_reglas_flujo_neon_sql())
         try:
             yield connection, model, variables
         finally:
