@@ -19,6 +19,8 @@ from mcp_servers.business import flow_store, reconciliation, reconciliation_mirr
 from ..dbt_objects.neon_catalog import NeonCatalog
 
 logger = logging.getLogger(__name__)
+# Capture the opt-in before the autouse fixture clears AUTOPILOT_* for each test.
+_SQLSERVER_TEST_TARGET = os.getenv("AUTOPILOT_TEST_LOCAL_SQLSERVER")
 
 
 @pytest.fixture
@@ -154,7 +156,7 @@ def test_invoice_projection(db, template, status):
             size if status == "projected_items" else 0)
 
 
-@pytest.mark.skipif(os.getenv("AUTOPILOT_TEST_LOCAL_SQLSERVER") not in {"1", "localdb"}, reason="Opt in to localhost tempdb rollback tests")
+@pytest.mark.skipif(_SQLSERVER_TEST_TARGET not in {"1", "localdb"}, reason="Opt in to localhost tempdb rollback tests")
 def test_sql_server_item_snapshot():
     """Run the real publication macros and report views inside a disposable tempdb transaction."""
     driver = reconciliation_mirror.pyodbc
@@ -163,7 +165,7 @@ def test_sql_server_item_snapshot():
     macro = (project / "macros/conciliacion_pagos/publish_azure_reconciliation_mirror.sql").read_text(encoding="utf-8")
     views = (project / "sql/conciliacion_pagos/04_neon_mirror.sql").read_text(encoding="utf-8")
     template = Environment(undefined=StrictUndefined).from_string(macro + "{{ publish_azure_reconciliation_mirror(stage) }}")
-    localdb = os.getenv("AUTOPILOT_TEST_LOCAL_SQLSERVER") == "localdb"
+    localdb = _SQLSERVER_TEST_TARGET == "localdb"
     server = r"(localdb)\AutopilotUnit" if localdb else "localhost"
     installed = driver.drivers()
     odbc = next(name for name in ("ODBC Driver 18 for SQL Server", "ODBC Driver 17 for SQL Server") if name in installed)
