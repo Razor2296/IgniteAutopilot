@@ -85,6 +85,15 @@ def test_view_binding_preserves_parameters_and_json():
     assert query == "select * from " + flow_store._runtime_views()["invoice_versions"] + suffix
 
 
+@pytest.mark.parametrize("key", ["resolve_cached_inputs", "publish_invoice_extractions"])
+def test_invoice_link_queries_use_configured_items(key):
+    """The saved proposal and retry resolve the same configured item projection."""
+    sql = flow_store.runtime_sql(key)
+    assert flow_store._runtime_views()["item_export"] in sql
+    assert sql.count("%s") == 1
+    assert "{{" not in sql
+
+
 def test_session_search_path():
     """Preserve the Neon session contract in the packaged database resource."""
     assert flow_store.runtime_sql("configure_session") == "select set_config('search_path', 'ignite_flow,ignite,public,extensions', false)"

@@ -189,7 +189,15 @@ def test_sql_server_item_snapshot():
         cursor.execute("create schema " + schema)
         first, second = str(uuid.uuid4()), str(uuid.uuid4())
         publish("invoices", snapshot(first, 5))
-        publish("invoices", snapshot(second, 2))
+        # Match the cloud writer's grants. A new invoice and its retry need no deletion.
+        cursor.execute(f"create user [{schema}] without login")
+        cursor.execute(f"grant select, insert, update on schema::{schema} to [{schema}]")
+        cursor.execute(f"execute as user = '{schema}'")
+        try:
+            publish("invoices", snapshot(second, 2))
+            publish("invoices", snapshot(second, 2))
+        finally:
+            cursor.execute("revert")
         for batch in re.split(r"(?im)^GO\s*$", views.replace("mirror.", schema + ".").replace("N'mirror'", "N'" + schema + "'")):
             if batch.strip():
                 cursor.execute(batch)

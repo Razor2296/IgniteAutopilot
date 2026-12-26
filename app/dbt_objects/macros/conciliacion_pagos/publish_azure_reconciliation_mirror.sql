@@ -182,14 +182,23 @@ WHEN NOT MATCHED BY TARGET THEN
     VALUES (source.extraction_id, source.item_number, source.fields,
             source.Codigo_Item, source.Descripcion, source.Cantidad, source.Precio_Unitario, source.Importe_Total, source.Numero_Factura, source.Fecha_Factura, source.Emisor, source.Receptor, source.RFC_Emisor, source.Subtotal, source.IVA, source.Total_Factura, source.Moneda);
 
-DELETE old_item
-FROM mirror.invoice_extraction_items AS old_item
+-- First publication and identical retries require only the normal writer grants.
+-- A real shrink still requires DELETE and rolls back the transaction if denied.
+SELECT old_item.extraction_id, old_item.item_number
+INTO #obsolete_invoice_items
+FROM mirror.invoice_extraction_items AS old_item WITH (UPDLOCK, HOLDLOCK)
 JOIN @source AS s ON s.extraction_id = old_item.extraction_id
 WHERE JSON_VALUE(s.payload, '$.item_projection') IN (N'projected_items', N'empty_items')
   AND NOT EXISTS (
       SELECT 1 FROM #invoice_extraction_item_source AS i
       WHERE i.extraction_id = old_item.extraction_id AND i.item_number = old_item.item_number
   );
+
+IF EXISTS (SELECT 1 FROM #obsolete_invoice_items)
+    DELETE old_item
+    FROM mirror.invoice_extraction_items AS old_item
+    JOIN #obsolete_invoice_items AS obsolete
+      ON obsolete.extraction_id = old_item.extraction_id AND obsolete.item_number = old_item.item_number;
 
 IF EXISTS (
     SELECT 1 FROM #invoice_extraction_item_source AS source

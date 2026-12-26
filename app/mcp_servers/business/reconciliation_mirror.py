@@ -239,6 +239,10 @@ def publish_invoice_extractions(neon: psycopg.Connection, run_id: str) -> None:
     if not snapshot:
         logger.info("No linked invoice extractions for run %s", run_id)
         return
+    if snapshot["missing_inputs"]:
+        neon.execute(runtime_sql("defer_incomplete_test"), (run_id, snapshot["mirror_version"]))
+        logger.warning("Invoice detail pending for test %s (%s unresolved inputs)", run_id, snapshot["missing_inputs"])
+        raise RuntimeError(f"Azure mirror pending for {run_id}: {snapshot['missing_inputs']} invoices lack linked items.")
     _publish_dbt("invoices", snapshot["payload"])
     logger.info("Published and verified invoice extractions and items for run %s", run_id)
 
@@ -254,7 +258,7 @@ def publish_test_run(neon: psycopg.Connection, run_id: str) -> bool:
     return run_id in publish_test_runs(neon, run_id)
 
 
-def publish_test_runs(neon: psycopg.Connection, run_id: str | None = None, *, refresh_extractions: bool = False,
+def publish_test_runs(neon: psycopg.Connection, run_id: str | None = None, *,
                       raise_on_error: bool = False) -> set[str]:
     """Publish one saved test by id. Open-ended sweeps are refused so historical lots stay pending."""
     confirmed = set()
@@ -269,8 +273,7 @@ def publish_test_runs(neon: psycopg.Connection, run_id: str | None = None, *, re
         ).fetchall()
         if not runs:
             return confirmed
-        if refresh_extractions:
-            publish_invoice_extractions(neon, run_id)
+        publish_invoice_extractions(neon, run_id)
         _commit_snapshots(runs, is_test=True)
         for run in runs:
             acknowledged = neon.execute(
@@ -281,7 +284,7 @@ def publish_test_runs(neon: psycopg.Connection, run_id: str | None = None, *, re
                 confirmed.add(run["id"])
     except (*MIRROR_ERRORS, OSError, RuntimeError, ValueError) as exc:
         logger.warning(*publication_failure_log("test_reconciliation_run", exc, run_id or ""))
-        if raise_on_error:
+        if raise_on_error or isinstance(exc, MirrorConfigurationError):
             raise
     return confirmed
 

@@ -235,6 +235,7 @@ async def test_reconciliation_test_waits_for_approval_before_excel_release(test_
     assert calls.stage.call_args.args[2] == [{
         "sha256": documents_server.file_hash(Path(test_inputs["invoices"][0])),
         "invoice_number": "F001-123",
+        "file_name": "invoice.pdf",
         "source": "local_ledger_cache",
         "document_id": None,
         "autopilot_extraction_id": None,
@@ -435,6 +436,7 @@ def test_azure_retry_acknowledges_only_after_commit(monkeypatch):
            "matched": 1, "review": 0, "pending": 0, "unidentified": 0, "mirror_version": 1, "outcomes": [{"outcome": "matched"}]}
     events = Mock()
     monkeypatch.setattr(reconciliation_mirror, "_publish_dbt", events.dbt)
+    monkeypatch.setattr(reconciliation_mirror, "publish_invoice_extractions", Mock())
     neon = Mock()
     neon.execute.side_effect = [Mock(**{"fetchall.return_value": [run]}), psycopg.OperationalError(),
                                 Mock(**{"fetchall.return_value": [run]}), Mock(rowcount=1)]
@@ -476,7 +478,7 @@ def test_invoice_extractions_are_sent_to_one_dbt_operation(monkeypatch):
     monkeypatch.setattr(reconciliation_mirror, "_publish_dbt", publish)
     neon = Mock()
     payload = '{"extractions": [], "items": []}'
-    neon.execute.return_value.fetchone.return_value = {"payload": payload}
+    neon.execute.return_value.fetchone.return_value = {"payload": payload, "missing_inputs": 0}
 
     run_id = str(uuid.uuid4())
     reconciliation_mirror.publish_invoice_extractions(neon, run_id)
@@ -492,18 +494,18 @@ def temporary_exports(db, keys):
     item = views["item_export"]
     aliases = {relation: "pg_temp." + relation.split(".")[1] for relation in (header, item)}
     db.execute(f"create temporary table {aliases[header]} (extraction_id uuid, payload text)")
-    db.execute(f"create temporary table {aliases[item]} (extraction_id uuid, item_number int)")
+    db.execute(f"create temporary table {aliases[item]} (extraction_id uuid, item_number int, fields jsonb)")
     for key in keys:
         db.execute(f"insert into {aliases[header]} values (%s, %s)", (key, json.dumps({"id": key})))
         db.execute(f"insert into {aliases[item]} values (%s, 1)", (key,))
 
-    def execute(query, args):
+    def execute(query, args=None):
         """Resolve only the export relations and preserve bound arguments."""
         for relation, temporary in aliases.items():
             query = query.replace(relation, temporary)
         return db.execute(query, args)
 
-    return Mock(execute=execute)
+    return Mock(wraps=db, execute=execute)
 
 
 def test_named_run_excludes_unrelated_invoices_and_items(reconciliation_dsn, monkeypatch):
@@ -535,7 +537,7 @@ def test_named_run_excludes_unrelated_invoices_and_items(reconciliation_dsn, mon
             reconciliation_mirror.publish_invoice_extractions(neon, str(uuid.uuid4()))
             publish.assert_called_once()
             payload = json.loads(publish.call_args.args[1])
-            assert payload == {"extractions": [{"id": selected, "item_count": 1}], "items": [{"extraction_id": selected, "item_number": 1}]}
+            assert payload == {"extractions": [{"id": selected, "item_count": 1}], "items": [{"extraction_id": selected, "item_number": 1, "fields": None}]}
         finally:
             db.rollback()
 
@@ -585,9 +587,58 @@ def test_cached_invoice_without_extraction_id_still_publishes_items(reconciliati
             publish.assert_called_once()
             payload = json.loads(publish.call_args.args[1])
             assert payload == {"extractions": [{"id": extraction_id, "item_count": 1}],
-                               "items": [{"extraction_id": extraction_id, "item_number": 1}]}
+                               "items": [{"extraction_id": extraction_id, "item_number": 1, "fields": None}]}
         finally:
             db.rollback()
+
+
+def test_unadopted_cache_links_and_incomplete_retry(reconciliation_dsn, monkeypatch):
+    """Resolve a unique Ignite invoice before adoption, deferring missing or ambiguous siblings."""
+    run_id, first, second, duplicate = (str(uuid.uuid4()) for _ in range(4))
+    publish = Mock()
+    monkeypatch.setattr(reconciliation_mirror, "_publish_dbt", publish)
+    monkeypatch.setattr(reconciliation_mirror, "publishes_locally", lambda: True)
+    with psycopg.connect(reconciliation_dsn, row_factory=dict_row) as db, db.transaction(force_rollback=True):
+        flow_store.ensure_schema(db)
+        db.execute(NeonCatalog().fixture("publication").install_outcomes())
+        neon = temporary_exports(db, (first, second, duplicate))
+        items = "pg_temp." + flow_store._runtime_views()["item_export"].split(".")[1]
+        db.execute(f"update {items} set fields = %s where extraction_id = %s",
+                   (json.dumps({"Numero_Factura": "INV-A"}), first))
+        db.execute(f"insert into {items} select extraction_id, 2, fields from {items} where extraction_id = %s", (first,))
+        monkeypatch.setattr(flow_store, "connect", lambda: nullcontext(neon))
+        inputs = [{"source": "local_ledger_cache", "invoice_number": number, "ignite_extraction_id": None}
+                  for number in ("INV-A", "INV-B")]
+        flow_store.start_reconciliation_test(run_id, "Delayed", [], "hash")
+        register_voters(db)
+        outcomes = [{"outcome": "matched", "invoice_number": entry["invoice_number"], "score": 100} for entry in inputs]
+        token = flow_store.stage_reconciliation_test(run_id, outcomes, inputs, "report.xlsx")
+        staged = flow_store.staged_reconciliation_test(run_id)["invoice_inputs"]
+        assert [entry["ignite_extraction_id"] for entry in staged] == [first, None]
+        for actor in ("reviewer", "owner"):
+            flow_store.finish_reconciliation_test(run_id, "completed", outcomes, actor=actor, reason="Checked",
+                                                  invoice_inputs=staged, call_id=token, report_path="report.xlsx")
+            if actor == "reviewer":
+                token = flow_store.staged_reconciliation_test(run_id)["approval_call"]
+        # A retry also repairs an earlier false acknowledgement.
+        db.execute("update ignite_flow.reconciliation_runs set azure_mirror_pending = false where id = %s", (run_id,))
+        # An explicit extraction ID without projected lines cannot acknowledge even one invoice.
+        with db.transaction(force_rollback=True):
+            db.execute(f"delete from {items}")
+            assert not reconciliation_mirror.publish_test_runs(neon, run_id)
+            assert flow_store.reconciliation_history(db, run_id, 1)[0]["azure_mirror_pending"]
+            publish.assert_not_called()
+        for ambiguous in (False, True):
+            if ambiguous:
+                db.execute(f"update {items} set fields = %s where fields is null", (json.dumps({"Numero_Factura": "INV-B"}),))
+            assert not reconciliation_mirror.publish_test_runs(neon, run_id)
+            assert flow_store.reconciliation_history(db, run_id, 1)[0]["azure_mirror_pending"]
+            publish.assert_not_called()
+        db.execute(f"delete from {items} where extraction_id = %s", (duplicate,))
+        assert reconciliation_mirror.publish_test_runs(neon, run_id) == {run_id}
+        assert [call.args[0] for call in publish.call_args_list] == ["invoices", "runs"]
+        assert len(json.loads(publish.call_args_list[0].args[1])["items"]) == 3
+        assert not flow_store.reconciliation_history(db, run_id, 1)[0]["azure_mirror_pending"]
 
 
 def test_azure_mirror_uses_dbt_virtual_environment(monkeypatch, tmp_path):
@@ -614,7 +665,11 @@ def test_incomplete_reporting_settings_preserve_saved_test(monkeypatch, executab
     expected = "Incomplete Azure SQL" if executable else "requires the dbt executable"
     with pytest.raises(reconciliation_mirror.MirrorConfigurationError, match=expected):
         reconciliation_mirror._publish_dbt("invoices", "{}")
-    monkeypatch.setattr(flow_store, "connect", MagicMock())
+    connection = MagicMock()
+    cursor = connection.return_value.__enter__.return_value.execute.return_value
+    cursor.fetchall.return_value = [{"id": "test"}]
+    cursor.fetchone.return_value = {"payload": "{}", "missing_inputs": 0}
+    monkeypatch.setattr(flow_store, "connect", connection)
     monkeypatch.setattr(flow_store, "reconciliation_history", Mock(return_value=[
         {"is_test": True, "status": "done", "report_ready": True}]))
     assert documents_server.mirror_reconciliation_test("test") is False
@@ -629,7 +684,11 @@ def test_missing_dbt_adapter_is_reported_on_explicit_retry(monkeypatch):
     monkeypatch.setattr(reconciliation_mirror, "publishes_locally", lambda: True)
     monkeypatch.setattr(reconciliation_mirror, "dbt_executable", lambda: "dbt")
     monkeypatch.setattr(reconciliation_mirror, "_azure_dbt_credentials", lambda: {})
-    monkeypatch.setattr(flow_store, "connect", MagicMock())
+    connection = MagicMock()
+    cursor = connection.return_value.__enter__.return_value.execute.return_value
+    cursor.fetchall.return_value = [{"id": "test"}]
+    cursor.fetchone.return_value = {"payload": "{}", "missing_inputs": 0}
+    monkeypatch.setattr(flow_store, "connect", connection)
     error = Mock(returncode=1, stdout=b"The optional dependency `pyodbc` is not installed.", stderr=b"")
     monkeypatch.setattr(reconciliation_mirror.subprocess, "run", Mock(return_value=error))
     assert documents_server.mirror_reconciliation_test("test") is False

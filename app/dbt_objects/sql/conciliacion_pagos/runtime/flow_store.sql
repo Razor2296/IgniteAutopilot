@@ -556,3 +556,11 @@ select to_regclass('ignite.extraction_chunks') is not null as ok
 select ie.id, ie.file_name, ie.template_used, ie.created_at, c.content, 1 - (c.embedding <=> %s::vector) as score
 from ignite.extraction_chunks c join ignite.extractions ie on ie.id = c.extraction_id
 order by c.embedding <=> %s::vector limit %s
+
+-- name: resolve_cached_inputs
+with inputs as (
+    select entry, ordinal from jsonb_array_elements(%s::jsonb) with ordinality as saved(entry, ordinal)
+), links as (
+    {{ invoice_links }}
+)
+select ordinal, ref from links where ref is not null

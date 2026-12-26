@@ -141,6 +141,14 @@ def test_synthetic_amount_mismatch_enters_review_and_builds_foundry_case(reconci
     assert foundry_reconciliation._agent_cases(cases)[0]["case_id"] == "review-1"
 
 
+def test_request_prompt_does_not_sample_zero_confidence():
+    """The Foundry request must not teach the model to copy a zero confidence value."""
+    prompt = foundry_reconciliation.REQUEST_PROMPT
+    assert '"confidence":0.0' not in prompt
+    assert '"confidence":0.95' in prompt
+    assert "do not leave" in prompt.lower() and "confidence at zero" in prompt.lower()
+
+
 def test_parse_response_requires_exact_candidate_ids_and_recommendation_values():
     """Only one schema-valid, grounded recommendation per known case is accepted."""
     valid = '{"recommendations":[{"case_id":"review-1","recommendation":"review","confidence":0.7,' \

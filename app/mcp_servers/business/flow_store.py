@@ -147,6 +147,18 @@ def stage_reconciliation_test(run_id: str, outcomes: list[dict[str, Any]], invoi
     counts = {key: sum(item["outcome"] == key for item in outcomes)
               for key in ("matched", "review", "pending", "unidentified")}
     with connect() as conn, conn.transaction():
+        invoice_inputs = [dict(entry) for entry in invoice_inputs]
+        cached = [entry for entry in invoice_inputs
+                  if entry.get("source") == "local_ledger_cache" and not entry.get("ignite_extraction_id")]
+        if cached:
+            try:
+                with conn.transaction():
+                    links = conn.execute(runtime_sql("resolve_cached_inputs"), (Jsonb(cached),)).fetchall()
+            except psycopg.errors.UndefinedTable:
+                logger.warning("Invoice projections unavailable during staging. Resolve again at publication.")
+            else:
+                for link in links:
+                    cached[link["ordinal"] - 1]["ignite_extraction_id"] = link["ref"]
         cursor = conn.execute(
             runtime_sql("stage_reconciliation_test"),
             {**counts, "run_id": run_id, "report_path": report_path, "artifact": Jsonb(artifact or {}),
@@ -489,6 +501,9 @@ def _runtime_statements() -> dict[str, str]:
         for key, statement in zip(sections[1::2], sections[2::2], strict=True):
             if key in statements or not statement.strip():
                 raise ValueError(f"Invalid runtime statement: {key}")
+            if "{{ invoice_links }}" in statement:
+                links = (FLOW_DBT_SQL_DIR / "runtime" / "invoice_links.sql").read_text(encoding="utf-8")
+                statement = statement.replace("{{ invoice_links }}", links)
             statements[key] = statement.strip()
     return statements
 
