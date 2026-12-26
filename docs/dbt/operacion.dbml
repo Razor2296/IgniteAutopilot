@@ -16,7 +16,7 @@ Project ignite_conciliacion_operacion {
   flow_store) e Ignite API (`ignite.*`, su RAG). Leen: dbt (vistas `rpt_conciliacion.*`) e Ignite Chat (contexto de
   conciliación, solo lectura). Se dibujan los objetos que dbt declara como fuentes o construye como modelos, todos
   relacionados entre sí. Las notas independientes describen tablas técnicas sin relaciones físicas.
-  Las referencias entre motores indican linaje lógico.
+  Las referencias entre motores indican linaje lógico. Consultar gobernanza/README.md antes de cambiar las copias.
   '''
 }
 
@@ -50,7 +50,7 @@ Table ignite_flow.inbound_messages {
 
 Table ignite_flow.documents {
   id uuid [pk, default: `gen_random_uuid()`]
-  sha256 text [not null, unique, note: 'Natural key: el mismo archivo por correo, chat o carpeta es una sola fila']
+  sha256 text [not null, unique, note: 'SHA-256 de los bytes o clave sintética ignite:<id> para adopciones desde Ignite API.']
   file_name text [not null]
   mime_type text [not null, default: '']
   size_bytes bigint [not null, default: 0]
@@ -114,7 +114,7 @@ Table ignite_flow.extractions {
   rows jsonb [not null, default: `'[]'::jsonb`]
   insights jsonb [not null, default: `'{}'::jsonb`]
   created_at timestamptz [not null, default: `now()`]
-  Note: 'Datos clave extraídos de cada documento.'
+  Note: 'Copia normalizada de Autopilot. Conservar las filas cuando no haya una extracción original enlazada o exista una corrección.'
 }
 
 Table ignite_flow.reconciliation_sources {
@@ -589,7 +589,7 @@ Table rpt_conciliacion.rpt_azure_invoice_extractions [note: 'Vista dbt de export
   payload text [not null]
 }
 
-Table mirror.invoice_extractions [note: 'Tabla en Azure SQL IgniteConciliacion. Mantiene un registro por extracción de Neon.'] {
+Table mirror.invoice_extractions [note: 'Tabla en Azure SQL IgniteConciliacion. Copia por extracción de Neon. El JSON incluye las líneas. Las columnas calculadas leen ese mismo JSON.'] {
   extraction_id uniqueidentifier [pk]
   payload "nvarchar(max)" [not null]
   file_name nvarchar
@@ -646,7 +646,7 @@ Table mirror.invoice_extraction_items [note: 'Detalle Invoice Standard en Azure 
 Ref: rpt_conciliacion.rpt_azure_invoice_extraction_items.extraction_id > rpt_conciliacion.rpt_azure_invoice_extractions.extraction_id [note: 'Linaje lógico de dbt.']
 Ref: mirror.invoice_extraction_items.extraction_id > mirror.invoice_extractions.extraction_id
 
-Table mirror.latest_invoices [note: 'Vista Azure SQL: la extracción vigente de cada factura de proveedor, con el resultado operativo actual si existe.'] {
+Table mirror.latest_invoices [note: 'Vista de la última extracción por factura y emisor. Puede incluir pruebas aunque el resultado operativo esté vacío.'] {
   extraction_id uniqueidentifier [pk]
   file_name nvarchar
   processed_at datetimeoffset
@@ -668,7 +668,7 @@ Table mirror.latest_invoices [note: 'Vista Azure SQL: la extracción vigente de 
   payment_amount decimal
 }
 
-Table mirror.latest_invoice_items [note: 'Vista Azure SQL: renglones de la extracción vigente de cada factura.'] {
+Table mirror.latest_invoice_items [note: 'Vista de las líneas de la extracción vigente. Hereda la posible inclusión de pruebas.'] {
   extraction_id uniqueidentifier [not null]
   invoice_number nvarchar
   invoice_date nvarchar
@@ -838,8 +838,8 @@ Table mirror.reconciliation_runs {
   review int
   pending int
   unidentified int
-  outcomes "nvarchar(max)"
-  is_test bit
+  outcomes "nvarchar(max)" [note: 'Copia de los resultados de la corrida para consultas en Azure SQL.']
+  is_test bit [note: 'Clasifica la corrida. Las tablas de extracciones no heredan automáticamente este indicador.']
   mirror_version bigint
 }
 

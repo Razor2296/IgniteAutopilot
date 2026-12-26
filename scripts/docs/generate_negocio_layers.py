@@ -19,7 +19,7 @@ NEGOCIO = Path(__file__).resolve().parents[2] / "docs" / "dbt" / "negocio"
 
 LAYERS = (
     ("01_fuentes", "1 · Fuentes", "#1E88E5", "Tablas del sistema del cliente y datos de referencia (seeds): lo que existe antes de dbt."),
-    ("02_staging", "2 · Staging", "#00897B", "Vistas stg_*: una por tabla fuente, limpias y con nombres estándar."),
+    ("02_staging", "2 · Staging", "#00897B", "Modelos stg_*: una por tabla fuente, limpios y con nombres estándar."),
     ("03_intermedio", "3 · Intermedio", "#FB8C00", "Vistas int_*: la lógica del caso."),
     ("04_reportes", "4 · Reportes", "#43A047", "Vistas rpt_*: lo que leen las personas, Ignite Autopilot y los procedimientos."),
 )

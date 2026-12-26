@@ -40,7 +40,7 @@ models:
   - name: stg_erp__cuentas_bancarias
     config:
       tags: [business]
-    description: "Una cuenta bancaria propia con los datos que se incorporan a sus movimientos."
+    description: "Una cuenta bancaria propia. Modelo efímero que dbt incorpora a los movimientos sin crear una vista independiente."
     columns:
       - name: cuenta_id
         data_type: int
@@ -178,7 +178,7 @@ models:
   - name: stg_erp__pagos
     config:
       tags: [business]
-    description: "Un pago del ERP con la factura correspondiente y el movimiento bancario vinculado, cuando existe."
+    description: "Un pago del ERP con su factura y movimiento bancario cuando existe. Modelo efímero que dbt incorpora al cruce sin crear una vista independiente."
     data_tests:
       - unique_combination:
           arguments:

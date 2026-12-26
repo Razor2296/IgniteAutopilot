@@ -1,12 +1,12 @@
 // Ignite · dbt · NEGOCIO · caso conciliacion_pagos · 2 · Staging
-// Vistas stg_*: una por tabla fuente, limpias y con nombres estándar.
+// Modelos stg_*: una por tabla fuente, limpios y con nombres estándar.
 // GENERADO desde 00_caso_completo.dbml con scripts/docs/generate_negocio_layers.py: no editar a mano.
 // En gris (#9E9E9E) las tablas de otras capas con las que esta capa se relaciona (solo esas columnas).
 // Ver en https://dbdiagram.io (pegar el archivo).
 
 Project conciliacion_pagos_02_staging {
   database_type: 'SQL Server'
-  Note: 'Conciliación de pagos — 2 · Staging: Vistas stg_*: una por tabla fuente, limpias y con nombres estándar.'
+  Note: 'Conciliación de pagos — 2 · Staging: Modelos stg_*: una por tabla fuente, limpios y con nombres estándar.'
 }
 
 Table rpt.stg_erp__proveedores [headercolor: #00897B] {
@@ -26,6 +26,7 @@ Table rpt.stg_erp__cuentas_bancarias [headercolor: #00897B] {
   numero_cuenta nvarchar(40) [unique, not null]
   moneda char(3)
   titular nvarchar(200)
+  Note: 'Modelo efímero: dbt lo incorpora a los movimientos; no queda como vista en rpt.'
 }
 
 Table rpt.stg_erp__facturas [headercolor: #00897B] {
@@ -57,6 +58,7 @@ Table rpt.stg_erp__movimientos [headercolor: #00897B] {
   tipo nvarchar(10)
   conciliado bit
   clave_movimiento nvarchar(200)
+  moneda char(3)
   indexes {
     (cuenta_id, fecha, tipo, monto, clave_movimiento) [unique, note: 'Natural key (test unique_combination)']
   }
@@ -75,6 +77,7 @@ Table rpt.stg_erp__pagos [headercolor: #00897B] {
   indexes {
     (factura_id, fecha_pago, monto, clave_pago) [unique, note: 'Natural key (test unique_combination)']
   }
+  Note: 'Modelo efímero: dbt lo incorpora al cruce; no queda como vista en rpt.'
 }
 
 Table ap.cuentas_bancarias [headercolor: #9E9E9E] {

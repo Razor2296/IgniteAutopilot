@@ -1,5 +1,9 @@
 # Modelo de datos dbt (DBML)
 
+Antes de mover datos, consultar la [guía de gobernanza](gobernanza/README.md).
+Comparar el [recorrido actual](gobernanza/01_actual.dbml) con el
+[diseño propuesto](gobernanza/02_propuesto.dbml). Solo el primero describe los objetos vigentes.
+
 El proyecto dbt `ignite_dbt` (`app/dbt_objects`) tiene dos lados:
 
 ```mermaid
@@ -44,7 +48,7 @@ llaves en la base: las que se dibujan son las que verifican los tests de dbt (`u
 | Objeto | Qué guarda |
 |---|---|
 | `ignite_flow.processing_stats` | Una fila por llamada a Ignite API o Gemini hecha para un documento: paso (classify, extract, complete, …), servicio, proveedor, modelo, **tokens de entrada, salida y total**, **duración medida por Autopilot** y **duración que informó el servicio**, resultado y error |
-| `ignite_flow.documents` (columnas de archivo) | **Hash SHA-256** (único: el mismo archivo nunca se registra ni se extrae dos veces), extensión, **categoría** (imagen, video, audio, pdf, office, planilla, texto), **peso en MB**, veces recibido y última recepción |
+| `ignite_flow.documents` (columnas de archivo) | Clave única de ingreso, extensión, categoría, peso en MB, veces recibido y última recepción. Una extracción adoptada usa `ignite:<id>` y puede coexistir con un registro por SHA-256 de los mismos bytes. |
 | `rpt_flow_estadisticas` | Por día, servicio, proveedor, modelo y paso: llamadas, errores, documentos, tokens y duración promedio / p95 / máxima / total |
 | `rpt_flow_archivos` | Cada archivo con su metadata, cuántas repeticiones se evitaron y cuánto costó procesarlo (llamadas, tokens, tiempo) |
 
