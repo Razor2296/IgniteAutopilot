@@ -256,6 +256,15 @@ def check_invoice_isolation(cursor, schema, publish, snapshot, invoices, project
         return dict(id=str(uuid.uuid4()), finished_at=f"2026-12-{day:02d}T14:00:00Z", matched=len(entries),
                     review=0, pending=0, unidentified=0, outcomes=entries, is_test=test, mirror_version=1)
 
+    def findings(path):
+        """Execute the dbt data test against the isolated schema and return offending entity IDs."""
+        source = (project / "tests/conciliacion_pagos" / path).read_text(encoding="utf-8")
+        query = Environment(undefined=StrictUndefined).from_string(source).render(
+            target=SimpleNamespace(name="azure_mirror", schema=schema), config=lambda **kwargs: "")
+        return [str(row[0]).lower() for row in cursor.execute(query)]
+
+    relationships = "azure/assert_mirror_relationships.sql"
+    warnings = "warn_invoice_headers.sql"
     test_rows = [dict(outcome="matched", invoice_number=f"TEST-{index}",
                       extraction_id=invoice["extractions"][0]["extraction_id"] if index else None)
                  for index, invoice in enumerate(invoices)]
@@ -285,7 +294,25 @@ def check_invoice_isolation(cursor, schema, publish, snapshot, invoices, project
     assert visible() == (1, 2, 16, 302)
     publish("runs", [current, run(True, [evidence], 21)])
     assert visible() == (1, 2, 16, 302)
+    assert findings(relationships) == findings(warnings) == []
+    # Conflicting header values raise one warning without hiding the invoice or its lines.
+    conflicting = dict(live["items"][1]["fields"], Numero_Factura="TEST-OTHER", Emisor="Another supplier")
+    live["items"][1]["fields"] = conflicting
+    live["extractions"][0]["extracted_info"][1] = conflicting
+    publish("invoices", live)
+    assert findings(warnings) == [key]
+    assert visible() == (1, 2, 16, 302)
     for record in (current, older):
         record.update(mirror_version=2, outcomes=[dict(evidence, superseded_by_run_id=no_link["id"])])
         publish("runs", [record])
         assert visible() == ((1, 2, 16, 302) if record is current else (0, 0, 16, 302))
+
+    assert findings(relationships) == []
+    orphan = run(False, [dict(evidence, extraction_id=str(uuid.uuid4()))], 22)
+    cross_scope = run(False, [dict(evidence, superseded_by_run_id=practice["id"])], 23)
+    missing = run(False, [dict(evidence, superseded_by_run_id=str(uuid.uuid4()))], 24)
+    cycle = run(False, [dict(evidence)], 25)
+    cycle["outcomes"][0]["superseded_by_run_id"] = cycle["id"]
+    invalid = [orphan, cross_scope, missing, cycle]
+    publish("runs", invalid)
+    assert sorted(findings(relationships)) == sorted(record["id"] for record in invalid)

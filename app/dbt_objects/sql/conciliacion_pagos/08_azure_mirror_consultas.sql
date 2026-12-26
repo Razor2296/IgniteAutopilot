@@ -54,3 +54,18 @@ FROM mirror.invoice_extractions AS e
 LEFT JOIN mirror.invoice_extraction_items AS i ON i.extraction_id = e.extraction_id
 WHERE e.extraction_id = @extraction
 ORDER BY i.item_number;
+
+-- 8. Review conflicting header values without modifying visibility or line items.
+SELECT i.extraction_id, COUNT_BIG(*) AS partidas,
+       COUNT(DISTINCT NULLIF(UPPER(LTRIM(RTRIM(i.Numero_Factura))), '')) AS numeros,
+       COUNT(DISTINCT NULLIF(UPPER(LTRIM(RTRIM(i.Emisor))), '')) AS emisores,
+       COUNT(DISTINCT NULLIF(UPPER(LTRIM(RTRIM(i.Moneda))), '')) AS monedas,
+       COUNT(DISTINCT NULLIF(UPPER(LTRIM(RTRIM(i.Total_Factura))), '')) AS totales,
+       MAX(CASE WHEN v.extraction_id IS NULL THEN 0 ELSE 1 END) AS visible_en_operacion
+FROM mirror.invoice_extraction_items AS i
+LEFT JOIN mirror.latest_invoices AS v ON v.extraction_id = i.extraction_id
+GROUP BY i.extraction_id
+HAVING COUNT(DISTINCT NULLIF(UPPER(LTRIM(RTRIM(i.Numero_Factura))), '')) > 1
+    OR COUNT(DISTINCT NULLIF(UPPER(LTRIM(RTRIM(i.Emisor))), '')) > 1
+    OR COUNT(DISTINCT NULLIF(UPPER(LTRIM(RTRIM(i.Moneda))), '')) > 1
+    OR COUNT(DISTINCT NULLIF(UPPER(LTRIM(RTRIM(i.Total_Factura))), '')) > 1;

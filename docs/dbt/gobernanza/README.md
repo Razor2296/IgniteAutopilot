@@ -48,6 +48,21 @@ La vista de resultados de Azure excluye pruebas y cruces sustituidos. Las vistas
 3. Aplicar la definición de `mirror.latest_invoices` de [04_neon_mirror.sql](../../../app/dbt_objects/sql/conciliacion_pagos/04_neon_mirror.sql). Comparar datos de auditoría, versiones, columnas, resultados y líneas únicas. Verificar que cada factura visible tenga vínculo vigente. Simular con reversión antes de confirmar y repetir las verificaciones desde otra conexión.
 4. Guardar el estado posterior. Para revertir, comprobar que versiones, JSON y definiciones siguen iguales al estado posterior y restaurar solo la definición modificada y los JSON afectados dentro de una transacción. Si hubo publicaciones posteriores, detenerse y revisar las diferencias.
 
+### Controles de integridad de facturas
+
+Ejecutar con los perfiles de cada entorno desde `app/dbt_objects`. Cada prueba consulta una sola base.
+
+```sh
+dbt test --target erp --select tag:invoice_integrity
+dbt test --target neon --select tag:invoice_integrity
+dbt test --target azure_mirror --select tag:invoice_integrity
+```
+
+- El control ERP busca tablas o vistas residuales con el esquema y alias de modelos efímeros del proyecto. Usar el perfil del entorno que se quiere comprobar y una identidad con visibilidad del catálogo. No ejecuta bajas.
+- Neon compara los vínculos del resultado con el documento y la corrida de sustitución. Azure comprueba los identificadores presentes en el JSON, las cabeceras y la secuencia de partidas. Una sustitución debe apuntar a otra corrida del mismo ámbito.
+- Una alerta agrupa por extracción las diferencias de número, emisor, moneda o total entre líneas. Se ignoran espacios exteriores, mayúsculas y valores vacíos. Diferencias de formato también pueden producir una alerta. Revisar los bloques 8 y 7 de [consultas de Azure](../../../app/dbt_objects/sql/conciliacion_pagos/08_azure_mirror_consultas.sql) y contrastar con el documento original. Las alertas conservan la visibilidad y los datos originales.
+- Para comparar los motores, limitar el control a los UUID publicados en Azure. Contrastar versión, ámbito, conteos, resultados por ordinal, importes decimales y pares de extracción y partida con sus campos JSON en Neon. No exigir que las extracciones aún sin publicar existan en Azure.
+
 ### Trabajo posterior
 
 1. Conservar por entrada de factura una asociación auditable con la corrida, su versión, su ordinal y la extracción verificada. No modificar los votos históricos. Si falta el ID, verificar la huella real y exigir una coincidencia inequívoca. Ante varios emisores o versiones posibles, dejar pendiente.
