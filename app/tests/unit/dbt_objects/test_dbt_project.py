@@ -5,8 +5,10 @@ models, keys and stored procedures, profiles without secrets and the helper scri
 import logging
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from jinja2 import Environment, StrictUndefined
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +36,7 @@ SEEDS = DBT / "seeds" / "conciliacion_pagos"
 SQL = DBT / "sql" / "conciliacion_pagos"
 """Payment reconciliation scripts (ERP base, example, report queries)."""
 
-TARGET_FOLDERS = {"erp": "erp", "neon": "neon"}
+TARGET_FOLDERS = {"erp": "erp", "neon": "neon", "azure_mirror": "azure_mirror"}
 """Model folder → the only dbt target it builds on."""
 
 
@@ -62,7 +64,7 @@ def test_project_layout():
         "registrar_fuentes_e2e_neon.sql",
     ]
     assert sorted(p.name for p in SEEDS.glob("*.csv")) == ["criterios_cruce.csv", "palabras_gasto_bancario.csv"]
-    assert sorted(p.name for p in MODELS.iterdir() if p.is_dir()) == ["erp", "neon"]
+    assert sorted(p.name for p in MODELS.iterdir() if p.is_dir()) == sorted(TARGET_FOLDERS)
     ignored = (DBT / ".gitignore").read_text(encoding="utf-8")
     assert "target/" in ignored and "logs/" in ignored
 
@@ -89,11 +91,59 @@ def test_each_model_folder_builds_only_on_its_target(folder):
 def test_every_model_is_documented_and_stays_in_its_database(folder):
     """Each model is declared in its folder's schema.yml and only reads sources of its own database."""
     schema = (MODELS / folder / "schema.yml").read_text(encoding="utf-8")
-    allowed = ("'erp'",) if folder == "erp" else ("'ignite_flow'", "'ignite'")
+    allowed = {"erp": ("'erp'",), "neon": ("'ignite_flow'", "'ignite'"), "azure_mirror": ("'mirror'",)}[folder]
     for model in models_in(folder):
         assert f"- name: {model.stem}" in schema, f"{model.stem} is not documented in {folder}/schema.yml"
         sources = re.findall(r"source\((\'[a-z_]+\')", model.read_text(encoding="utf-8"))
         assert all(source in allowed for source in sources), f"{model.stem} reads {sources}"
+
+
+def test_azure_views_match_standalone_installation():
+    """Keep the SSMS bootstrap and the dbt definitions equivalent under the default names."""
+    bootstrap = (SQL / "04_neon_mirror.sql").read_text(encoding="utf-8")
+    definitions = dict(re.findall(r"CREATE OR ALTER VIEW mirror\.(\w+) AS\n(.*?);\nGO", bootstrap, re.DOTALL))
+    env = Environment(undefined=StrictUndefined)
+    env.globals.update(config=lambda **kwargs: "", ref=lambda name: "mirror." + name,
+                       source=lambda namespace, name: namespace + "." + name)
+    models = {path.stem: env.from_string(path.read_text(encoding="utf-8")).render().strip()
+              for path in models_in("azure_mirror")}
+    assert models == definitions
+
+
+def test_macros_bind_relations_through_dbt():
+    """Reject physical table names in executable macro SQL, including migration operations."""
+    for path in MACROS.rglob("*.sql"):
+        code = re.sub(r"{#.*?#}", "", path.read_text(encoding="utf-8"), flags=re.DOTALL)
+        assert not re.search(r"\b(?:ap|mirror|ignite_flow|rpt_conciliacion|rpt)\.\w+", code), path
+
+
+def test_erp_operations_follow_renamed_relations():
+    """Render keys and procedure bodies without sending DDL to a database."""
+    statements = []
+
+    class Relation(str):
+        """Represent a source whose physical name differs from its logical name."""
+
+        schema = "tenant"
+        """Alternate schema for testing procedure ownership."""
+
+        def include(self, *, database):
+            """DDL must be scoped to the connected database."""
+            assert database is False
+            return self
+
+    env = Environment(undefined=StrictUndefined, extensions=["jinja2.ext.do"])
+    sql = "\n".join((MACROS / file).read_text(encoding="utf-8")
+                    for file in ("crear_llaves_erp.sql", "crear_procedimientos_erp.sql"))
+    env.from_string(sql + "{{ crear_procedimientos_erp() }}").render(
+        source=lambda namespace, name: Relation("tenant.raw_" + name), ref=lambda name: "reports.v_" + name,
+        adapter=SimpleNamespace(quote=lambda name: f"[{name}]"), target=SimpleNamespace(database="fixture"),
+        run_query=statements.append, var=lambda name: 0.01, log=lambda *args, **kwargs: "")
+    rendered = "\n".join(statements)
+    assert rendered.count("CREATE OR ALTER PROCEDURE [tenant].") == 7
+    assert "ALTER TABLE tenant.raw_pagos" in rendered
+    assert "FROM reports.v_int_cruce_conciliacion" in rendered
+    assert "JOIN tenant.raw_movimientos_bancarios" in rendered
 
 
 def test_generic_tests_use_the_arguments_property():
@@ -123,8 +173,9 @@ def test_e2e_neon_seeds_are_isolated_and_reconciliation_ready():
     assert sorted(path.name for path in seeds.glob("*.csv")) == ["e2e_facturas.csv", "e2e_pagos.csv"]
     assert (DBT / "tests" / "conciliacion_pagos" / "neon" / "e2e_source_pairs.sql").is_file()
     macro = (MACROS / "registrar_fuentes_e2e_neon.sql").read_text(encoding="utf-8")
-    assert "target.name != 'neon'" in macro and "autopilot_e2e." in macro
-    assert "'neon:autopilot_e2e.e2e_facturas'" in macro and "'neon:autopilot_e2e.e2e_pagos'" in macro
+    assert "target.name != 'neon'" in macro and "source('ignite_flow', 'reconciliation_sources')" in macro
+    assert "ref('e2e_facturas')" in macro and "ref('e2e_pagos')" in macro
+    assert "'neon:' ~ seed.schema ~ '.' ~ seed.identifier" in macro
     assert "'{{ role }}', false)" in macro and "enabled = false" in macro
 
 
@@ -139,10 +190,12 @@ def test_erp_base_has_five_related_tables_and_leaves_views_to_dbt():
 def test_macro_creates_the_procedures_and_reconciles_from_the_dbt_cross():
     """crear_procedimientos_erp generates the seven ap.usp_* procedures; usp_conciliar reads the dbt cross model."""
     macro = (MACROS / "crear_procedimientos_erp.sql").read_text(encoding="utf-8")
-    procedures = re.findall(r"CREATE OR ALTER PROCEDURE ap\.(\w+)", macro)
+    procedures = re.findall(r"CREATE OR ALTER PROCEDURE {{ procedures }}\.(\w+)", macro)
     assert sorted(procedures) == sorted(["usp_registrar_proveedor", "usp_registrar_factura", "usp_registrar_facturas_lote",
                                          "usp_registrar_movimiento", "usp_registrar_pago", "usp_anular_factura", "usp_conciliar"])
-    assert "FROM {{ rpt }}.int_cruce_conciliacion" in macro and "var('esquema_reporte', 'rpt')" in macro
+    assert "adapter.quote(source('erp', 'proveedores').schema)" in macro
+    for name in ("int_cruce_conciliacion", "rpt_conciliacion", "rpt_resumen_conciliacion"):
+        assert "ref('" + name + "')" in macro
 
 
 def test_report_values_are_english_unless_spanish_is_asked_for():
@@ -175,6 +228,7 @@ def test_future_dated_payments_are_never_applied_by_default():
 
 
 PRIMARY_KEYS = {
+    "azure_mirror": {"latest_invoices": "extraction_id", "invoice_projection_status": "extraction_id"},
     "erp": {"stg_erp__proveedores": "proveedor_id", "stg_erp__cuentas_bancarias": "cuenta_id", "stg_erp__facturas": "factura_id",
             "stg_erp__movimientos": "movimiento_id", "stg_erp__pagos": "pago_id", "int_cruce_conciliacion": "factura_id",
             "rpt_conciliacion": "factura_id", "rpt_resumen_conciliacion": "resultado_codigo", "rpt_facturas_por_vencer": "factura_id",
@@ -192,6 +246,7 @@ PRIMARY_KEYS = {
 """Primary key every model must expose and test (unique), so a duplicated row fails dbt build."""
 
 COMPOSITE_KEYS = {"erp": {"rpt_antiguedad_saldos": "[ruc, moneda]"},
+                  "azure_mirror": {"latest_invoice_items": "[extraction_id, item_number]"},
                   "neon": {"rpt_flow_estadisticas": "[dia, servicio, proveedor, modelo, paso]",
                            "rpt_flow_duplicados_confirmados": "[item_type, identity]",
                            "int_flow_publication_dependencies": "[run_id, prior_id]",
@@ -221,8 +276,9 @@ def test_every_model_declares_and_selects_its_primary_key(folder):
         block = schema.split(f"- name: {model}\n", 1)[1].split("\n  - name: ", 1)[0]
         assert "unique_combination" in block and f"columns: {columns}" in block, model
     models = {path.stem for path in MODELS.joinpath(folder).rglob("*.sql")}
-    side_effect_models = {"int_ejecutar_conciliacion"} if folder == "neon" else set()
-    assert models == set(PRIMARY_KEYS[folder]) | set(COMPOSITE_KEYS[folder]) | side_effect_models
+    # The outcome view preserves duplicate JSON entries and has no exposed ordinal.
+    unkeyed = {"neon": {"int_ejecutar_conciliacion"}, "azure_mirror": {"reconciliation_outcomes"}}
+    assert models == set(PRIMARY_KEYS[folder]) | set(COMPOSITE_KEYS[folder]) | unkeyed.get(folder, set())
 
 
 def test_erp_tables_have_natural_keys_in_the_database_and_in_dbt_tests():
@@ -243,10 +299,11 @@ def test_procedures_upsert_by_natural_key_under_lock():
     reference) is refused; the keys are created before the procedures and the tolerance is a dbt var."""
     macro = (MACROS / "crear_procedimientos_erp.sql").read_text(encoding="utf-8")
     assert "{% do crear_llaves_erp() %}" in macro and "var('tolerancia_monto')" in macro
+    prefix = "CREATE OR ALTER PROCEDURE {{ procedures }}."
     for name in ("usp_registrar_factura", "usp_registrar_movimiento", "usp_registrar_pago"):
-        body = macro.split(f"CREATE OR ALTER PROCEDURE ap.{name}", 1)[1].split("{% endset %}", 1)[0]
+        body = macro.split(prefix + name, 1)[1].split("{% endset %}", 1)[0]
         assert "WITH (UPDLOCK, HOLDLOCK)" in body and "BEGIN TRANSACTION" in body, name
-    pago = macro.split("CREATE OR ALTER PROCEDURE ap.usp_registrar_pago", 1)[1].split("{% endset %}", 1)[0]
+    pago = macro.split(prefix + "usp_registrar_pago", 1)[1].split("{% endset %}", 1)[0]
     assert "clave_pago = @clave" in pago and "THROW 50042" in pago and "0.01" not in pago
     assert "tolerancia_monto: 0.01" in (DBT / "dbt_project.yml").read_text(encoding="utf-8")
 

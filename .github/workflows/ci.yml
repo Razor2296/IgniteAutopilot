@@ -55,7 +55,7 @@ jobs:
           AUTOPILOT_DISABLE_VAULT: "1"
         run: python -m pytest -q --tb=short
 
-      - name: Test ERP views in a fresh SQL Server LocalDB instance
+      - name: Test ERP and Azure Mirror views in a fresh SQL Server LocalDB instance
         working-directory: app/dbt_objects
         env:
           DBT_SQLSERVER_HOST: '(localdb)\AutopilotUnit'
@@ -83,13 +83,16 @@ jobs:
           print(f"ERP LocalDB driver: {driver}")
           erp = yaml.safe_load(Path("profiles.yml").read_text(encoding="utf-8"))["ignite_dbt"]["outputs"]["erp"]
           erp.update(server=server, driver=driver, encrypt=False)
-          profile = {"ignite_dbt": {"target": "erp", "outputs": {"erp": erp}}}
+          mirror = dict(erp, schema="mirror")
+          profile = {"ignite_dbt": {"target": "erp", "outputs": {"erp": erp, "azure_mirror": mirror}}}
           Path(os.environ["RUNNER_TEMP"], "dbt-erp", "profiles.yml").write_text(yaml.safe_dump(profile), encoding="utf-8")
           '@ | & "$venv\Scripts\python.exe" -
           SqlLocalDB.exe create AutopilotUnit -s
           sqlcmd -S $env:DBT_SQLSERVER_HOST -E -C -b -Q "CREATE DATABASE IgniteConciliacion"
           sqlcmd -S $env:DBT_SQLSERVER_HOST -E -C -b -d IgniteConciliacion -Q "CREATE SCHEMA rpt"
           & "$venv\Scripts\dbt.exe" test --profiles-dir $venv --target erp --select test_type:unit
+          sqlcmd -S $env:DBT_SQLSERVER_HOST -E -C -b -d IgniteConciliacion -Q "CREATE SCHEMA mirror"
+          & "$venv\Scripts\dbt.exe" test --profiles-dir $venv --target azure_mirror --select test_type:unit
 
       - name: Test operational and test invoice isolation in LocalDB
         env:

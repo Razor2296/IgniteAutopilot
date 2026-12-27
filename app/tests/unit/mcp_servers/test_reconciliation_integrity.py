@@ -164,7 +164,10 @@ def test_sql_server_item_snapshot():
     project = reconciliation.DBT_PROJECT
     macro = (project / "macros/conciliacion_pagos/publish_azure_reconciliation_mirror.sql").read_text(encoding="utf-8")
     views = (project / "sql/conciliacion_pagos/04_neon_mirror.sql").read_text(encoding="utf-8")
-    template = Environment(undefined=StrictUndefined).from_string(macro + "{{ publish_azure_reconciliation_mirror(stage) }}")
+    env = Environment(undefined=StrictUndefined)
+    env.globals.update(config=lambda **kwargs: "", target=SimpleNamespace(name="azure_mirror", schema=schema),
+                       source=lambda namespace, name: schema + "." + name, ref=lambda name: schema + "." + name)
+    template = env.from_string(macro + "{{ publish_azure_reconciliation_mirror(stage) }}")
     localdb = _SQLSERVER_TEST_TARGET == "localdb"
     server = r"(localdb)\AutopilotUnit" if localdb else "localhost"
     installed = driver.drivers()
@@ -179,10 +182,11 @@ def test_sql_server_item_snapshot():
         data = json.dumps(payload)
         size = reconciliation_mirror.PAYLOAD_CHUNK_SIZE
         chunks = [data[start:start + size] for start in range(0, len(data), size)]
-        sql = template.render(stage=stage, target=SimpleNamespace(name="azure_mirror"),
+        sql = template.render(stage=stage,
+                              source=lambda namespace, name: SimpleNamespace(include=lambda **kwargs: schema + "." + name),
                               env_var=lambda name, *args: str(len(chunks)) if name.endswith("CHUNKS") else chunks[int(name.split("_")[-1])],
                               statement=lambda *args, caller, **kwargs: caller())
-        cursor.execute("exec sp_executesql ?", sql.replace("mirror.", schema + "."))
+        cursor.execute("exec sp_executesql ?", sql)
         while cursor.nextset():
             pass
 
@@ -229,8 +233,7 @@ def test_sql_server_item_snapshot():
         publish("runs", runs[:1])
         runs[0].update(mirror_version=2, outcomes=[dict(outcome="matched", superseded_by_run_id=runs[1]["id"])])
         publish("runs", runs)
-        assert cursor.execute(f"select count(*) from {schema}.reconciliation_outcomes").fetchval() == 1
-        check_invoice_isolation(cursor, schema, publish, snapshot, invoices, project)
+        check_invoice_isolation(cursor, schema, publish, snapshot, invoices, project, env)
         incomplete = snapshot(second, 3)
         incomplete["items"].pop()
         with pytest.raises(driver.Error, match="50004"):
@@ -243,13 +246,13 @@ def test_sql_server_item_snapshot():
             connection.close()
 
 
-def check_invoice_isolation(cursor, schema, publish, snapshot, invoices, project):
+def check_invoice_isolation(cursor, schema, publish, snapshot, invoices, project, env):
     """Test mixed use, collisions, supersession and the 15-invoice audit batch with real SQL Server views."""
     checks = (project / "tests/conciliacion_pagos/azure/invoice_visibility.sql.jinja").read_text(encoding="utf-8")
 
     def visible():
         """Read the operational invoice and item counts without embedding production relations."""
-        return tuple(cursor.execute(checks.replace("mirror.", schema + ".")).fetchone())
+        return tuple(cursor.execute(env.from_string(checks).render()).fetchone())
 
     def run(test, entries, day):
         """Build a published snapshot with the requested provenance."""
@@ -259,18 +262,21 @@ def check_invoice_isolation(cursor, schema, publish, snapshot, invoices, project
     def findings(path):
         """Execute the dbt data test against the isolated schema and return offending entity IDs."""
         source = (project / "tests/conciliacion_pagos" / path).read_text(encoding="utf-8")
-        query = Environment(undefined=StrictUndefined).from_string(source).render(
-            target=SimpleNamespace(name="azure_mirror", schema=schema), config=lambda **kwargs: "")
+        query = env.from_string(source).render()
         return [str(row[0]).lower() for row in cursor.execute(query)]
 
     relationships = "azure/assert_mirror_relationships.sql"
+    scope = "azure/assert_operational_outcome_scope.sql"
+    assert findings(scope) == []
     warnings = "warn_invoice_headers.sql"
     test_rows = [dict(outcome="matched", invoice_number=f"TEST-{index}",
                       extraction_id=invoice["extractions"][0]["extraction_id"] if index else None)
                  for index, invoice in enumerate(invoices)]
     practice = run(True, test_rows, 20)
     no_link = run(False, [dict(outcome="matched", invoice_number="TEST-0")], 10)
-    publish("runs", [practice, no_link])
+    synthetic = run(False, [dict(test_rows[1], is_test=True)], 10)
+    publish("runs", [practice, no_link, synthetic])
+    assert findings(scope) == []
     assert visible() == (0, 0, 15, 300)
     # A newer test-only revision of the same invoice cannot displace the operational extraction.
     key = str(uuid.uuid4())
@@ -308,6 +314,24 @@ def check_invoice_isolation(cursor, schema, publish, snapshot, invoices, project
         assert visible() == ((1, 2, 16, 302) if record is current else (0, 0, 16, 302))
 
     assert findings(relationships) == []
+    # A non-authoritative projection retains the last two lines for audit.
+    for mode in ("unsupported_template", "incomplete_items"):
+        publish("invoices", live)
+        retained = snapshot(key, 0)
+        retained["extractions"][0].update(item_projection=mode, extracted_info=None)
+        publish("invoices", retained)
+        assert visible() == (0, 0, 16, 302)
+        assert findings(relationships) == []
+    publish("invoices", snapshot(key, 0))
+    assert visible() == (0, 0, 15, 300)
+    assert findings(relationships) == []
+    # Corrupt only the declared count in tempdb to verify both authoritative modes.
+    for count in (0, 2):
+        publish("invoices", snapshot(key, count))
+        cursor.execute(f"update {schema}.invoice_extractions set payload = json_modify(payload, '$.item_count', 1) "
+                       "where extraction_id = ?", key)
+        assert findings(relationships) == [key]
+    publish("invoices", live)
     orphan = run(False, [dict(evidence, extraction_id=str(uuid.uuid4()))], 22)
     cross_scope = run(False, [dict(evidence, superseded_by_run_id=practice["id"])], 23)
     missing = run(False, [dict(evidence, superseded_by_run_id=str(uuid.uuid4()))], 24)

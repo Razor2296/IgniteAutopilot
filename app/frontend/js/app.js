@@ -821,6 +821,12 @@
             }
             const result = await api('decide', runId, data.call_id, approved, reason || '');
             if (result.error) {
+                if (container && data.proposal_release && result.status === 403) {
+                    node.querySelector('.approval-sub').textContent = t('proposal_unchanged');
+                    node.querySelector('.approval-actions').remove();
+                    node.querySelector('.approval-reason')?.remove();
+                    return;
+                }
                 node.querySelectorAll('button[data-ok]').forEach((b) => { b.disabled = false; });
                 toast(result.error);
                 return;
@@ -1283,6 +1289,7 @@
         setTicks(userRow, 'delivered');
         state.threadId = result.thread_id;
         state.run = { id: result.run_id, threadId: result.thread_id, after: 0, waiting: false, userRow, voice };
+        onInput();
         state.phrases = thinkingPhrases(text);
         state.phraseIndex = 0;
         setHeaderAvatar((selectedModel() || {}).id);
@@ -1307,12 +1314,28 @@
             }
             for (const event of result.events || []) {
                 run.after = event.seq + 1;
+                // Older engines can pause a chat for a second vote prompt. Saved proposals
+                // belong in the pending list, even if the user has switched threads.
+                if (event.type === 'approval_required' && event.data?.proposal_release) {
+                    run.votePrompt = event.data.call_id;
+                    continue;
+                }
+                if (event.type === 'approval_resolved' && run.votePrompt && event.data?.call_id === run.votePrompt) {
+                    run.votePrompt = null;
+                    continue;
+                }
                 if (event.type === 'status' && event.data?.model) {
                     run.model = event.data.model;
                     run.fallback = !!event.data.fallback;
                 }
                 if (run.threadId === state.threadId) handleEvent(run, event);
                 else if (event.type === 'assistant_text') state.prefs.unread[run.threadId] = (state.prefs.unread[run.threadId] || 0) + 1;
+            }
+            if (run.votePrompt && result.state === 'waiting_approval') {
+                // Stop only the waiting chat attempt. Never send a decision for the saved proposal.
+                await api('cancel', run.id);
+                state.stepNodes[run.votePrompt]?.remove();
+                break;
             }
             if (['done', 'failed', 'cancelled'].includes(result.state)) break;
         }
@@ -1323,6 +1346,7 @@
             else setTimeout(resumeVoiceLoop, 300);
         }
         state.run = null;
+        onInput();
         state.phrases = [];
         state.toolPhrase = '';
         savePrefs();
@@ -1359,14 +1383,6 @@
             case 'tool_result':
                 state.toolPhrase = '';
                 finishStep(state.stepNodes[data.call_id], data.status, data.output);
-                if (data.pending_decision) {
-                    appendApproval(data.pending_decision.run_id, {
-                        call_id: data.pending_decision.call_id, proposal_release: true,
-                        description: t('proposal_ready'), server_title: 'Autopilot',
-                        summary: [data.proposal_summary, data.process_hash && '#' + data.process_hash].filter(Boolean).join(' · '),
-                        arguments: {}, risk: 'write',
-                    });
-                }
                 showTyping();
                 break;
             case 'error': appendError(data.text); break;

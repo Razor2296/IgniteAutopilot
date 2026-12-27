@@ -1,0 +1,233 @@
+version: 2
+
+models:
+  - name: reconciliation_outcomes
+    description: "Un resultado operativo vigente por entrada de la lista de cruces. Una corrida puede incluir filas idénticas."
+    config:
+      tags: [business]
+      meta:
+        grain: outcome_without_ordinal
+    columns:
+      - name: run_id
+        data_type: uniqueidentifier
+        description: "Identificador de la corrida publicada."
+        config:
+          meta:
+            foreign_key: true
+            referenced_source: mirror.reconciliation_runs
+            referenced_column: run_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: source('mirror', 'reconciliation_runs')
+                field: run_id
+      - name: finished_at
+        data_type: datetimeoffset
+        description: "Fecha y hora de cierre de la corrida."
+      - name: outcome
+        data_type: nvarchar(100)
+        description: "Resultado de conciliación."
+      - name: score
+        data_type: int
+        description: "Puntaje de coincidencia."
+      - name: invoice_number
+        data_type: nvarchar(200)
+        description: "Número de factura."
+      - name: invoice_total
+        data_type: decimal(18,2)
+        description: "Total de la factura."
+      - name: payment_amount
+        data_type: decimal(18,2)
+        description: "Importe del pago relacionado."
+      - name: extraction_id
+        data_type: uniqueidentifier
+        description: "Identificador de la extracción de Ignite API."
+      - name: foundry_status
+        data_type: nvarchar(100)
+        description: "Estado de la revisión de Foundry."
+      - name: foundry_agent
+        data_type: nvarchar(200)
+        description: "Agente de revisión."
+      - name: recommendation
+        data_type: nvarchar(200)
+        description: "Recomendación del agente."
+      - name: confidence
+        data_type: decimal(10,4)
+        description: "Confianza de la recomendación."
+  - name: invoice_projection_status
+    description: "Una fila por extracción con la cantidad esperada de partidas."
+    config:
+      tags: [metadata]
+    columns:
+      - name: extraction_id
+        data_type: uniqueidentifier
+        description: "Identificador de la extracción de Ignite API."
+        config:
+          meta:
+            primary_key: true
+        data_tests: [unique, not_null]
+      - name: template_used
+        data_type: nvarchar(4000)
+        description: "Plantilla de extracción."
+      - name: projection_status
+        data_type: nvarchar(4000)
+        description: "Estado de proyección de las partidas."
+      - name: expected_items
+        data_type: bigint
+        description: "Cantidad de partidas declarada por la extracción."
+  - name: latest_invoices
+    description: "Última extracción con enlace operativo por factura y emisor."
+    config:
+      tags: [business]
+    columns:
+      - name: extraction_id
+        data_type: uniqueidentifier
+        description: "Identificador de la extracción de Ignite API."
+        config:
+          meta:
+            primary_key: true
+        data_tests: [unique, not_null]
+      - name: file_name
+        data_type: nvarchar(4000)
+        description: "Nombre del archivo recibido."
+      - name: processed_at
+        data_type: datetimeoffset(7)
+        description: "Fecha de procesamiento de la extracción."
+      - name: template_used
+        data_type: nvarchar(4000)
+        description: "Plantilla de extracción."
+      - name: invoice_number
+        data_type: nvarchar(max)
+        description: "Número de factura."
+      - name: invoice_date
+        data_type: nvarchar(max)
+        description: "Fecha de emisión."
+      - name: issuer
+        data_type: nvarchar(max)
+        description: "Emisor de factura."
+      - name: issuer_tax_id
+        data_type: nvarchar(max)
+        description: "Identificación fiscal del emisor."
+      - name: recipient
+        data_type: nvarchar(max)
+        description: "Receptor de factura."
+      - name: subtotal
+        data_type: nvarchar(max)
+        description: "Subtotal de la factura."
+      - name: tax_amount
+        data_type: nvarchar(max)
+        description: "Impuesto de factura."
+      - name: invoice_total
+        data_type: nvarchar(max)
+        description: "Total de la factura."
+      - name: currency
+        data_type: nvarchar(max)
+        description: "Moneda de la factura."
+      - name: item_count
+        data_type: int
+        description: "Número de partidas almacenadas."
+      - name: reconciliation_run_id
+        data_type: uniqueidentifier
+        description: "Corrida operativa asociada."
+      - name: reconciled_at
+        data_type: datetimeoffset
+        description: "Fecha de cierre de la conciliación."
+      - name: outcome
+        data_type: nvarchar(100)
+        description: "Resultado de conciliación."
+      - name: score
+        data_type: int
+        description: "Puntaje de coincidencia."
+      - name: payment_amount
+        data_type: decimal(18,2)
+        description: "Importe del pago relacionado."
+      - name: foundry_status
+        data_type: nvarchar(100)
+        description: "Estado de la revisión de Foundry."
+      - name: foundry_agent
+        data_type: nvarchar(200)
+        description: "Agente de revisión."
+      - name: recommendation
+        data_type: nvarchar(200)
+        description: "Recomendación del agente."
+      - name: confidence
+        data_type: decimal(10,4)
+        description: "Confianza de la recomendación."
+  - name: latest_invoice_items
+    description: "Una partida por posición de la última factura operativa."
+    config:
+      tags: [business]
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [extraction_id, item_number]
+    columns:
+      - name: extraction_id
+        data_type: uniqueidentifier
+        description: "Identificador de la extracción de Ignite API."
+        config:
+          meta:
+            primary_key: true
+        data_tests: [not_null]
+      - name: invoice_number
+        data_type: nvarchar(max)
+        description: "Número de factura."
+      - name: invoice_date
+        data_type: nvarchar(max)
+        description: "Fecha de emisión."
+      - name: issuer
+        data_type: nvarchar(max)
+        description: "Emisor de factura."
+      - name: invoice_total
+        data_type: nvarchar(max)
+        description: "Total de la factura."
+      - name: currency
+        data_type: nvarchar(max)
+        description: "Moneda de la factura."
+      - name: outcome
+        data_type: nvarchar(100)
+        description: "Resultado de conciliación."
+      - name: reconciliation_run_id
+        data_type: uniqueidentifier
+        description: "Corrida operativa asociada."
+      - name: file_name
+        data_type: nvarchar(4000)
+        description: "Nombre del archivo recibido."
+      - name: processed_at
+        data_type: datetimeoffset(7)
+        description: "Fecha de procesamiento de la extracción."
+      - name: item_number
+        data_type: bigint
+        description: "Posición de la partida desde uno."
+        config:
+          meta:
+            primary_key: true
+        data_tests: [not_null]
+      - name: Codigo_Item
+        data_type: nvarchar(max)
+        description: "Código de la partida."
+      - name: Descripcion
+        data_type: nvarchar(max)
+        description: "Descripción de la partida."
+      - name: Cantidad
+        data_type: nvarchar(max)
+        description: "Cantidad extraída."
+      - name: Precio_Unitario
+        data_type: nvarchar(max)
+        description: "Precio unitario extraído."
+      - name: Importe_Total
+        data_type: nvarchar(max)
+        description: "Importe de la partida."
+      - name: Subtotal
+        data_type: nvarchar(max)
+        description: "Subtotal extraído."
+      - name: IVA
+        data_type: nvarchar(max)
+        description: "Impuesto extraído."
+      - name: Moneda
+        data_type: nvarchar(max)
+        description: "Moneda indicada en la partida."
+      - name: fields
+        data_type: nvarchar(max)
+        description: "Campos originales de la partida en JSON."

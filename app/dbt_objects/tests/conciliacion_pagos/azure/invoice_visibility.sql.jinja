@@ -1,5 +1,5 @@
 -- Executed only inside a disposable SQL Server schema.
-select (select count(*) from mirror.latest_invoices),
-       (select count(*) from mirror.latest_invoice_items),
-       (select count(distinct extraction_id) from mirror.invoice_extraction_items),
-       (select count(*) from mirror.invoice_extraction_items)
+select (select count(*) from {{ ref('latest_invoices') }}),
+       (select count(*) from {{ ref('latest_invoice_items') }}),
+       (select count(distinct extraction_id) from {{ source('mirror', 'invoice_extraction_items') }}),
+       (select count(*) from {{ source('mirror', 'invoice_extraction_items') }})
