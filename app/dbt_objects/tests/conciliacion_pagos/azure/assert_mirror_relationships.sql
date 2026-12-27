@@ -21,5 +21,6 @@ full join (
     group by extraction_id
 ) i on i.extraction_id = h.extraction_id
 where h.extraction_id is null or i.first_item <> 1 or i.last_item <> i.qty or i.qty <> i.distinct_qty
-   or (json_value(h.payload, '$.item_count') is not null and
+   -- Only these projections replace the stored lines. Other modes retain prior items.
+   or (json_value(h.payload, '$.item_projection') in ('projected_items', 'empty_items') and
        coalesce(try_convert(bigint, json_value(h.payload, '$.item_count')), -1) <> coalesce(i.qty, 0))

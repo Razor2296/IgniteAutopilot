@@ -182,6 +182,22 @@ def test_governance_dictionary_matches_current_diagram():
         assert diagram_keys == keys, name
 
 
+def test_event_delivery_document():
+    """Reject missing and misassigned events while allowing retries and documents without events."""
+    catalog = NeonCatalog(sqlite=True)
+    path = DBT / "tests/conciliacion_pagos/neon/assert_event_delivery_document.sql"
+    query = catalog.env.from_string(path.read_text(encoding="utf-8")).render()
+    documents = catalog.source("ignite_flow", "documents")
+    deliveries = catalog.source("ignite_flow", "event_deliveries")
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute(f"create table {documents} (id text, eventgrid_event_id text)")
+        db.execute(f"create table {deliveries} (event_id text, document_id text)")
+        db.executemany(f"insert into {documents} values (?, ?)",
+                       [("a", "latest"), ("b", "older"), ("c", ""), ("d", "missing")])
+        db.executemany(f"insert into {deliveries} values (?, ?)", [("latest", "a"), ("older", "a")])
+        assert sorted(db.execute(query)) == [("b", "older"), ("d", "missing")]
+
+
 def offline_cases():
     """Select the SQLite-compatible cases explicitly tagged in the native dbt suite."""
     cases = yaml.safe_load((NEON / "unit_tests.yml").read_text(encoding="utf-8"))["unit_tests"]

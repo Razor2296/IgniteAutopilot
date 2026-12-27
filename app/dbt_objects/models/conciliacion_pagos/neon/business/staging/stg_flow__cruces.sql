@@ -24,3 +24,4 @@ select
 from {{ source('ignite_flow', 'reconciliation_matches') }} m
 join {{ source('ignite_flow', 'reconciliation_runs') }} r on r.id = m.run_id
 where not r.es_prueba
+  and coalesce(m.details ->> 'legacy_scope', '') <> 'synthetic_e2e'

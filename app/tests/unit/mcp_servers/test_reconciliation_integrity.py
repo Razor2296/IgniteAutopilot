@@ -308,6 +308,24 @@ def check_invoice_isolation(cursor, schema, publish, snapshot, invoices, project
         assert visible() == ((1, 2, 16, 302) if record is current else (0, 0, 16, 302))
 
     assert findings(relationships) == []
+    # A non-authoritative projection retains the last two lines for audit.
+    for mode in ("unsupported_template", "incomplete_items"):
+        publish("invoices", live)
+        retained = snapshot(key, 0)
+        retained["extractions"][0].update(item_projection=mode, extracted_info=None)
+        publish("invoices", retained)
+        assert visible() == (0, 0, 16, 302)
+        assert findings(relationships) == []
+    publish("invoices", snapshot(key, 0))
+    assert visible() == (0, 0, 15, 300)
+    assert findings(relationships) == []
+    # Corrupt only the declared count in tempdb to verify both authoritative modes.
+    for count in (0, 2):
+        publish("invoices", snapshot(key, count))
+        cursor.execute(f"update {schema}.invoice_extractions set payload = json_modify(payload, '$.item_count', 1) "
+                       "where extraction_id = ?", key)
+        assert findings(relationships) == [key]
+    publish("invoices", live)
     orphan = run(False, [dict(evidence, extraction_id=str(uuid.uuid4()))], 22)
     cross_scope = run(False, [dict(evidence, superseded_by_run_id=practice["id"])], 23)
     missing = run(False, [dict(evidence, superseded_by_run_id=str(uuid.uuid4()))], 24)

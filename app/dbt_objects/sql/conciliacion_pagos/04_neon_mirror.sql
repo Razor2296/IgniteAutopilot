@@ -35,13 +35,14 @@ CROSS APPLY OPENJSON(r.outcomes) WITH (
     invoice_total decimal(18, 2),
     payment_amount decimal(18, 2),
     extraction_id uniqueidentifier,
+    is_test bit,
     foundry_status nvarchar(100) '$.foundry.status',
     foundry_agent nvarchar(200) '$.foundry.agent',
     recommendation nvarchar(200) '$.foundry.recommendation',
     confidence decimal(10, 4) '$.foundry.confidence',
     superseded_by_run_id uniqueidentifier
 ) AS o
-WHERE r.is_test = 0 AND o.superseded_by_run_id IS NULL;
+WHERE r.is_test = 0 AND ISNULL(o.is_test, 0) = 0 AND o.superseded_by_run_id IS NULL;
 GO
 
 CREATE OR ALTER VIEW mirror.invoice_projection_status AS

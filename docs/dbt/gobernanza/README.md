@@ -71,6 +71,32 @@ dbt test --target azure_mirror --select tag:invoice_integrity
 4. Antes de reducir copias, demostrar que se pueden reconstruir campos, orden, precisión, moneda, correcciones e historial. Para extracciones alternativas sin original de Ignite, conservar la evidencia local y dejar pendiente la publicación del detalle.
 5. Definir con cada responsable los plazos de conservación, consumidores, permisos y excepciones. No hay autorización para retirar campos, mover filas o ampliar permisos en esta fase.
 
+## Clasificación histórica de las pruebas E2E
+
+La operación dbt `clasificar_e2e_historico` se aplicó el 26 de diciembre de 2026.
+No forma parte del despliegue habitual. Por defecto revierte la transacción.
+Cada destino confirma por separado solo con `--args '{apply: true}'`.
+
+En Neon se marcaron cuatro corridas completas con `es_prueba`. En otras dos
+se conservaron los documentos ajenos a las pruebas y se marcaron ocho cruces
+con `details.legacy_scope = synthetic_e2e`. El resumen histórico conserva los
+contadores originales de las corridas mixtas. El resumen vigente usa los
+cruces operativos. La exportación incluye `is_test` en cada resultado sintético
+de las corridas mixtas. Solo una de estas corridas estaba en Azure SQL.
+Sus cinco resultados permanecen en auditoría y uno queda visible en operación.
+
+Las cuatro corridas completas conservan el texto original en la propiedad JSON
+`legacy_summary`. La reparación puntual `normalizar_resumen_e2e` verificó las
+huellas de los textos originales y restauró la definición de la función de
+aprobación dentro de la misma transacción. La operación de clasificación ya
+incluye la conversión para las instalaciones que parten del estado inicial.
+
+El control `legacy_source_pair` compara las dos fuentes, la factura, la referencia
+de pago y el importe. Exige al menos un documento de factura y un cruce sin
+ambas identidades. Las lecturas repetidas del ERP sin documento no bastan.
+Para verificar la separación, ejecutar los controles con la etiqueta
+`invoice_integrity` en ambos destinos y `duplicate_monitor` en Neon.
+
 ## Criterios para autorizar un cambio posterior
 
 | Prueba | Evidencia exigida |
