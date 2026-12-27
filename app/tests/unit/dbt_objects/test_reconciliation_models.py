@@ -29,7 +29,7 @@ def test_data_dictionary(folder):
     sources = yaml.safe_load((root / "sources.yml").read_text(encoding="utf-8"))["sources"]
     seed_dir = SEEDS if folder == "erp" else SEEDS / folder
     properties = root / "metadata/seed_properties.yml" if folder == "erp" else seed_dir / "schema.yml"
-    seeds = yaml.safe_load(properties.read_text(encoding="utf-8"))["seeds"]
+    seeds = [] if folder == "azure_mirror" else yaml.safe_load(properties.read_text(encoding="utf-8"))["seeds"]
     tables = [table for source in sources for table in source["tables"]]
     for item in sources + models + tables + seeds:
         assert isinstance(item.get("description"), str) and item["description"].strip(), item["name"]
@@ -53,7 +53,7 @@ def test_dictionary_relationships(folder):
     root = MODELS / folder
     properties = root / "metadata/seed_properties.yml" if folder == "erp" else SEEDS / folder / "schema.yml"
     models = yaml.safe_load((root / "schema.yml").read_text(encoding="utf-8"))["models"]
-    seeds = yaml.safe_load(properties.read_text(encoding="utf-8"))["seeds"]
+    seeds = [] if folder == "azure_mirror" else yaml.safe_load(properties.read_text(encoding="utf-8"))["seeds"]
     sources = yaml.safe_load((root / "sources.yml").read_text(encoding="utf-8"))["sources"]
     catalog = {obj["name"]: obj for obj in models + seeds if obj["name"] != request_model().stem}
     catalog.update({f"{src['name']}.{table['name']}": table for src in sources for table in src["tables"]})
@@ -81,7 +81,11 @@ def test_dictionary_relationships(folder):
             if columns[field]["data_type"] == "uuid" and col["data_type"] == "text":
                 field = f"cast({field} as text)"
             assert checks == [{"to": target, "field": field}], (name, col["name"])
-        assert keys, name
+        # The legacy outcome view omits the JSON ordinal, so even identical rows are valid.
+        if obj.get("config", {}).get("meta", {}).get("grain") == "outcome_without_ordinal":
+            assert not keys and folder == "azure_mirror"
+        else:
+            assert keys, name
 
 
 @pytest.mark.parametrize("folder", TARGET_FOLDERS)
@@ -155,7 +159,10 @@ def test_governance_dictionary_matches_current_diagram():
         sources = yaml.safe_load((MODELS / folder / "sources.yml").read_text(encoding="utf-8"))["sources"]
         for source in sources:
             for table in source["tables"]:
-                name = f"{source['schema']}.{table.get('identifier', table['name'])}"
+                schema = source["schema"]
+                if schema == "{{ target.schema }}":
+                    schema = yaml.safe_load((DBT / "profiles.yml").read_text(encoding="utf-8"))["ignite_dbt"]["outputs"][folder]["schema"]
+                name = f"{schema}.{table.get('identifier', table['name'])}"
                 if name in entities or folder == "erp" or "governance" in table.get("config", {}).get("meta", {}):
                     governed[name] = table
     catalog = NeonCatalog()

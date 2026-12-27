@@ -38,6 +38,18 @@ def data_block(language: str) -> str:
     return data.split(f"        {language}: {{", 1)[1].split("\n        },\n", 1)[0]
 
 
+def test_pending_proposals_stay_out_of_the_chat():
+    """Only the on-demand proposal list can display vote cards and reasons."""
+    poll = APP_JS.split("async function pollRun(run)", 1)[1].split("function handleEvent", 1)[0]
+    assert "event.data?.proposal_release" in poll
+    assert "api('cancel', run.id)" in poll and "api('decide'" not in poll
+    assert "state.run = null;\n        onInput();" in poll
+    results = APP_JS.split("case 'tool_result':", 1)[1].split("case 'error':", 1)[0]
+    assert "appendApproval" not in results
+    assert "appendApproval(proposal.run_id" in APP_JS
+    assert "if (container && data.proposal_release && result.status === 403)" in APP_JS
+
+
 def test_strings_exist_in_both_languages():
     """English and Spanish define exactly the same keys."""
     en, es = string_keys("en"), string_keys("es")

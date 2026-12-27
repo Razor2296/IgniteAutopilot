@@ -21,6 +21,13 @@ sql/<caso>/                      base scripts, examples and ready-to-run queries
 
 ## conciliacion_pagos — payment reconciliation
 
+Use `source()` for physical tables and `ref()` for dbt models and seeds in models,
+tests and operations. Configure source identifiers in the target's `sources.yml`.
+Keep model aliases aligned with `schema.yml`. SQL Server operations use
+`.include(database=false)` for local DDL and foreign keys. Procedures and
+functions take their schema from the corresponding source. Standalone SQL
+scripts retain literal names so they can still run directly in SSMS.
+
 Each target groups inputs by purpose. The existing `intermediate/` and `marts/` paths stay stable for consumers that read SQL files directly. Use tags to select by purpose across all layers.
 
 | Target | `business/` | `metadata/` |
@@ -176,11 +183,11 @@ describe qué representa una fila. Cada columna incluye su nombre técnico,
 tipo de dato y significado. Las pruebas de datos documentan las restricciones
 de unicidad, valores permitidos y relaciones cuando corresponden.
 
-| Entidad | ERP | Neon |
-|---|---|---|
-| Tablas de origen | [sources.yml](models/conciliacion_pagos/erp/sources.yml) | [sources.yml](models/conciliacion_pagos/neon/sources.yml) |
-| Vistas | [schema.yml](models/conciliacion_pagos/erp/schema.yml) | [schema.yml](models/conciliacion_pagos/neon/schema.yml) |
-| Datos de referencia y pruebas | [seed_properties.yml](models/conciliacion_pagos/erp/metadata/seed_properties.yml) | [schema.yml](seeds/conciliacion_pagos/neon/schema.yml) |
+| Entidad | ERP | Neon | Azure SQL |
+|---|---|---|---|
+| Tablas de origen | [sources.yml](models/conciliacion_pagos/erp/sources.yml) | [sources.yml](models/conciliacion_pagos/neon/sources.yml) | [sources.yml](models/conciliacion_pagos/azure_mirror/sources.yml) |
+| Vistas | [schema.yml](models/conciliacion_pagos/erp/schema.yml) | [schema.yml](models/conciliacion_pagos/neon/schema.yml) | [schema.yml](models/conciliacion_pagos/azure_mirror/schema.yml) |
+| Datos de referencia y pruebas | [seed_properties.yml](models/conciliacion_pagos/erp/metadata/seed_properties.yml) | [schema.yml](seeds/conciliacion_pagos/neon/schema.yml) | [unit_tests.yml](models/conciliacion_pagos/azure_mirror/unit_tests.yml) |
 
 Cada modelo SQL declara su materialización y su alias en `config()`. Las vistas
 conservan el nombre del modelo. Si se cambia un alias, hay que actualizar
@@ -270,8 +277,15 @@ row, keyed by extraction ID and source item number. It exposes the template
 fields as columns and keeps their original text representations.
 `mirror.latest_invoices` requires an explicit extraction ID in an active operational outcome
 before selecting the latest version per supplier invoice,
-and `mirror.latest_invoice_items` lists that invoice's own line items. Apply
-`sql/conciliacion_pagos/04_neon_mirror.sql` to create those views, then query
+and `mirror.latest_invoice_items` lists that invoice's own line items.
+The publisher maintains the two extraction tables. For a new database, use
+`sql/conciliacion_pagos/04_neon_mirror.sql` for the initial run table and
+standalone views after the extraction tables exist. Once all three sources are
+available, use `dbt build --profiles-dir . --target azure_mirror` with an
+authorized deployment identity to maintain all four views. The runtime
+publisher continues to use `run-operation` and needs no view deployment rights.
+The outcomes view preserves duplicate JSON entries and exposes no ordinal,
+so its test compares per-run counts instead of assuming a unique run ID. Query
 them with `sql/conciliacion_pagos/08_azure_mirror_consultas.sql`. The
 [historical recovery guide](../../docs/dbt/gobernanza/README.md) covers missing links. The
 publisher upserts by extraction ID, verifies the Azure snapshot before committing,

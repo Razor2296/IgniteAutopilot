@@ -1,0 +1,74 @@
+version: 2
+
+unit_tests:
+  - name: keep_only_active_operational_outcomes
+    model: reconciliation_outcomes
+    given:
+      - input: source('mirror', 'reconciliation_runs')
+        format: sql
+        rows: |
+          select 1 run_id, 10 finished_at, 0 is_test,
+            N'[{"outcome":"matched"},{"outcome":"review","is_test":true},{"outcome":"pending","superseded_by_run_id":"00000000-0000-0000-0000-000000000002"}]' outcomes
+          union all select 2, 11, 1, N'[{"outcome":"matched"}]'
+    expect:
+      rows:
+        - {run_id: 1, outcome: matched}
+
+  - name: distinguish_legacy_and_empty_projections
+    model: invoice_projection_status
+    given:
+      - input: source('mirror', 'invoice_extractions')
+        format: sql
+        rows: |
+          select 1 extraction_id, N'Invoice' template_used, N'{}' payload
+          union all select 2, N'Invoice', N'{"item_projection":"empty_items","item_count":0}'
+    expect:
+      rows:
+        - {extraction_id: 1, projection_status: legacy, expected_items: null}
+        - {extraction_id: 2, projection_status: empty_items, expected_items: 0}
+
+  - name: rank_only_invoices_with_active_links
+    model: latest_invoices
+    given:
+      - input: source('mirror', 'invoice_extractions')
+        format: sql
+        rows: |
+          select id extraction_id, id processed_at, N'invoice.pdf' file_name,
+                 N'Invoice' template_used, N'{}' payload
+          from (values (1),(2),(3)) e(id)
+      - input: source('mirror', 'invoice_extraction_items')
+        format: sql
+        rows: |
+          select id extraction_id, N'A1' Numero_Factura, N'Supplier' Emisor,
+                 N'' Fecha_Factura, N'' RFC_Emisor, N'' Receptor, N'' Subtotal,
+                 N'' IVA, N'12' Total_Factura, N'PEN' Moneda
+          from (values (1),(2),(3)) i(id)
+      - input: ref('reconciliation_outcomes')
+        format: sql
+        rows: |
+          select id extraction_id, rid run_id, rid finished_at, N'matched' outcome, 90 score,
+                 12 payment_amount, N'' foundry_status, N'' foundry_agent, N'' recommendation, 1 confidence
+          from (values (1,10),(2,11),(2,12)) o(id,rid)
+    expect:
+      rows:
+        - {extraction_id: 2, reconciliation_run_id: 12, item_count: 1}
+
+  - name: return_only_lines_for_selected_extraction
+    model: latest_invoice_items
+    given:
+      - input: ref('latest_invoices')
+        format: sql
+        rows: |
+          select 1 extraction_id, N'A1' invoice_number, N'' invoice_date, N'Supplier' issuer,
+                 N'12' invoice_total, N'PEN' currency, N'matched' outcome, 12 reconciliation_run_id,
+                 N'invoice.pdf' file_name, 10 processed_at
+      - input: source('mirror', 'invoice_extraction_items')
+        format: sql
+        rows: |
+          select id extraction_id, pos item_number, N'' Codigo_Item, N'' Descripcion, N'' Cantidad,
+                 N'' Precio_Unitario, N'' Importe_Total, N'' Subtotal, N'' IVA, N'PEN' Moneda, N'{}' fields
+          from (values (1,1),(1,2),(2,1)) i(id,pos)
+    expect:
+      rows:
+        - {extraction_id: 1, item_number: 1}
+        - {extraction_id: 1, item_number: 2}

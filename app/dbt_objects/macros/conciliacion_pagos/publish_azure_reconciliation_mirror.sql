@@ -6,47 +6,48 @@
 {%- endmacro %}
 
 {% macro azure_invoice_extractions_sql() %}
-IF OBJECT_ID(N'mirror.invoice_extractions', N'U') IS NULL
-    CREATE TABLE mirror.invoice_extractions (
+{% set headers = source('mirror', 'invoice_extractions').include(database=false) %}
+IF OBJECT_ID(N'{{ headers }}', N'U') IS NULL
+    CREATE TABLE {{ headers }} (
         extraction_id uniqueidentifier NOT NULL PRIMARY KEY,
         payload nvarchar(max) NOT NULL CHECK (ISJSON(payload) = 1)
     );
 
-IF COL_LENGTH(N'mirror.invoice_extractions', N'file_name') IS NULL
-    ALTER TABLE mirror.invoice_extractions ADD file_name AS (JSON_VALUE(payload, '$.file_name'));
+IF COL_LENGTH(N'{{ headers }}', N'file_name') IS NULL
+    ALTER TABLE {{ headers }} ADD file_name AS (JSON_VALUE(payload, '$.file_name'));
 
-IF COL_LENGTH(N'mirror.invoice_extractions', N'processed_at') IS NULL
-    ALTER TABLE mirror.invoice_extractions ADD processed_at AS (TRY_CONVERT(datetimeoffset(7), JSON_VALUE(payload, '$.processed_at')));
+IF COL_LENGTH(N'{{ headers }}', N'processed_at') IS NULL
+    ALTER TABLE {{ headers }} ADD processed_at AS (TRY_CONVERT(datetimeoffset(7), JSON_VALUE(payload, '$.processed_at')));
 
-IF COL_LENGTH(N'mirror.invoice_extractions', N'template_used') IS NULL
-    ALTER TABLE mirror.invoice_extractions ADD template_used AS (JSON_VALUE(payload, '$.template_used'));
+IF COL_LENGTH(N'{{ headers }}', N'template_used') IS NULL
+    ALTER TABLE {{ headers }} ADD template_used AS (JSON_VALUE(payload, '$.template_used'));
 
-IF COL_LENGTH(N'mirror.invoice_extractions', N'file_type') IS NULL
-    ALTER TABLE mirror.invoice_extractions ADD file_type AS (JSON_VALUE(payload, '$.file_type'));
+IF COL_LENGTH(N'{{ headers }}', N'file_type') IS NULL
+    ALTER TABLE {{ headers }} ADD file_type AS (JSON_VALUE(payload, '$.file_type'));
 
-IF COL_LENGTH(N'mirror.invoice_extractions', N'file_size_bytes') IS NULL
-    ALTER TABLE mirror.invoice_extractions ADD file_size_bytes AS (TRY_CONVERT(bigint, JSON_VALUE(payload, '$.file_size_bytes')));
+IF COL_LENGTH(N'{{ headers }}', N'file_size_bytes') IS NULL
+    ALTER TABLE {{ headers }} ADD file_size_bytes AS (TRY_CONVERT(bigint, JSON_VALUE(payload, '$.file_size_bytes')));
 
-IF COL_LENGTH(N'mirror.invoice_extractions', N'llm_provider') IS NULL
-    ALTER TABLE mirror.invoice_extractions ADD llm_provider AS (JSON_VALUE(payload, '$.llm_provider'));
+IF COL_LENGTH(N'{{ headers }}', N'llm_provider') IS NULL
+    ALTER TABLE {{ headers }} ADD llm_provider AS (JSON_VALUE(payload, '$.llm_provider'));
 
-IF COL_LENGTH(N'mirror.invoice_extractions', N'model_used') IS NULL
-    ALTER TABLE mirror.invoice_extractions ADD model_used AS (JSON_VALUE(payload, '$.model_used'));
+IF COL_LENGTH(N'{{ headers }}', N'model_used') IS NULL
+    ALTER TABLE {{ headers }} ADD model_used AS (JSON_VALUE(payload, '$.model_used'));
 
-IF COL_LENGTH(N'mirror.invoice_extractions', N'duration_seconds') IS NULL
-    ALTER TABLE mirror.invoice_extractions ADD duration_seconds AS (TRY_CONVERT(decimal(18, 3), JSON_VALUE(payload, '$.duration_seconds')));
+IF COL_LENGTH(N'{{ headers }}', N'duration_seconds') IS NULL
+    ALTER TABLE {{ headers }} ADD duration_seconds AS (TRY_CONVERT(decimal(18, 3), JSON_VALUE(payload, '$.duration_seconds')));
 
-IF COL_LENGTH(N'mirror.invoice_extractions', N'prompt_tokens') IS NULL
-    ALTER TABLE mirror.invoice_extractions ADD prompt_tokens AS (TRY_CONVERT(int, JSON_VALUE(payload, '$.prompt_tokens')));
+IF COL_LENGTH(N'{{ headers }}', N'prompt_tokens') IS NULL
+    ALTER TABLE {{ headers }} ADD prompt_tokens AS (TRY_CONVERT(int, JSON_VALUE(payload, '$.prompt_tokens')));
 
-IF COL_LENGTH(N'mirror.invoice_extractions', N'completion_tokens') IS NULL
-    ALTER TABLE mirror.invoice_extractions ADD completion_tokens AS (TRY_CONVERT(int, JSON_VALUE(payload, '$.completion_tokens')));
+IF COL_LENGTH(N'{{ headers }}', N'completion_tokens') IS NULL
+    ALTER TABLE {{ headers }} ADD completion_tokens AS (TRY_CONVERT(int, JSON_VALUE(payload, '$.completion_tokens')));
 
-IF COL_LENGTH(N'mirror.invoice_extractions', N'total_tokens') IS NULL
-    ALTER TABLE mirror.invoice_extractions ADD total_tokens AS (TRY_CONVERT(int, JSON_VALUE(payload, '$.total_tokens')));
+IF COL_LENGTH(N'{{ headers }}', N'total_tokens') IS NULL
+    ALTER TABLE {{ headers }} ADD total_tokens AS (TRY_CONVERT(int, JSON_VALUE(payload, '$.total_tokens')));
 
-IF COL_LENGTH(N'mirror.invoice_extractions', N'extracted_info') IS NULL
-    ALTER TABLE mirror.invoice_extractions ADD extracted_info AS (JSON_QUERY(payload, '$.extracted_info'));
+IF COL_LENGTH(N'{{ headers }}', N'extracted_info') IS NULL
+    ALTER TABLE {{ headers }} ADD extracted_info AS (JSON_QUERY(payload, '$.extracted_info'));
 
 
 
@@ -60,7 +61,7 @@ INSERT INTO @source (extraction_id, payload)
 SELECT JSON_VALUE(j.value, '$.extraction_id'), j.value
 FROM OPENJSON(@payloads) AS j;
 
-MERGE mirror.invoice_extractions WITH (HOLDLOCK) AS target
+MERGE {{ headers }} WITH (HOLDLOCK) AS target
 USING @source AS source ON target.extraction_id = source.extraction_id
 WHEN MATCHED AND target.payload COLLATE Latin1_General_100_BIN2
     <> source.payload COLLATE Latin1_General_100_BIN2 THEN
@@ -70,7 +71,7 @@ WHEN NOT MATCHED BY TARGET THEN
 
 IF EXISTS (
     SELECT 1 FROM @source AS source
-    LEFT JOIN mirror.invoice_extractions AS target ON target.extraction_id = source.extraction_id
+    LEFT JOIN {{ headers }} AS target ON target.extraction_id = source.extraction_id
     WHERE target.extraction_id IS NULL OR target.payload COLLATE Latin1_General_100_BIN2
         <> source.payload COLLATE Latin1_General_100_BIN2
 )
@@ -78,8 +79,10 @@ IF EXISTS (
 {% endmacro %}
 
 {% macro azure_invoice_items_sql() %}
-IF OBJECT_ID(N'mirror.invoice_extraction_items', N'U') IS NULL
-    CREATE TABLE mirror.invoice_extraction_items (
+{% set headers = source('mirror', 'invoice_extractions').include(database=false) %}
+{% set items = source('mirror', 'invoice_extraction_items').include(database=false) %}
+IF OBJECT_ID(N'{{ items }}', N'U') IS NULL
+    CREATE TABLE {{ items }} (
         extraction_id uniqueidentifier NOT NULL,
         item_number bigint NOT NULL,
         Codigo_Item nvarchar(max) NULL,
@@ -99,7 +102,7 @@ IF OBJECT_ID(N'mirror.invoice_extraction_items', N'U') IS NULL
         fields nvarchar(max) NOT NULL CHECK (ISJSON(fields) = 1),
         CONSTRAINT PK_invoice_extraction_items PRIMARY KEY (extraction_id, item_number),
         CONSTRAINT FK_invoice_extraction_items_extraction FOREIGN KEY (extraction_id)
-            REFERENCES mirror.invoice_extractions (extraction_id)
+            REFERENCES {{ headers }} (extraction_id)
     );
 
 
@@ -156,7 +159,7 @@ IF @payloads IS NULL OR LEFT(LTRIM(@payloads), 1) <> N'['
    )
     THROW 50004, 'Incomplete or inconsistent invoice item snapshot.', 1;
 
-MERGE mirror.invoice_extraction_items WITH (HOLDLOCK) AS target
+MERGE {{ items }} WITH (HOLDLOCK) AS target
 USING #invoice_extraction_item_source AS source
     ON target.extraction_id = source.extraction_id AND target.item_number = source.item_number
 WHEN MATCHED AND target.fields COLLATE Latin1_General_100_BIN2
@@ -186,7 +189,7 @@ WHEN NOT MATCHED BY TARGET THEN
 -- A real shrink still requires DELETE and rolls back the transaction if denied.
 SELECT old_item.extraction_id, old_item.item_number
 INTO #obsolete_invoice_items
-FROM mirror.invoice_extraction_items AS old_item WITH (UPDLOCK, HOLDLOCK)
+FROM {{ items }} AS old_item WITH (UPDLOCK, HOLDLOCK)
 JOIN @source AS s ON s.extraction_id = old_item.extraction_id
 WHERE JSON_VALUE(s.payload, '$.item_projection') IN (N'projected_items', N'empty_items')
   AND NOT EXISTS (
@@ -196,13 +199,13 @@ WHERE JSON_VALUE(s.payload, '$.item_projection') IN (N'projected_items', N'empty
 
 IF EXISTS (SELECT 1 FROM #obsolete_invoice_items)
     DELETE old_item
-    FROM mirror.invoice_extraction_items AS old_item
+    FROM {{ items }} AS old_item
     JOIN #obsolete_invoice_items AS obsolete
       ON obsolete.extraction_id = old_item.extraction_id AND obsolete.item_number = old_item.item_number;
 
 IF EXISTS (
     SELECT 1 FROM #invoice_extraction_item_source AS source
-    LEFT JOIN mirror.invoice_extraction_items AS target
+    LEFT JOIN {{ items }} AS target
         ON target.extraction_id = source.extraction_id AND target.item_number = source.item_number
     WHERE target.extraction_id IS NULL OR target.fields COLLATE Latin1_General_100_BIN2
         <> source.fields COLLATE Latin1_General_100_BIN2
@@ -226,6 +229,7 @@ IF EXISTS (
       COMMIT TRANSACTION;
     {% endcall %}
   {% elif stage == 'runs' %}
+    {% set runs = source('mirror', 'reconciliation_runs').include(database=false) %}
     {% call statement('publish_runs', auto_begin=False) %}
       SET XACT_ABORT ON;
       BEGIN TRANSACTION;
@@ -242,7 +246,7 @@ IF EXISTS (
         is_test bit '$.is_test',
         mirror_version bigint '$.mirror_version'
       );
-      MERGE mirror.reconciliation_runs WITH (HOLDLOCK) AS target
+      MERGE {{ runs }} WITH (HOLDLOCK) AS target
       USING #reconciliation_mirror_source AS source ON target.run_id = source.run_id
       WHEN MATCHED AND target.is_test = source.is_test AND target.mirror_version <= source.mirror_version THEN
         UPDATE SET outcomes = source.outcomes, mirror_version = source.mirror_version,
@@ -254,7 +258,7 @@ IF EXISTS (
                 source.unidentified, source.outcomes, source.is_test, source.mirror_version);
       IF EXISTS (
         SELECT 1 FROM #reconciliation_mirror_source AS source
-        LEFT JOIN mirror.reconciliation_runs AS target ON target.run_id = source.run_id
+        LEFT JOIN {{ runs }} AS target ON target.run_id = source.run_id
         WHERE target.run_id IS NULL OR target.is_test <> source.is_test
           OR target.mirror_version <> source.mirror_version OR target.matched <> source.matched
           OR target.review <> source.review OR target.pending <> source.pending

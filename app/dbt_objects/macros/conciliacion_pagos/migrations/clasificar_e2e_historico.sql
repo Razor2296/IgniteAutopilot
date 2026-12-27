@@ -25,30 +25,30 @@
                 ('d99d8bce-bd83-4cbf-932a-bf4b856079e5','04162d391055fa9b3bb7bae56985be55','221adfb6-720a-47ad-982f-c2af82e62b88'),
                 ('9b8c8b26-c8b7-4d15-975e-c7488b6b7c93','9a170f99a6499312449f5b19ca18debe','df056268-29f1-4d8f-835a-5228165d8b6c')
             ) t(run_id, fingerprint, keep_id) order by run_id loop
-                perform 1 from ignite_flow.reconciliation_runs r
+                perform 1 from {{ source('ignite_flow', 'reconciliation_runs') }} r
                 where r.id=item.run_id and r.status='done' and r.product='autopilot'
                   and r.report_ready and not r.azure_mirror_pending and r.mirror_version=0
                   and r.approval_log is null and r.owner_proposal is null
                   and (not r.es_prueba or item.keep_id is null) for update;
                 if not found then raise exception 'Run changed: %', item.run_id; end if;
-                perform 1 from ignite_flow.reconciliation_matches m where m.run_id=item.run_id for update;
+                perform 1 from {{ source('ignite_flow', 'reconciliation_matches') }} m where m.run_id=item.run_id for update;
                 select md5(string_agg(
                     case when item.keep_id is not null and m.id<>item.keep_id and m.details->>'legacy_scope'='synthetic_e2e'
                          then jsonb_set(to_jsonb(m),'{details}',m.details - 'legacy_scope')
                          else to_jsonb(m) end::text, ',' order by m.id))
-                into actual from ignite_flow.reconciliation_matches m where m.run_id=item.run_id;
+                into actual from {{ source('ignite_flow', 'reconciliation_matches') }} m where m.run_id=item.run_id;
                 if actual is distinct from item.fingerprint or exists (
-                    select 1 from ignite_flow.reconciliation_matches where superseded_by_run_id=item.run_id
+                    select 1 from {{ source('ignite_flow', 'reconciliation_matches') }} where superseded_by_run_id=item.run_id
                 ) then raise exception 'Match evidence changed: %', item.run_id; end if;
                 if item.keep_id is null then
-                    update ignite_flow.reconciliation_runs
+                    update {{ source('ignite_flow', 'reconciliation_runs') }}
                     set es_prueba=true, summary=jsonb_build_object('legacy_summary',summary)::text
                     where id=item.run_id and not es_prueba and summary like 'Reconciliation%';
-                    perform 1 from ignite_flow.reconciliation_runs
+                    perform 1 from {{ source('ignite_flow', 'reconciliation_runs') }}
                     where id=item.run_id and es_prueba and summary::jsonb ? 'legacy_summary';
                     if not found then raise exception 'Unexpected summary: %', item.run_id; end if;
                 else
-                    update ignite_flow.reconciliation_matches
+                    update {{ source('ignite_flow', 'reconciliation_matches') }}
                     set details=details || '{"legacy_scope":"synthetic_e2e"}'::jsonb
                     where run_id=item.run_id and id<>item.keep_id and not (details ? 'legacy_scope');
                 end if;

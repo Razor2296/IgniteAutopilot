@@ -267,9 +267,10 @@ class AgentRunner:
         if request._from_mcp or self.owner_resolver is None:
             return ""
         aliases = await asyncio.to_thread(approval_aliases)
-        reviewer = mentioned_reviewer(request.text, aliases) or str(thread.get("reviewer") or "")
-        if not reviewer and not REVIEWER_CHAT.search(request.text):
+        mentioned = mentioned_reviewer(request.text, aliases)
+        if not mentioned and not REVIEWER_CHAT.search(request.text):
             return ""
+        reviewer = mentioned or str(thread.get("reviewer") or "")
         if not reviewer:
             return "\n\nAsk which enrolled user is reviewing before discussing a reconciliation decision."
         try:

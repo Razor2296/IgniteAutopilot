@@ -1,0 +1,185 @@
+version: 2
+
+sources:
+  - name: mirror
+    description: "Instantáneas de conciliación publicadas en Azure SQL."
+    schema: "{{ target.schema }}"
+    tables:
+      - name: reconciliation_runs
+        description: "Una instantánea de auditoría por corrida, incluidas las pruebas."
+        config:
+          meta:
+            governance:
+              owner: Autopilot
+              role: publicacion
+              grain: [run_id]
+              scope: mixto
+        columns:
+          - name: run_id
+            data_type: uniqueidentifier
+            description: "Identificador de la corrida publicada."
+            config:
+              meta:
+                primary_key: true
+            data_tests: [unique, not_null]
+          - name: finished_at
+            data_type: datetimeoffset
+            description: "Fecha y hora de cierre de la corrida."
+          - name: matched
+            data_type: int
+            description: "Número de cruces confirmados."
+          - name: review
+            data_type: int
+            description: "Cruces pendientes de revisión."
+          - name: pending
+            data_type: int
+            description: "Pagos pendientes."
+          - name: unidentified
+            data_type: int
+            description: "Pagos sin identificar."
+          - name: outcomes
+            data_type: nvarchar(max)
+            description: "Resultados ordenados en JSON, incluidos los de auditoría."
+          - name: is_test
+            data_type: bit
+            description: "Indica una corrida de prueba."
+          - name: mirror_version
+            data_type: bigint
+            description: "Versión de la publicación."
+      - name: invoice_extractions
+        description: "Una cabecera por extracción, sin filtro operativo."
+        config:
+          meta:
+            governance:
+              owner: Autopilot
+              role: extraccion
+              grain: [extraction_id]
+              scope: sin_clasificar
+        columns:
+          - name: extraction_id
+            data_type: uniqueidentifier
+            description: "Identificador de la extracción de Ignite API."
+            config:
+              meta:
+                primary_key: true
+            data_tests: [unique, not_null]
+          - name: payload
+            data_type: nvarchar(max)
+            description: "Instantánea JSON de la extracción."
+          - name: file_name
+            data_type: nvarchar(4000)
+            description: "Nombre del archivo recibido."
+          - name: processed_at
+            data_type: datetimeoffset(7)
+            description: "Fecha de procesamiento de la extracción."
+          - name: template_used
+            data_type: nvarchar(4000)
+            description: "Plantilla de extracción."
+          - name: file_type
+            data_type: nvarchar(4000)
+            description: "Tipo de archivo."
+          - name: file_size_bytes
+            data_type: bigint
+            description: "Tamaño del archivo en bytes."
+          - name: llm_provider
+            data_type: nvarchar(4000)
+            description: "Proveedor del modelo de extracción."
+          - name: model_used
+            data_type: nvarchar(4000)
+            description: "Modelo empleado."
+          - name: duration_seconds
+            data_type: decimal(18,3)
+            description: "Tiempo de procesamiento en segundos."
+          - name: prompt_tokens
+            data_type: int
+            description: "Tokens de entrada."
+          - name: completion_tokens
+            data_type: int
+            description: "Tokens de salida."
+          - name: total_tokens
+            data_type: int
+            description: "Total de tokens consumidos."
+          - name: extracted_info
+            data_type: nvarchar(max)
+            description: "Contenido extraído en JSON."
+      - name: invoice_extraction_items
+        description: "Una partida original por extracción y posición."
+        config:
+          meta:
+            governance:
+              owner: Autopilot
+              role: extraccion
+              grain: [extraction_id, item_number]
+              scope: sin_clasificar
+        data_tests:
+          - unique_combination:
+              arguments:
+                columns: [extraction_id, item_number]
+        columns:
+          - name: extraction_id
+            data_type: uniqueidentifier
+            description: "Identificador de la extracción de Ignite API."
+            config:
+              meta:
+                primary_key: true
+                foreign_key: true
+                referenced_source: mirror.invoice_extractions
+                referenced_column: extraction_id
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('mirror', 'invoice_extractions')
+                    field: extraction_id
+          - name: item_number
+            data_type: bigint
+            description: "Posición de la partida desde uno."
+            config:
+              meta:
+                primary_key: true
+            data_tests: [not_null]
+          - name: Codigo_Item
+            data_type: nvarchar(max)
+            description: "Código de la partida."
+          - name: Descripcion
+            data_type: nvarchar(max)
+            description: "Descripción de la partida."
+          - name: Cantidad
+            data_type: nvarchar(max)
+            description: "Cantidad extraída."
+          - name: Precio_Unitario
+            data_type: nvarchar(max)
+            description: "Precio unitario extraído."
+          - name: Importe_Total
+            data_type: nvarchar(max)
+            description: "Importe de la partida."
+          - name: Numero_Factura
+            data_type: nvarchar(max)
+            description: "Número de factura en la partida."
+          - name: Fecha_Factura
+            data_type: nvarchar(max)
+            description: "Fecha de factura en la partida."
+          - name: Emisor
+            data_type: nvarchar(max)
+            description: "Emisor indicado en la partida."
+          - name: Receptor
+            data_type: nvarchar(max)
+            description: "Receptor indicado en la partida."
+          - name: RFC_Emisor
+            data_type: nvarchar(max)
+            description: "Identificación fiscal del emisor."
+          - name: Subtotal
+            data_type: nvarchar(max)
+            description: "Subtotal extraído."
+          - name: IVA
+            data_type: nvarchar(max)
+            description: "Impuesto extraído."
+          - name: Total_Factura
+            data_type: nvarchar(max)
+            description: "Importe total de factura en la partida."
+          - name: Moneda
+            data_type: nvarchar(max)
+            description: "Moneda indicada en la partida."
+          - name: fields
+            data_type: nvarchar(max)
+            description: "Campos originales de la partida en JSON."

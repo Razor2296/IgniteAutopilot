@@ -25,9 +25,12 @@ IF COL_LENGTH(N'mirror.reconciliation_runs', N'mirror_version') IS NULL
 GO
 
 CREATE OR ALTER VIEW mirror.reconciliation_outcomes AS
+WITH snapshots AS (
+    SELECT run_id, finished_at, outcomes, is_test FROM mirror.reconciliation_runs
+)
 SELECT r.run_id, r.finished_at, o.outcome, o.score, o.invoice_number, o.invoice_total, o.payment_amount,
        o.extraction_id, o.foundry_status, o.foundry_agent, o.recommendation, o.confidence
-FROM mirror.reconciliation_runs AS r
+FROM snapshots AS r
 CROSS APPLY OPENJSON(r.outcomes) WITH (
     outcome nvarchar(100),
     score int,

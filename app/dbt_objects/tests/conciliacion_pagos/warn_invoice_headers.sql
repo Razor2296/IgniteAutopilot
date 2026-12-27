@@ -16,7 +16,7 @@ from (
     {% if target.name == 'neon' %}
     from {{ ref('rpt_azure_invoice_extraction_items') }}
     {% else %}
-    from {{ target.schema }}.invoice_extraction_items
+    from {{ source('mirror', 'invoice_extraction_items') }}
     {% endif %}
 ) as lines
 group by extraction_id

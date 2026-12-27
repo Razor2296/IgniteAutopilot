@@ -14,19 +14,21 @@
                             UNIQUE (movimiento_id) when linked to a movement
 #}
 {% macro crear_llaves_erp() %}
+{% set movements = source('erp', 'movimientos_bancarios').include(database=false) %}
+{% set payments = source('erp', 'pagos').include(database=false) %}
 {% set statements = [
-    "IF COL_LENGTH('ap.movimientos_bancarios', 'clave_movimiento') IS NULL
-         ALTER TABLE ap.movimientos_bancarios ADD clave_movimiento AS
+    "IF COL_LENGTH('" ~ movements ~ "', 'clave_movimiento') IS NULL
+         ALTER TABLE " ~ movements ~ " ADD clave_movimiento AS
              (CASE WHEN referencia <> N'' THEN referencia ELSE LEFT(descripcion, 200) END) PERSISTED",
     "IF NOT EXISTS (SELECT 1 FROM sys.key_constraints WHERE name = 'uq_movimientos_natural')
-         ALTER TABLE ap.movimientos_bancarios ADD CONSTRAINT uq_movimientos_natural
+         ALTER TABLE " ~ movements ~ " ADD CONSTRAINT uq_movimientos_natural
              UNIQUE (cuenta_id, fecha, tipo, monto, clave_movimiento)",
-    "IF COL_LENGTH('ap.pagos', 'clave_pago') IS NULL
-         ALTER TABLE ap.pagos ADD clave_pago AS (CASE WHEN referencia <> N'' THEN referencia ELSE metodo END) PERSISTED",
+    "IF COL_LENGTH('" ~ payments ~ "', 'clave_pago') IS NULL
+         ALTER TABLE " ~ payments ~ " ADD clave_pago AS (CASE WHEN referencia <> N'' THEN referencia ELSE metodo END) PERSISTED",
     "IF NOT EXISTS (SELECT 1 FROM sys.key_constraints WHERE name = 'uq_pagos_natural')
-         ALTER TABLE ap.pagos ADD CONSTRAINT uq_pagos_natural UNIQUE (factura_id, fecha_pago, monto, clave_pago)",
+         ALTER TABLE " ~ payments ~ " ADD CONSTRAINT uq_pagos_natural UNIQUE (factura_id, fecha_pago, monto, clave_pago)",
     "IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'ux_pagos_movimiento')
-         CREATE UNIQUE INDEX ux_pagos_movimiento ON ap.pagos (movimiento_id) WHERE movimiento_id IS NOT NULL",
+         CREATE UNIQUE INDEX ux_pagos_movimiento ON " ~ payments ~ " (movimiento_id) WHERE movimiento_id IS NOT NULL",
 ] %}
 {% for statement in statements %}
     {% do run_query("SET ANSI_NULLS ON; SET QUOTED_IDENTIFIER ON; " ~ statement) %}

@@ -306,6 +306,21 @@ async def test_named_reviewer_sees_only_their_queue(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_saved_reviewer_does_not_redirect_other_tasks(tmp_path, monkeypatch):
+    """An unrelated follow-up in the same chat must not fetch or inject the reviewer queue."""
+    monkeypatch.setattr("backend.processors.agent.approval_aliases", lambda: ["razor"])
+    runner, brain, host = make_runner(tmp_path, [([text("OK")], "end_turn")], {})
+    runner.owner_resolver = lambda reviewer="": reviewer
+    thread = runner.threads.load("thr_other_task")
+    thread["reviewer"] = "razor"
+    runner.threads.save(thread)
+    request = RunRequest(text="Play some music")
+    await runner.execute(Run("thr_other_task"), request)
+    assert brain.requests[0]["messages"][-1]["content"] == request.text
+    assert not host.calls
+
+
+@pytest.mark.asyncio
 async def test_foundry_review_always_waits_for_owner_decision(tmp_path):
     """Approve for me cannot record a human reconciliation decision."""
     name = "documents__record_reconciliation_review"
