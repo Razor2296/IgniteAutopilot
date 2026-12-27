@@ -4,7 +4,15 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .env
+.env.*
+!.env.example
 *.env.local
+local.settings.json
+*.pfx
+*.p12
+*.key
+.coverage
+htmlcov/
 app/tests/unit/results/
 build/
 dist/
@@ -13,3 +21,9 @@ release/
 *.log
 docs/e2e/fixtures/DUPLICADO_*.txt
 docs/e2e/fixtures/E2E_LOCAL_*.txt
+docs/e2e/fixtures/E2E_LOCAL_*.xlsx
+docs/e2e/fixtures/E2E_LOCAL_*.zip
+~$*.xlsx
+.DS_Store
+Thumbs.db
+desktop.ini
