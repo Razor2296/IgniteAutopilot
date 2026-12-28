@@ -1,6 +1,49 @@
 # Ignite Autopilot
 
-Your personal autonomous agent for Windows, the **agent** of the Ignite family (Ignite Chat is the assistant; Ignite API is the extraction engine). Autopilot does Codex-style tasks on your folders and code, uses the programs installed on your PC, works with Office files, databases and documents processed by Ignite API, and acts on its own within an approval policy. Every action it takes is tracked and emailed to you.
+Ignite Autopilot is a Windows agent that coordinates tools across files, email, databases and Office. In payment reconciliation, the agent selects tools and explains results, dbt rules determine matches, and operators review sensitive actions. Activity emails are optional.
+
+## Quick start for judges
+
+**Model correction (December 27, 2026).** The Devpost entry describes an earlier Claude default. On December 13, [commit 6adbe2d](https://github.com/Razor2296/IgniteAutopilot/commit/6adbe2d2f8ef188ce7d861ac61172c44a7014fa3) changed the default to **Gemini 3.8 Flash**. Anthropic is paused in the [shipped model list](app/config/autopilot.env). The agent supports multiple providers.
+
+| What to evaluate | What you need |
+|---|---|
+| [Recorded walkthrough](https://www.youtube.com/watch?v=YYG-6LBhfU0) | Browser only |
+| Synthetic invoice matching and Excel output | Windows, Python 3.11 x64 and the demo dependencies below. No accounts, Azure login, model key or Excel installation required. |
+| Desktop chat and local tools | Windows and your own supported model key. Model requests use your provider account and may incur charges. |
+| Live document intake, persistent history and publication | Separate Ignite API, source, database and delivery credentials for the services used. A model key alone does not grant access to hosted workflows. |
+
+### Reproduce a payment match without credentials
+
+From a fresh checkout in Windows PowerShell, use an isolated environment outside OneDrive. Downloading dependencies requires internet access.
+
+```powershell
+$demo = Join-Path $env:LOCALAPPDATA 'IgniteAutopilot\review-venv'
+py -3.11 -m venv $demo
+$python = Join-Path $demo 'Scripts\python.exe'
+& $python -m pip install -r requirements.txt pgserver==0.1.4
+.\scripts\Invoke-ReconciliationDemo.ps1 -Python $python
+```
+
+The [demo](scripts/Invoke-ReconciliationDemo.ps1) runs the [existing reconciliation test](app/tests/unit/mcp_servers/test_documents.py) with synthetic extraction responses. It runs the project's dbt SQL in a temporary local PostgreSQL database and writes a real workbook. It simulates document extraction and approval, with no live AI request, payment, email or Azure SQL publication.
+
+Open the workbook at the printed path in your temporary folder. On **Matched**, look for invoice `F001-123` and its score. The PEN 150 invoice plus PEN 27 tax matches one PEN 177 bank withdrawal. Expect one match and zero pending invoices. The script stops its database and removes the temporary cluster. To use your own PostgreSQL 16 binaries instead of the optional `pgserver` package, pass `-PgBin 'C:\Program Files\PostgreSQL\16\bin'`.
+
+### Bring your own key for desktop chat
+
+Use a fresh Windows user profile or review your existing configuration first. From the repository root, run this before starting Autopilot. The commands preserve an existing settings file.
+
+```powershell
+$folder = Join-Path $env:LOCALAPPDATA 'IgniteAutopilot'
+New-Item -ItemType Directory -Force -Path $folder | Out-Null
+$settings = Join-Path $folder '.env'
+if (!(Test-Path -LiteralPath $settings)) { Copy-Item -LiteralPath .env.example -Destination $settings }
+notepad.exe $settings
+```
+
+Fill in `GEMINI_API_KEY` locally, save and close the editor. Keep the file private. The [example](.env.example) selects local mode, disables Key Vault lookup and turns off scheduled reconciliation, cloud memory and activity emails. It does not sandbox desktop tools. Use synthetic files only. Restart the **engine** if it was already running, then [launch from source](#run-it-from-source) or use the installed app. Try asking “What is 150 plus 27? Answer without using tools.”
+
+If the setup card appears, check the key name, the selected model and your provider's model access. A successful setup check confirms that a key is present. Only a live reply confirms provider access.
 
 Everything it can touch goes through **MCP**. The window looks like **Codex** and behaves like **WhatsApp** (voice notes, read-aloud replies, call mode), keeping the essence of Ignite Chat.
 
@@ -12,7 +55,7 @@ Download `IgniteAutopilot_Setup.exe` from the **installer-latest** pre-release o
 
 **Language:** the installer asks for **English** or **Spanish** and the app uses that language everywhere (window, messages, emails, the agent's replies and the read-aloud voice). Switch it any time in **Customize → Language**.
 
-**On a new PC** the model keys are not there yet: they stay in Key Vault `kvigniteautopilot` and are read through the Azure CLI with your session. The window detects it and shows a setup card: **Instalar** Azure CLI (winget; Windows asks for permission), **Iniciar sesión** (browser sign-in to the Key Vault's tenant) and, once the keys resolve, it restarts the engine by itself.
+**On a new PC**, [use your own key](#bring-your-own-key-for-desktop-chat) or, for authorized team members, follow the Azure CLI sign-in prompts to access the team vault.
 
 ## Run it from source
 
@@ -22,7 +65,7 @@ Download `IgniteAutopilot_Setup.exe` from the **installer-latest** pre-release o
 
 The launcher starts the local engine (`127.0.0.1:8765`, token-protected) in the background if it is not running, then opens the window. The engine keeps watching and notifying when the window is closed.
 
-Requirements: Windows, Python 3.11 x64, Microsoft 365 desktop (for `export_pdf`) and an Azure CLI session (`az login`) with access to Key Vault `kvigniteautopilot`. On first run the script creates the venv in `%LOCALAPPDATA%\IgniteAutopilot\venv` and installs `requirements.txt`. The venv must stay outside OneDrive: .NET Framework will not load pythonnet's DLL from a OneDrive folder, and the window would not open.
+Install Python 3.11 x64 at `%LOCALAPPDATA%\Programs\Python\Python311` on Windows. Microsoft 365 desktop is needed for `export_pdf`. On first run the launcher creates `%LOCALAPPDATA%\IgniteAutopilot\venv` outside OneDrive and installs `requirements.txt`. Azure CLI is optional when using your own model key.
 
 ## How it works
 
@@ -120,7 +163,7 @@ Long-term memory lives in Neon project **`ignite-rag`** (AWS US East 1), schema 
 
 ## Secrets and setup
 
-All secrets live in Key Vault `kvigniteautopilot` and are read through the Azure CLI; nothing secret is stored in this repository. Store or rotate one without pasting it anywhere:
+[Settings](app/backend/core/settings.py) resolve process environment variables first, then the user data directory's `.env`, the repository's `.env` and finally the bundled defaults. Missing secrets fall back to Azure Key Vault unless `AUTOPILOT_DISABLE_VAULT=1`. The table below describes the team deployment only. Authorized maintainers can rotate secrets in `kvigniteautopilot` with these commands.
 
 ```powershell
 .\scripts\Set-AutopilotSecret.ps1 -Name AUTOPILOT-SMTP-PASSWORD

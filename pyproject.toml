@@ -1,7 +1,7 @@
 [project]
 name = "ignite-autopilot"
 version = "0.1.0"
-description = "Ignite Autopilot: a personal MCP agent for Windows (Claude brain, WhatsApp-style desktop UI)."
+description = "Ignite Autopilot is a Windows desktop agent with configurable model providers and MCP tools."
 requires-python = ">=3.11"
 
 [tool.pytest.ini_options]
