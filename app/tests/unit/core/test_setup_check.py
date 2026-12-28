@@ -52,6 +52,26 @@ def fake_az(monkeypatch):
     return calls, answers
 
 
+def test_reviewer_env_without_azure(tmp_path, monkeypatch):
+    """The documented user profile loads a personal model key without Azure or scheduled reconciliation."""
+    example = (Path(__file__).resolve().parents[4] / ".env.example").read_text(encoding="utf-8")
+    assert "GEMINI_API_KEY=\n" in example
+    monkeypatch.setenv("AUTOPILOT_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("AUTOPILOT_DISABLE_VAULT", raising=False)
+    monkeypatch.setattr(settings, "az_path", lambda: pytest.fail("Unexpected vault access"))
+    monkeypatch.setattr(setup_check, "az_path", lambda: pytest.fail("Unexpected Azure sign-in"))
+    (tmp_path / ".env").write_text(example.replace("GEMINI_API_KEY=\n", "GEMINI_API_KEY=g-test\n"), encoding="utf-8")
+    config = settings.get_settings()
+    assert config.models == [config.model] and config.model.startswith("gemini:")
+    assert config.runtime_mode == "local" and not config.fallback_model
+    assert not config.reconcile_times and not config.notify_activity and not config.rag_enabled
+    assert not config.profile.email and not config.smtp_user
+    assert settings.get_secret("GEMINI_API_KEY") == "g-test"
+    assert setup_check.check() == {"ready": True}
+    assert not settings.get_secret("UNCONFIGURED_REVIEW_SECRET")
+
+
 def test_ready_pc_answers_fast_without_az(monkeypatch):
     """With the default provider's key available, the quick check never shells out."""
     monkeypatch.setenv("GEMINI_API_KEY", "g-test")
