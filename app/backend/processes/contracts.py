@@ -37,3 +37,4 @@ class EmailContent:
     metrics: dict[str, int]
     documents_html: str
     documents_text: str
+    pill_state: str | None = None

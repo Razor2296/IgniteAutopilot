@@ -12,6 +12,8 @@ from backend.core.runtime import data_dir
 from backend.core.schemas import RunNotification, RunState
 from backend.core.settings import get_settings
 from backend.integrations import notifier
+from backend.processes.conciliacion_pagos.handler import MODULE_ID
+from backend.processes.conciliacion_pagos.schemas import PaymentNotification
 from backend.processors import agent
 from mcp_servers.business import documents
 from mcp_servers.business.conciliacion_pagos import flow_store, payment_inbox, reconciliation
@@ -198,3 +200,32 @@ def test_case_mail_limits_are_local(fresh_modules, tmp_path):
     assert notifier.email_task_title("Hello", use_case=case) == ""
     assert notifier.email_task_title("Hello") == "Hello"
     assert len(notifier.email_request_excerpt("Review these documents", use_case=case)) <= 8
+
+
+def test_partial_email_themes_inherit_each_layer(fresh_modules, tmp_path, monkeypatch):
+    """Merge individual colors across versioned and machine files without leaking between cases."""
+    root = tmp_path / "config"
+    case = "conciliacion_pagos"
+    folder = root / "use_cases" / case
+    folder.mkdir(parents=True)
+    for file in ("modules.json", "module_aliases.json"):
+        (root / file).write_bytes((module_config.CONFIG_DIR / file).read_bytes())
+    defaults = json.loads((root / "modules.json").read_text(encoding="utf-8"))["notifier"]["email_theme"]
+    (folder / "modules.json").write_text(json.dumps({"notifier": {"email_theme": {"paragraph": "#112233"}}}))
+    (data_dir() / "modules.json").write_text(json.dumps({"notifier": {"email_theme": {"accent": "#445566"}}}))
+    local = data_dir() / "use_cases" / case
+    local.mkdir(parents=True)
+    colors = {"header_accent": "#778899", "warning": False, "unknown": "#000000", "border": ""}
+    (local / "modules.json").write_text(json.dumps({"notifier": {"email_theme": colors}}))
+    monkeypatch.setattr(module_config, "CONFIG_DIR", root)
+    shared = defaults | {"accent": "#445566"}
+    assert notifier.email_theme(use_case=case) == shared | {"paragraph": "#112233", "header_accent": "#778899"}
+    assert notifier.email_theme() == shared
+    notice = PaymentNotification(module=MODULE_ID, decision_status="approved", state=RunState.DONE,
+                                 answer="", actions=0, failed_actions=0)
+    _, _, body, _ = notifier.render_run(notice, "2026-12-29 10:00")
+    assert "#778899" in body and "#112233" in body
+    (folder / "modules.json").write_text(json.dumps({"notifier": {"email_theme": {"paragraph": None}}}))
+    module_config.load_modules.cache_clear()
+    with pytest.raises(RuntimeError, match="invalid notifier.email_theme.paragraph"):
+        module_config.load_modules(use_case=case)

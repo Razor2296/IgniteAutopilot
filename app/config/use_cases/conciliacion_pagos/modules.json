@@ -1,5 +1,11 @@
 {
   "notifier": {
+    "decision_pill_states": {
+      "pending": "partial",
+      "confirming": "partial",
+      "rejected": "failed",
+      "approved": "done"
+    },
     "document_card_patterns": {
       "matched": "(?is)^✔\\s+(?P<id>\\S+)\\s+\\((?P<amount>[\\d.,-]+)(?:\\s+(?P<currency>[A-Z]{3}))?\\)(?:\\s+↔\\s+(?:pago|payment)\\s+(?P<paid>[\\d.,-]+(?:\\s+[A-Z]{3})?)\\s+(?:del|on)\\s+(?P<date>\\S+))?(?:\\s+\\[(?P<meta>[^\\]]+)\\])?",
       "review": "(?is)^🔎\\s+(?:Revisar|Review):\\s+(?P<id>\\S+)\\s+\\((?P<amount>[\\d.,-]+)(?:\\s+(?P<currency>[A-Z]{3}))?\\)\\s+↔\\s+(?:pago|payment)\\s+(?P<paid>[\\d.,-]+(?:\\s+[A-Z]{3})?)\\s+(?:del|on)\\s+(?P<date>\\S+)(?:\\s+\\[(?P<meta>[^\\]]+)\\])?",

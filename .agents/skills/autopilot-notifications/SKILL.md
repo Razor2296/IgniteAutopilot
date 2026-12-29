@@ -126,3 +126,10 @@ Run `app/tests/unit/processes/`, `app/tests/unit/integrations/test_scheduler.py`
 Keep the email registry in shared configuration. Payment parsing, classification and card rules live in `app/config/use_cases/conciliacion_pagos/modules.json`. The registry maps email IDs to package names. Pass the package through rendering and delivery for per-case subject limits, branding and SMTP timeouts.
 
 For each run, resolve the registered package before formatting the title, excerpt, theme and subject. Use the same package for attachment filtering and SMTP delivery. A case may lower the attachment size limit. The shared ceiling still applies.
+
+### Regression checks for case-specific email
+
+- Merge individual `notifier.email_theme` colors across all configuration layers. Test a partial palette through HTML rendering and verify that shared colors remain intact.
+- Use the selected `brand_name` for the SMTP display name and HTML branding. Preserve the configured SMTP mailbox and check the parsed MIME header with Unicode and punctuation.
+- Keep decision-to-style mappings in the case renderer and its configuration. Supply `EmailContent.pill_state` when a decision needs a specific status style. The shared notifier falls back to the run state.
+- Suppress advisory attachments both when creating a decision and when rendering a saved payload. Test an approved advisory with an actual file path and verify that no attachment or download link appears.

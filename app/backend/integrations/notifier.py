@@ -7,6 +7,7 @@ import re
 import smtplib
 import ssl
 from datetime import datetime
+from email.headerregistry import Address
 from email.message import EmailMessage
 from pathlib import Path
 from textwrap import shorten
@@ -389,8 +390,10 @@ def render_run(notification: RunNotification, when: str, attachment_links: list[
     actions = tr_language(language, "run_email_actions", count=notification.actions)
     if notification.failed_actions:
         actions += " · " + tr_language(language, "run_email_failed_actions", count=notification.failed_actions)
+    pill_state = state
     if renderer:
         content = renderer.content(notification, language, theme, title, dated)
+        pill_state = content.pill_state or state
         title, paragraph, metrics = content.title, content.paragraph, content.metrics
         documents_block, plain_documents = content.documents_html, content.documents_text
         attachment_block = attachment_block_html(language, files, theme, links)
@@ -438,7 +441,6 @@ def render_run(notification: RunNotification, when: str, attachment_links: list[
     plain = "\n".join(plain_parts)
     if files:
         plain += "\n" + tr_language(language, "run_email_attachments_plain", names=", ".join(path.name for path in files))
-    pill_state = {"pending": "partial", "confirming": "partial", "rejected": "failed", "approved": "done"}.get(decision, state)
     fg_key, bg_key = STATUS_PILL_COLORS.get(pill_state, ("header_accent", "status_pill_shell"))
     template = RUN_EMAIL_TEMPLATES.get(module) or RUN_EMAIL_TEMPLATES[DEFAULT_EMAIL_MODULE]
     body = template.format(
@@ -505,7 +507,8 @@ class EmailNotifier:
         if report_sha256 and len(files) != 1:
             raise OSError("Approved workbook unavailable")
         message = EmailMessage()
-        message["From"] = f"Ignite Autopilot <{self.settings.smtp_user}>"
+        brand = module_value("notifier", "brand_name", use_case=use_case)
+        message["From"] = Address(display_name=brand, addr_spec=self.settings.smtp_user)
         message["To"] = to
         message["Subject"] = subject
         message.set_content(plain)
