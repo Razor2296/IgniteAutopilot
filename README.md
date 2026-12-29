@@ -116,7 +116,7 @@ The payment package keeps [settings](app/backend/processes/conciliacion_pagos/se
 
 Start with [shared defaults](app/config/modules.json). Give each process package a matching `app/config/use_cases/<package>/modules.json` file. Use `{}` to inherit everything. The [payment configuration](app/config/use_cases/conciliacion_pagos/modules.json) contains the payment-specific parameters.
 
-The loader applies these files in order. Later values replace an entire key, including a list or object.
+The loader applies these files in order. Later values replace an entire key, including a list or object. The exception is `notifier.email_theme`, which inherits individual colors. Override only the colors you need. Use existing color names and nonempty strings. Invalid machine entries are ignored and invalid versioned overrides fail validation.
 
 1. `app/config/modules.json`
 2. `app/config/use_cases/<package>/modules.json`
@@ -129,7 +129,7 @@ Machine files may override known keys with the same JSON type. Restart the appli
 {"notifier": {"subject_max_chars": 120, "smtp_timeout_seconds": 45}}
 ```
 
-Shared code reads a case setting with `module_value("notifier", "subject_max_chars", use_case=package_name)`. Omit `use_case` for global settings. The email engine resolves the package from the registered module ID for each message. Title and request lengths, subject length, branding, theme and SMTP timeout follow that selection. The case can lower the attachment size limit. The shared maximum always applies. Shared security rules, routing and deployment roles remain global.
+Shared code reads a case setting with `module_value("notifier", "subject_max_chars", use_case=package_name)`. Omit `use_case` for global settings. The email engine resolves the package from the registered module ID for each message. Title and request lengths, subject length, branding, theme and SMTP timeout follow that selection. The configured `brand_name` appears in the email and the sender display name. The SMTP account stays unchanged. Each renderer can set `EmailContent.pill_state` to select a shared status style. The case can lower the attachment size limit. The shared maximum always applies. Shared security rules, routing and deployment roles remain global.
 
 
 ### Model selection

@@ -17,6 +17,9 @@ logger = get_logger("processes.conciliacion_pagos.email")
 TEMPLATE = config_text("templates/run_email_reconciliation.html")
 """HTML shell for payment-reconciliation run notifications."""
 
+DECISION_PILL_STATES = module_value("notifier", "decision_pill_states", use_case="conciliacion_pagos")
+"""Map each payment decision to a shared email status style."""
+
 DOCUMENT_CARD_PATTERNS = {
     kind: re.compile(pattern)
     for kind, pattern in module_value("notifier", "document_card_patterns", use_case="conciliacion_pagos").items()
@@ -230,11 +233,14 @@ def content(notification: PaymentNotification, language: str, theme: dict[str, s
             language, notification.documents, theme, notification.batch_id, dated,
         )
         plain_documents = "\n".join(notification.documents)
-    return EmailContent(title, paragraph, metrics, documents_block, plain_documents)
+    return EmailContent(title, paragraph, metrics, documents_block, plain_documents,
+                        pill_state=DECISION_PILL_STATES.get(decision))
 
 
 def attachment_paths(notification: PaymentNotification) -> list[str]:
     """Expose only reports eligible for this decision state."""
+    if notification.advisory:
+        return []
     return notification.files if notification.decision_status in (None, "approved") else []
 
 

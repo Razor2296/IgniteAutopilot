@@ -7,6 +7,7 @@ from email.parser import BytesParser
 
 import pytest
 
+from backend.core.module_config import load_modules
 from backend.core.schemas import ActivityRecord, RunNotification, RunState
 from backend.integrations.notifier import (
     DEFAULT_EMAIL_MODULE,
@@ -275,8 +276,13 @@ def test_send_sync_attaches_excel_bytes(tmp_path, monkeypatch):
     monkeypatch.setattr(notifier.settings, "smtp_user", "owner@example.test")
     monkeypatch.setattr(notifier.settings, "smtp_host", "smtp.example.test")
     monkeypatch.setattr(notifier.settings, "smtp_port", 587)
-    notifier._send_sync("owner@example.test", "subj", "plain", "<b>html</b>", [report])
+    case = "conciliacion_pagos"
+    monkeypatch.setitem(load_modules(use_case=case)["notifier"], "brand_name", "Finance, Perú")
+    notifier._send_sync("owner@example.test", "subj", "plain", "<b>html</b>", [report], use_case=case)
     parsed = BytesParser(policy=policy.default).parsebytes(sent["message"].as_bytes())
+    sender, = parsed["From"].addresses
+    assert sender.display_name == "Finance, Perú"
+    assert sender.addr_spec == "owner@example.test"
     attachments = list(parsed.iter_attachments())
     assert len(attachments) == 1 and attachments[0].get_filename() == report.name
     assert attachments[0].get_content() == b"PK report-bytes"
@@ -307,3 +313,16 @@ async def test_dbt_email_distinguishes_duplicates_from_audit_errors(tmp_path, mo
     assert await notify_duplicate_audit.notify("erp", artifact)
     assert len(sent) == 1 and subject in sent[0][1]
     assert ("test.duplicate_invoice: 2" in sent[0][2]) == ('"fail"' in result)
+
+
+def test_approved_advisory_excludes_workbook(tmp_path):
+    """An advisory cannot release a report even when a saved payload includes one."""
+    path = tmp_path / "advisory.xlsx"
+    path.write_bytes(b"PK report")
+    notice = PaymentNotification(module=MODULE_ID, state=RunState.DONE, answer="", actions=0, failed_actions=0,
+                                 advisory=True, decision_status="approved", files=[str(path)])
+    record = ActivityRecord(kind="run", title="Review", run_notification=notice)
+    _, plain, body, files = render_activity(record)
+    assert not files and path.name not in plain and path.name not in body
+    notice.advisory = False
+    assert render_activity(record)[3] == [path]

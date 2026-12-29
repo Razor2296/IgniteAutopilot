@@ -67,6 +67,19 @@ def _machine_values(path: Path) -> dict:
     return override
 
 
+def _merge_theme(base: dict, changes: dict, path: Path, *, machine: bool) -> dict:
+    """Inherit missing colors and reject invalid versioned entries or skip bad local ones."""
+    merged = base.copy()
+    for name, color in changes.items():
+        if name not in base or not isinstance(color, str) or not color.strip():
+            if not machine:
+                raise ValueError(f"{path}: invalid notifier.email_theme.{name}")
+            logger.warning("Ignoring invalid notifier.email_theme.%s in %s", name, path)
+            continue
+        merged[name] = color
+    return merged
+
+
 def _apply_machine(path: Path, tables: list[dict]) -> None:
     """Apply an override to every eligible table, including legacy keys moved into a case."""
     for section, values in _machine_values(path).items():
@@ -75,7 +88,10 @@ def _apply_machine(path: Path, tables: list[dict]) -> None:
             for table in tables:
                 known = table.get(section, {})
                 if key in known and _json_type(value) == _json_type(known[key]):
-                    known[key] = value
+                    if (section, key) == ("notifier", "email_theme"):
+                        known[key] = _merge_theme(known[key], value, path, machine=True)
+                    else:
+                        known[key] = value
                     matched = True
             if not matched:
                 logger.warning("Ignoring %s.%s in %s (unknown key or different type)", section, key, path)
@@ -94,7 +110,10 @@ def _module_tables() -> dict:
                 for key, value in values.items():
                     if key in target and _json_type(value) != _json_type(target[key]):
                         raise ValueError(f"{path}: wrong type for {section}.{key}")
-                    target[key] = value
+                    if (section, key) == ("notifier", "email_theme"):
+                        target[key] = _merge_theme(target.get(key, {}), value, path, machine=False)
+                    else:
+                        target[key] = value
             tables[path.parent.name] = table
     except (OSError, ValueError) as exc:
         logger.error("Versioned %s unusable: %s", MODULES_FILE, exc)
