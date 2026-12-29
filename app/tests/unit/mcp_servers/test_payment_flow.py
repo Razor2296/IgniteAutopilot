@@ -15,7 +15,9 @@ import openpyxl
 import pytest
 from PIL import Image
 
-from mcp_servers.business import documents_server, flow_store, ignite_client, payment_inbox, reconciliation, usage, vision
+from mcp_servers.business import documents, ignite_client, usage, vision
+from mcp_servers.business.conciliacion_pagos import flow_store, payment_inbox, reconciliation
+from mcp_servers.business.conciliacion_pagos import tools as payment_tools
 
 logger = logging.getLogger(__name__)
 
@@ -74,10 +76,10 @@ def test_synthetic_e2e_sources_provide_match_and_foundry_review_cases(monkeypatc
     invoice_path = str(fixtures / "e2e_facturas.csv")
     payment_path = str(fixtures / "e2e_pagos.csv")
 
-    invoices, no_payments = documents_server.read_source(
+    invoices, no_payments = payment_tools.read_source(
         {"kind": "excel", "location": invoice_path, "label": "E2E invoices", "role": "invoices"}, []
     )
-    no_invoices, payments = documents_server.read_source(
+    no_invoices, payments = payment_tools.read_source(
         {"kind": "excel", "location": payment_path, "label": "E2E payments", "role": "payments"}, []
     )
     result = reconciliation.reconcile(invoices, payments, today=date(2026, 11, 30))
@@ -248,9 +250,9 @@ def test_intake_rejects_and_extracts_into_the_shared_flow(tmp_path, monkeypatch,
     monkeypatch.setattr(payment_inbox, "fetch_new", lambda state: [payment_inbox.parse_message(str(uid), data) for uid, data in raw.items()])
     monkeypatch.setattr(payment_inbox, "intake_folder", lambda: tmp_path / "intake")
     monkeypatch.setattr(payment_inbox, "scan_for_virus", lambda path: False)
-    monkeypatch.setattr(documents_server, "_load", lambda name, key: {key: {}})
-    monkeypatch.setattr(documents_server, "_save", lambda name, data: None)
-    monkeypatch.setattr(documents_server, "save_ledger", lambda ledger: None)
+    monkeypatch.setattr(documents, "_load", lambda name, key: {key: {}})
+    monkeypatch.setattr(documents, "_save", lambda name, data: None)
+    monkeypatch.setattr(documents, "save_ledger", lambda ledger: None)
     rows = {
         "Factura_F001-888.txt": ("factura", [{"Numero_Factura": "F001-888", "Emisor": "Andina SAC", "Fecha_Factura": "03/11/2026",
                                               "Subtotal": "1983.05", "IVA": "356.95", "Importe_Total": "2340.00", "Moneda": "PEN"}]),
@@ -263,8 +265,8 @@ def test_intake_rejects_and_extracts_into_the_shared_flow(tmp_path, monkeypatch,
         kind, extracted = rows[path.name.split("_", 2)[-1]]
         return {"type": kind, "rows": extracted, "template": "Invoice_Standard" if kind == "factura" else "Payment_Receipt", "via": "ignite"}
 
-    monkeypatch.setattr(documents_server, "process_file", fake_process)
-    lines, payments, batch = asyncio.run(documents_server.intake_email(object(), {"documents": {}}))
+    monkeypatch.setattr(documents, "process_file", fake_process)
+    lines, payments, batch = asyncio.run(payment_tools.intake_email(object(), {"documents": {}}))
     assert payments is True and flow.batches[batch] == "processed"
     statuses = {doc["file_name"]: (doc["status"], doc["reject_reason"]) for doc in flow.documents.values()}
     assert statuses == {"Factura_F001-888.txt": ("extracted", None), "voucher.txt": ("extracted", None), "roto.pdf": ("rejected", "corrupt")}
@@ -279,7 +281,7 @@ def test_intake_rejects_and_extracts_into_the_shared_flow(tmp_path, monkeypatch,
     monkeypatch.setattr(payment_inbox, "fetch_new", lambda state: [
         payment_inbox.parse_message("13", raw[13]), payment_inbox.parse_message("14", raw[14]),
     ])
-    again, payments_again, _ = asyncio.run(documents_server.intake_email(object(), {"documents": {}}))
+    again, payments_again, _ = asyncio.run(payment_tools.intake_email(object(), {"documents": {}}))
     assert payments_again is False
     assert "↺ Factura_F001-888.txt: already processed (factura · F001-888 · Andina SAC · 2,340.00 PEN · 03/11/2026)" in again
     assert any(line.startswith("↺ DUPLICADO_Factura_F001-888.txt: already processed") for line in again)
@@ -296,17 +298,17 @@ def test_an_interrupted_pass_still_closes_its_batch(tmp_path, monkeypatch):
     monkeypatch.setattr(payment_inbox, "fetch_new", lambda state: [payment_inbox.parse_message("20", raw)])
     monkeypatch.setattr(payment_inbox, "intake_folder", lambda: tmp_path / "intake")
     monkeypatch.setattr(payment_inbox, "scan_for_virus", lambda path: False)
-    monkeypatch.setattr(documents_server, "_load", lambda name, key: {key: {}})
-    monkeypatch.setattr(documents_server, "_save", lambda name, data: None)
-    monkeypatch.setattr(documents_server, "save_ledger", lambda ledger: None)
+    monkeypatch.setattr(documents, "_load", lambda name, key: {key: {}})
+    monkeypatch.setattr(documents, "_save", lambda name, data: None)
+    monkeypatch.setattr(documents, "save_ledger", lambda ledger: None)
 
     async def broken(path, doc_type, ledger):
         """Fail like a dropped Ignite API connection."""
         raise RuntimeError("connection reset")
 
-    monkeypatch.setattr(documents_server, "process_file", broken)
+    monkeypatch.setattr(documents, "process_file", broken)
     with pytest.raises(RuntimeError):
-        asyncio.run(documents_server.intake_email(object(), {"documents": {}}))
+        asyncio.run(payment_tools.intake_email(object(), {"documents": {}}))
     assert list(flow.batches.values()) == ["processed"]
     assert flow.mailboxes == {}, "Gmail's durable cursor must not advance past a partially processed message"
 
@@ -321,24 +323,24 @@ def test_attachments_left_pending_are_retried_and_missing_copy_blocks(tmp_path, 
                       "d2": {"sha256": "b", "file_name": "gone.pdf", "status": "received"}}
     monkeypatch.setattr(flow_store, "stalled_documents", lambda conn, minutes, limit: [
         {"id": "d1", "file_name": kept.name, "local_path": str(kept)}, {"id": "d2", "file_name": "gone.pdf", "local_path": str(tmp_path / "gone.pdf")}])
-    monkeypatch.setattr(documents_server, "save_ledger", lambda ledger: None)
+    monkeypatch.setattr(documents, "save_ledger", lambda ledger: None)
 
     async def fake_process(path, doc_type, ledger):
         """Ignite API answer for the retried invoice."""
         return {"type": "factura", "via": "ignite", "template": "Invoice_Standard",
                 "rows": [{"Numero_Factura": "EPK8-XXA4-D786", "Emisor": "X.AI LLC", "Importe_Total": "0.24", "Moneda": "USD"}]}
 
-    monkeypatch.setattr(documents_server, "process_file", fake_process)
-    with pytest.raises(documents_server.ToolError, match="retry incomplete"):
-        asyncio.run(documents_server.retry_stalled(object(), {"documents": {}}))
+    monkeypatch.setattr(documents, "process_file", fake_process)
+    with pytest.raises(payment_tools.ToolError, match="retry incomplete"):
+        asyncio.run(payment_tools.retry_stalled(object(), {"documents": {}}))
     assert flow.documents["d1"]["status"] == "extracted" and flow.documents["d2"]["status"] == "failed"
     assert flow.extractions["d1"]["amount"] == 0.24
 
 
 def test_flow_passes_never_overlap_and_a_waiting_call_gets_the_running_result(monkeypatch):
     """The watcher and a chat request share the server: the second call waits and also returns what the first pass did."""
-    monkeypatch.setattr(documents_server, "_flow_lock", asyncio.Lock())
-    monkeypatch.setitem(documents_server._last_flow, "text", "")
+    monkeypatch.setattr(payment_tools, "_flow_lock", asyncio.Lock())
+    monkeypatch.setitem(payment_tools._last_flow, "text", "")
     running, peak, outputs = [0], [0], iter(["Payment flow:\n🧾 xAI_API_Invoice_2026-09.pdf", ""])
 
     async def fake_pass():
@@ -349,13 +351,13 @@ def test_flow_passes_never_overlap_and_a_waiting_call_gets_the_running_result(mo
         running[0] -= 1
         return next(outputs)
 
-    monkeypatch.setattr(documents_server, "payment_flow_pass", fake_pass)
+    monkeypatch.setattr(payment_tools, "payment_flow_pass", fake_pass)
 
     async def both():
         """The watcher pass starts first; the chat call arrives while it runs."""
-        watcher = asyncio.create_task(documents_server.process_payment_inbox())
+        watcher = asyncio.create_task(payment_tools.process_payment_inbox())
         await asyncio.sleep(0.01)
-        chat = asyncio.create_task(documents_server.process_payment_inbox())
+        chat = asyncio.create_task(payment_tools.process_payment_inbox())
         return await watcher, await chat
 
     watcher_text, chat_text = asyncio.run(both())
@@ -374,7 +376,7 @@ def test_mailbox_cursor_lives_in_neon_and_seeds_from_the_local_file(tmp_path, mo
     """The first pass after the move reads the desktop's old cursor once; from then on every node shares Neon's."""
     flow = FakeFlow()
     flow.install(monkeypatch)
-    monkeypatch.setattr(documents_server, "_load", lambda name, key: {key: {"uidvalidity": "7", "last_uid": 40}})
+    monkeypatch.setattr(documents, "_load", lambda name, key: {key: {"uidvalidity": "7", "last_uid": 40}})
     seen = []
 
     def fetch(state):
@@ -384,17 +386,17 @@ def test_mailbox_cursor_lives_in_neon_and_seeds_from_the_local_file(tmp_path, mo
         return []
 
     monkeypatch.setattr(payment_inbox, "fetch_new", fetch)
-    asyncio.run(documents_server.intake_email(FakeConn(), {"documents": {}}))
+    asyncio.run(payment_tools.intake_email(FakeConn(), {"documents": {}}))
     key = next(iter(flow.mailboxes))
     assert seen[0] == {"uidvalidity": "7", "last_uid": 40} and flow.mailboxes[key] == {"uidvalidity": "7", "last_uid": 41}
-    monkeypatch.setattr(documents_server, "_load", lambda name, key: pytest.fail("the local cursor is only a one-time seed"))
-    asyncio.run(documents_server.intake_email(FakeConn(), {"documents": {}}))
+    monkeypatch.setattr(documents, "_load", lambda name, key: pytest.fail("the local cursor is only a one-time seed"))
+    asyncio.run(payment_tools.intake_email(FakeConn(), {"documents": {}}))
     assert seen[1]["last_uid"] == 41
 
 
 def test_a_pass_yields_when_another_node_holds_the_lease(monkeypatch):
     """The desktop, the Container App and Cloud Run never run a pass at the same time (lease row in Neon)."""
-    monkeypatch.setattr(documents_server, "open_flow", FakeConn)
+    monkeypatch.setattr(payment_tools, "open_flow", FakeConn)
     monkeypatch.setattr(flow_store, "acquire_lease", lambda conn, name, holder, seconds: False)
     monkeypatch.setattr(flow_store, "lease_holder", lambda conn, name: "ignite-autopilot:7")
 
@@ -402,8 +404,8 @@ def test_a_pass_yields_when_another_node_holds_the_lease(monkeypatch):
         """Must not run."""
         pytest.fail("the pass ran without the lease")
 
-    monkeypatch.setattr(documents_server, "_flow_pass_body", body)
-    assert "ignite-autopilot:7" in asyncio.run(documents_server.payment_flow_pass())
+    monkeypatch.setattr(payment_tools, "_flow_pass_body", body)
+    assert "ignite-autopilot:7" in asyncio.run(payment_tools.payment_flow_pass())
     taken, released = [], []
     monkeypatch.setattr(flow_store, "acquire_lease", lambda conn, name, holder, seconds: taken.append(seconds) or True)
     monkeypatch.setattr(flow_store, "release_lease", lambda conn, name, holder: released.append(holder))
@@ -412,16 +414,16 @@ def test_a_pass_yields_when_another_node_holds_the_lease(monkeypatch):
         """One empty pass."""
         return ""
 
-    monkeypatch.setattr(documents_server, "_flow_pass_body", quick)
-    assert asyncio.run(documents_server.payment_flow_pass()) == "" and released == [documents_server.lease_holder_id()]
-    assert taken[0] > documents_server.get_settings().max_tool_timeout_seconds, "the lease outlives the longest tool call"
-    assert documents_server.lease_holder_id().endswith(":" + documents_server.PROCESS_TAG), "two containers named localhost with pid 10 differ"
+    monkeypatch.setattr(payment_tools, "_flow_pass_body", quick)
+    assert asyncio.run(payment_tools.payment_flow_pass()) == "" and released == [payment_tools.lease_holder_id()]
+    assert taken[0] > payment_tools.get_settings().max_tool_timeout_seconds, "the lease outlives the longest tool call"
+    assert payment_tools.lease_holder_id().endswith(":" + payment_tools.PROCESS_TAG), "two containers named localhost with pid 10 differ"
 
 
 def test_the_cloud_node_leaves_local_sources_to_the_pc(monkeypatch):
     """With the ERP on the PC's SQL Server, the cloud stores the extractions and says the PC reconciles; Neon sources stay readable."""
     monkeypatch.setenv("AUTOPILOT_FLOW_READS_LOCAL_SOURCES", "false")
-    documents_server.get_settings.cache_clear()
+    payment_tools.get_settings.cache_clear()
     erp = {"id": "s1", "kind": "database", "location": "sqlserver:IgniteConciliacion.rpt.rpt_facturas_para_conciliar", "label": "", "role": "invoices"}
     neon = {"id": "s2", "kind": "database", "location": "neon:rpt_conciliacion.rpt_flow_documentos", "label": "", "role": "payments"}
     monkeypatch.setattr(flow_store, "list_sources", lambda conn: [erp, neon])
@@ -430,13 +432,13 @@ def test_the_cloud_node_leaves_local_sources_to_the_pc(monkeypatch):
     monkeypatch.setattr(flow_store, "reconcilable_documents", lambda conn, batch: pytest.fail("the cloud must not reconcile without the ERP"))
     waiting = []
     monkeypatch.setattr(flow_store, "save_run", lambda conn, run, source_ids, matches: waiting.append((run, source_ids, matches)))
-    text = asyncio.run(documents_server.reconcile_in_flow(FakeConn(), None, {"documents": {}}, language="en"))
+    text = asyncio.run(payment_tools.reconcile_in_flow(FakeConn(), None, {"documents": {}}, language="en"))
     assert text.startswith("Reconciliation waits for your PC") and "rpt_facturas_para_conciliar" in text
     assert waiting[0][0]["status"] == "waiting" and waiting[0][1:] == (["s1", "s2"], [])
-    assert documents_server.unreachable_sources([neon]) == []
+    assert payment_tools.unreachable_sources([neon]) == []
     monkeypatch.setenv("AUTOPILOT_FLOW_READS_LOCAL_SOURCES", "true")
-    documents_server.get_settings.cache_clear()
-    assert documents_server.unreachable_sources([erp]) == []
+    payment_tools.get_settings.cache_clear()
+    assert payment_tools.unreachable_sources([erp]) == []
 
 
 def test_end_to_end_reconciliation_completes_batch_and_tracks_unusable_documents(tmp_path, monkeypatch, reconciliation_sql):
@@ -455,9 +457,9 @@ def test_end_to_end_reconciliation_completes_batch_and_tracks_unusable_documents
     monkeypatch.setattr(flow_store, "pending_blob_documents", lambda conn, batch: [])
     monkeypatch.setattr(flow_store, "incomplete_batch_documents", lambda conn, batch: [])
     monkeypatch.setattr(flow_store, "reconcilable_documents", lambda conn, batch: [invoice_doc, receipt_doc] if batch == "batch-1" else [])
-    monkeypatch.setattr(documents_server, "read_source", lambda source, ledger: ([], [payment]))
+    monkeypatch.setattr(payment_tools, "read_source", lambda source, ledger: ([], [payment]))
     report = tmp_path / "reconciliation.xlsx"
-    monkeypatch.setattr(documents_server, "default_report", lambda language="": report)
+    monkeypatch.setattr(payment_tools, "default_report", lambda language="": report)
     runs, batches = [], []
     monkeypatch.setattr(flow_store, "matched_identities", lambda conn, invoices, payments: (
         {m["invoice_identity"] for _, _, matches, _ in runs for m in matches if m["outcome"] == "matched"} & set(invoices),
@@ -467,14 +469,14 @@ def test_end_to_end_reconciliation_completes_batch_and_tracks_unusable_documents
                         runs.append((run, source_ids, matches, completed_document_ids)) or "run-1")
     monkeypatch.setattr(flow_store, "close_batch", lambda conn, batch_id, status: batches.append((batch_id, status)))
 
-    summary = asyncio.run(documents_server.reconcile_in_flow(reconciliation_sql, "batch-1", {"documents": {}}, language="en"))
+    summary = asyncio.run(payment_tools.reconcile_in_flow(reconciliation_sql, "batch-1", {"documents": {}}, language="en"))
 
     assert "1 matched" in summary
     assert report.is_file()
     workbook = openpyxl.load_workbook(report)
-    assert workbook.sheetnames[0] == documents_server.REPORT_TEXT["en"]["sheets"]["summary"]
+    assert workbook.sheetnames[0] == payment_tools.REPORT_TEXT["en"]["sheets"]["summary"]
     assert workbook[workbook.sheetnames[0]].freeze_panes == "A4"
-    assert workbook[documents_server.REPORT_TEXT["en"]["sheets"]["matched"]].auto_filter.ref is not None
+    assert workbook[payment_tools.REPORT_TEXT["en"]["sheets"]["matched"]].auto_filter.ref is not None
     run, source_ids, matches, completed_ids = runs[0]
     assert run["batch_id"] == "batch-1" and run["status"] == "done"
     assert source_ids == ["source-1"] and completed_ids == ["doc-invoice", "doc-receipt"]
@@ -487,8 +489,8 @@ def test_end_to_end_reconciliation_completes_batch_and_tracks_unusable_documents
     # The supplier sends the same invoice as a new file in a subsequent batch.
     resent = {**invoice_doc, "id": "new-file-id", "file_name": "resent-invoice.pdf"}
     monkeypatch.setattr(flow_store, "reconcilable_documents", lambda conn, batch: [resent])
-    monkeypatch.setattr(documents_server, "default_report", lambda language="": tmp_path / "resent.xlsx")
-    summary = asyncio.run(documents_server.reconcile_in_flow(reconciliation_sql, "batch-2", {"documents": {}}, language="en"))
+    monkeypatch.setattr(payment_tools, "default_report", lambda language="": tmp_path / "resent.xlsx")
+    summary = asyncio.run(payment_tools.reconcile_in_flow(reconciliation_sql, "batch-2", {"documents": {}}, language="en"))
     assert "0 matched" in summary and "Already reconciled items skipped: 2." in summary
     assert runs[-1][2] == [] and runs[-1][3] == ["new-file-id"]
 
@@ -509,7 +511,7 @@ def test_batch_reconciliation_never_cross_matches_unregistered_invoice_to_live_r
     monkeypatch.setattr(flow_store, "pending_blob_documents", lambda conn, batch: [])
     monkeypatch.setattr(flow_store, "incomplete_batch_documents", lambda conn, batch: [])
     monkeypatch.setattr(flow_store, "reconcilable_documents", lambda conn, batch: [invoice_doc, receipt_doc])
-    monkeypatch.setattr(documents_server, "read_source", lambda source, ledger: ([registered_invoice], [unrelated_payment]))
+    monkeypatch.setattr(payment_tools, "read_source", lambda source, ledger: ([registered_invoice], [unrelated_payment]))
     captured = {}
 
     def reconcile(invoices, payments, *args, **kwargs):
@@ -519,16 +521,16 @@ def test_batch_reconciliation_never_cross_matches_unregistered_invoice_to_live_r
         return {"matched": [], "review": [], "pending": [], "unidentified": [], "bank_charges": [], "no_charge": []}
 
     monkeypatch.setattr(reconciliation, "reconcile", reconcile)
-    monkeypatch.setattr(documents_server, "default_report", lambda language="": tmp_path / "report.xlsx")
-    monkeypatch.setattr(documents_server, "write_report", lambda *args, **kwargs: args[1].write_bytes(b"draft"))
-    monkeypatch.setattr(documents_server, "summarize", lambda *args, **kwargs: "No valid registered match.")
+    monkeypatch.setattr(payment_tools, "default_report", lambda language="": tmp_path / "report.xlsx")
+    monkeypatch.setattr(payment_tools, "write_report", lambda *args, **kwargs: args[1].write_bytes(b"draft"))
+    monkeypatch.setattr(payment_tools, "summarize", lambda *args, **kwargs: "No valid registered match.")
     monkeypatch.setattr(flow_store, "matched_identities", lambda *args: (set(), set()))
     runs = []
     monkeypatch.setattr(flow_store, "save_run", lambda conn, run, source_ids, matches, completed_document_ids=None:
                         runs.append((run, matches, completed_document_ids)) or "run-1")
     monkeypatch.setattr(flow_store, "close_batch", lambda *args: None)
 
-    asyncio.run(documents_server.reconcile_in_flow(reconciliation_sql, "batch-test", {"documents": {}}))
+    asyncio.run(payment_tools.reconcile_in_flow(reconciliation_sql, "batch-test", {"documents": {}}))
 
     assert captured["invoices"] == []
     assert len(captured["payments"]) == 1 and captured["payments"][0].reference == "PAGO-FAC-TEST-900"
@@ -543,10 +545,10 @@ def test_blob_event_wait_reports_pending_or_terminal_failure(monkeypatch):
     states = [[{"id": "d1", "file_name": "invoice.pdf", "status": "failed", "event_status": "failed"}],
               [{"id": "d1", "file_name": "invoice.pdf", "status": "failed", "event_status": "dead_lettered"}]]
     monkeypatch.setattr(flow_store, "pending_blob_documents", lambda conn, batch: states.pop(0))
-    monkeypatch.setattr(documents_server, "BLOB_EVENT_WAIT_SECONDS", 0)
-    timeout = asyncio.run(documents_server.wait_for_blob_extractions(FakeConn(), "batch-1"))
+    monkeypatch.setattr(payment_tools, "BLOB_EVENT_WAIT_SECONDS", 0)
+    timeout = asyncio.run(payment_tools.wait_for_blob_extractions(FakeConn(), "batch-1"))
     assert timeout["state"] == "timeout" and timeout["documents"][0]["file_name"] == "invoice.pdf"
-    failed = asyncio.run(documents_server.wait_for_blob_extractions(FakeConn(), "batch-1"))
+    failed = asyncio.run(payment_tools.wait_for_blob_extractions(FakeConn(), "batch-1"))
     assert failed["state"] == "failed"
 
 
@@ -562,11 +564,11 @@ def test_reconciliation_does_not_silently_ignore_a_registered_source_error(monke
         """Simulate a source connector failure after its registry record was loaded."""
         raise ValueError("source schema does not match")
 
-    monkeypatch.setattr(documents_server, "read_source", unreadable)
+    monkeypatch.setattr(payment_tools, "read_source", unreadable)
     runs = []
     monkeypatch.setattr(flow_store, "save_run", lambda conn, run, source_ids, matches, completed_document_ids=None:
                         runs.append((run, source_ids)) or "run-1")
-    result = asyncio.run(documents_server.reconcile_in_flow(FakeConn(), "batch-1", {"documents": {}}))
+    result = asyncio.run(payment_tools.reconcile_in_flow(FakeConn(), "batch-1", {"documents": {}}))
     assert result.startswith("Reconciliation on hold because registered sources could not be read")
     assert runs[0][0]["status"] == "waiting" and runs[0][0]["batch_id"] == "batch-1"
     assert runs[0][1] == ["source-1"]
@@ -581,14 +583,14 @@ def test_unusable_documents_are_terminal_and_complete_the_batch(monkeypatch, tmp
     monkeypatch.setattr(flow_store, "pending_blob_documents", lambda conn, batch: [])
     monkeypatch.setattr(flow_store, "incomplete_batch_documents", lambda conn, batch: [])
     monkeypatch.setattr(flow_store, "reconcilable_documents", lambda conn, batch: [receipt])
-    monkeypatch.setattr(documents_server, "default_report", lambda language="": tmp_path / "report.xlsx")
-    monkeypatch.setattr(documents_server, "write_report", lambda *args, **kwargs: args[1].write_bytes(b"draft"))
+    monkeypatch.setattr(payment_tools, "default_report", lambda language="": tmp_path / "report.xlsx")
+    monkeypatch.setattr(payment_tools, "write_report", lambda *args, **kwargs: args[1].write_bytes(b"draft"))
     runs = []
     monkeypatch.setattr(flow_store, "save_run", lambda conn, run, source_ids, matches, completed_document_ids=None:
                         runs.append((run, matches, completed_document_ids)) or "run-1")
     monkeypatch.setattr(flow_store, "close_batch", lambda *args: None)
 
-    summary = asyncio.run(documents_server.reconcile_in_flow(FakeConn(), "batch-1", {"documents": {}}, language="en"))
+    summary = asyncio.run(payment_tools.reconcile_in_flow(FakeConn(), "batch-1", {"documents": {}}, language="en"))
 
     event = json.loads(summary.split("AUTOPILOT_DECISION_EVENT=")[1])
     assert event["batch_id"] == "batch-1" and event["started_at"] == created.isoformat()
@@ -611,15 +613,15 @@ def test_invoice_pdf_and_ubl_are_one_pending_invoice_without_payment(monkeypatch
     monkeypatch.setattr(flow_store, "pending_blob_documents", lambda conn, batch: [])
     monkeypatch.setattr(flow_store, "incomplete_batch_documents", lambda conn, batch: [])
     monkeypatch.setattr(flow_store, "reconcilable_documents", lambda conn, batch: documents)
-    monkeypatch.setattr(documents_server, "default_report", lambda language="": tmp_path / "report.xlsx")
-    monkeypatch.setattr(documents_server, "write_report", lambda *args, **kwargs: args[1].write_bytes(b"draft"))
+    monkeypatch.setattr(payment_tools, "default_report", lambda language="": tmp_path / "report.xlsx")
+    monkeypatch.setattr(payment_tools, "write_report", lambda *args, **kwargs: args[1].write_bytes(b"draft"))
     monkeypatch.setattr(flow_store, "close_batch", lambda *args: None)
     runs = []
     monkeypatch.setattr(flow_store, "save_run", lambda conn, run, source_ids, matches, completed_document_ids=None:
                         runs.append((run, matches, completed_document_ids)) or "run-1")
 
     monkeypatch.setattr(flow_store, "matched_identities", lambda *args, **kwargs: (set(), set()))
-    asyncio.run(documents_server.reconcile_in_flow(reconciliation_sql, "batch-1", {"documents": {}}))
+    asyncio.run(payment_tools.reconcile_in_flow(reconciliation_sql, "batch-1", {"documents": {}}))
 
     run, matches, evaluated = runs[0]
     assert run["status"] == "done" and run["pending"] == 1
@@ -629,10 +631,10 @@ def test_invoice_pdf_and_ubl_are_one_pending_invoice_without_payment(monkeypatch
 
 def test_reconcile_pending_runs_only_for_new_documents_and_reports_once(monkeypatch):
     """The desktop watch reconciles what the cloud extracted; nothing new or an unchanged 'on hold' result stays silent."""
-    monkeypatch.setattr(documents_server, "_flow_lock", asyncio.Lock())
-    monkeypatch.setitem(documents_server._last_pending, "text", "")
-    monkeypatch.setattr(documents_server, "open_flow", FakeConn)
-    monkeypatch.setattr(documents_server, "load_ledger", lambda: {"documents": {}})
+    monkeypatch.setattr(payment_tools, "_flow_lock", asyncio.Lock())
+    monkeypatch.setitem(payment_tools._last_pending, "text", "")
+    monkeypatch.setattr(payment_tools, "open_flow", FakeConn)
+    monkeypatch.setattr(documents, "load_ledger", lambda: {"documents": {}})
     monkeypatch.setattr(flow_store, "acquire_lease", lambda conn, name, holder, seconds: True)
     monkeypatch.setattr(flow_store, "release_lease", lambda conn, name, holder: None)
     pending = [False]
@@ -645,18 +647,18 @@ def test_reconcile_pending_runs_only_for_new_documents_and_reports_once(monkeypa
         runs.append(batch_id)
         return "Reconciliation on hold: missing invoices."
 
-    monkeypatch.setattr(documents_server, "reconcile_in_flow", reconcile)
-    assert asyncio.run(documents_server.reconcile_pending()) == "" and runs == []
+    monkeypatch.setattr(payment_tools, "reconcile_in_flow", reconcile)
+    assert asyncio.run(payment_tools.reconcile_pending()) == "" and runs == []
     pending[0] = True
-    assert asyncio.run(documents_server.reconcile_pending()) == "Reconciliation on hold: missing invoices."
-    assert asyncio.run(documents_server.reconcile_pending()) == "" and runs == ["batch-1", "batch-1"]
+    assert asyncio.run(payment_tools.reconcile_pending()) == "Reconciliation on hold: missing invoices."
+    assert asyncio.run(payment_tools.reconcile_pending()) == "" and runs == ["batch-1", "batch-1"]
 
 
 def test_manual_reconcile_uses_latest_pending_batch_without_crossing_batches(monkeypatch):
     """A manual call without an id selects the latest pending batch and passes the id to the same flow logic."""
-    monkeypatch.setattr(documents_server, "_flow_lock", asyncio.Lock())
-    monkeypatch.setattr(documents_server, "open_flow", FakeConn)
-    monkeypatch.setattr(documents_server, "load_ledger", lambda: {"documents": {}})
+    monkeypatch.setattr(payment_tools, "_flow_lock", asyncio.Lock())
+    monkeypatch.setattr(payment_tools, "open_flow", FakeConn)
+    monkeypatch.setattr(documents, "load_ledger", lambda: {"documents": {}})
     monkeypatch.setattr(flow_store, "acquire_lease", lambda conn, name, holder, seconds: True)
     monkeypatch.setattr(flow_store, "release_lease", lambda conn, name, holder: None)
     monkeypatch.setattr(flow_store, "pending_batch_id", lambda conn, preferred=None: "batch-latest" if preferred is None else preferred)
@@ -667,8 +669,8 @@ def test_manual_reconcile_uses_latest_pending_batch_without_crossing_batches(mon
         called.append(batch_id)
         return "Reconciliation complete."
 
-    monkeypatch.setattr(documents_server, "reconcile_in_flow", reconcile)
-    assert asyncio.run(documents_server.reconcile_flow()) == "Reconciliation complete."
+    monkeypatch.setattr(payment_tools, "reconcile_in_flow", reconcile)
+    assert asyncio.run(payment_tools.reconcile_flow()) == "Reconciliation complete."
     assert called == ["batch-latest"]
 
 
@@ -776,15 +778,15 @@ def test_flow_extract_saves_the_statistics_of_each_document(tmp_path, monkeypatc
     flow.documents = {"d1": {"sha256": "a", "file_name": "f.pdf", "status": "received"}}
     pdf = tmp_path / "f.pdf"
     pdf.write_bytes(b"%PDF-1.4")
-    monkeypatch.setattr(documents_server, "save_ledger", lambda ledger: None)
+    monkeypatch.setattr(documents, "save_ledger", lambda ledger: None)
 
     async def fake_process(path, doc_type, ledger):
         """One Ignite API call recorded, then an invoice with totals."""
         usage.record("extract", "ignite_api", usage.started(), model="gpt-5-mini", input_tokens=10, output_tokens=5)
         return {"type": "factura", "via": "ignite", "template": "Invoice_Standard", "rows": [{"Numero_Factura": "F1", "Importe_Total": "5"}]}
 
-    monkeypatch.setattr(documents_server, "process_file", fake_process)
-    asyncio.run(documents_server.flow_extract(object(), pdf, "d1", {"documents": {}}))
+    monkeypatch.setattr(documents, "process_file", fake_process)
+    asyncio.run(payment_tools.flow_extract(object(), pdf, "d1", {"documents": {}}))
     assert [(did, call["model"], call["total_tokens"], product) for did, call, product in flow.stats] == [("d1", "gpt-5-mini", 15, "autopilot")]
 
     async def broken(path, doc_type, ledger):
@@ -792,9 +794,9 @@ def test_flow_extract_saves_the_statistics_of_each_document(tmp_path, monkeypatc
         usage.record("classify", "gemini", usage.started(), error="timeout")
         raise RuntimeError("connection reset")
 
-    monkeypatch.setattr(documents_server, "process_file", broken)
+    monkeypatch.setattr(documents, "process_file", broken)
     with pytest.raises(RuntimeError):
-        asyncio.run(documents_server.flow_extract(object(), pdf, "d1", {"documents": {}}))
+        asyncio.run(payment_tools.flow_extract(object(), pdf, "d1", {"documents": {}}))
     assert flow.stats[-1][1]["status"] == "error"
 
 
@@ -848,10 +850,10 @@ def test_zero_total_invoices_are_listed_but_never_pending(reconciliation_sql):
     assert zero.amounts == [0.0] and not unknown.amounts
     result = reconciliation.reconcile([zero, due], [reconciliation.Payment(99.0, None, "otro", "", "ingreso", "banco")])
     assert result["no_charge"] == [zero] and result["pending"] == [due]
-    assert documents_server.key_fields("factura", [{"Numero_Factura": "B54U", "Importe_Total": "0.00"}], "a")["amount"] == 0.0
-    summary = documents_server.summarize(result, Path("r.xlsx"), language="en")
+    assert payment_tools.key_fields("factura", [{"Numero_Factura": "B54U", "Importe_Total": "0.00"}], "a")["amount"] == 0.0
+    summary = payment_tools.summarize(result, Path("r.xlsx"), language="en")
     assert "No amount due: B54U-LKD2-D786" in summary and "Pending: EPK8-XXA4-D786" in summary
-    spanish = documents_server.summarize(result, Path("r.xlsx"), language="es")
+    spanish = payment_tools.summarize(result, Path("r.xlsx"), language="es")
     assert "Sin importe a pagar: B54U-LKD2-D786" in spanish and "Pendiente: EPK8-XXA4-D786" in spanish
 
 
@@ -860,7 +862,7 @@ def test_invoice_without_totals_is_completed_with_gemini(tmp_path, monkeypatch, 
     pdf = tmp_path / "factura.pdf"
     pdf.write_bytes(b"%PDF-1.4")
     original = [{"Numero_Factura": "EPK8", "Importe_Total": "NO_ENCONTRADO"}]
-    monkeypatch.setattr(documents_server.vision, "available", lambda: True)
+    monkeypatch.setattr(documents.vision, "available", lambda: True)
     answers = iter([{"rows": [{"Numero_Factura": "EPK8", "Importe_Total": "0.24", "Moneda": "USD"}]}, {"rows": [{"Numero_Factura": "EPK8"}]}])
 
     async def fake_json(path, prompt, step="generate"):
@@ -868,10 +870,10 @@ def test_invoice_without_totals_is_completed_with_gemini(tmp_path, monkeypatch, 
         assert "Invoice_Standard" not in prompt and "Numero_Factura" in prompt
         return next(answers)
 
-    monkeypatch.setattr(documents_server.vision, "generate_json", fake_json)
-    completed = asyncio.run(documents_server.complete_invoice(pdf, original))
+    monkeypatch.setattr(documents.vision, "generate_json", fake_json)
+    completed = asyncio.run(payment_tools.complete_invoice(pdf, original))
     assert completed[0]["Importe_Total"] == "0.24"
-    assert asyncio.run(documents_server.complete_invoice(pdf, original)) == original
+    assert asyncio.run(payment_tools.complete_invoice(pdf, original)) == original
 
 
 def test_invoice_total_already_including_tax_is_not_taxed_twice(reconciliation_sql):
@@ -886,7 +888,7 @@ def test_statement_insights_sum_deposits_and_withdrawals():
     """Bank statements get movement counts and totals for Ignite Chat."""
     rows = [{"Fecha_Movimiento": "01/11/2026", "Deposito": "100"}, {"Fecha_Movimiento": "02/11/2026", "Retiro": "40"},
             {"Fecha_Movimiento": "03/11/2026", "Deposito": "60"}]
-    facts = documents_server.insights("estado_cuenta", rows, {})
+    facts = payment_tools.insights("estado_cuenta", rows, {})
     assert facts == {"rows": 3, "deposits": 2, "deposits_total": 160.0, "withdrawals": 1, "withdrawals_total": 40.0}
 
 
@@ -914,5 +916,5 @@ def test_flow_runs_as_a_watcher_and_the_agent_knows_it():
     assert "watch" not in cloud and "AUTOPILOT_DATABASE_URL" in cloud["env"]
     assert cloud["env"]["AUTOPILOT_FLOW_READS_LOCAL_SOURCES"] == "false" and cloud["env"]["AUTOPILOT_SMTP_PASSWORD"] == "{secret:AUTOPILOT_SMTP_PASSWORD}"
     assert cloud_servers["email"]["env"]["AUTOPILOT_SMTP_PASSWORD"] == "{secret:AUTOPILOT_SMTP_PASSWORD}"
-    prompt = (APP_DIR / "config" / "prompts" / "agent_system.md").read_text(encoding="utf-8")
+    prompt = (APP_DIR / "config" / "prompts" / "conciliacion_pagos" / "agent.md").read_text(encoding="utf-8")
     assert all(name in prompt for name in ("process_payment_inbox", "flow_status", "search_ignite_rag", "register_reconciliation_source"))

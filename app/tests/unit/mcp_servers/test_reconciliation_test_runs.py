@@ -17,8 +17,10 @@ import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 from psycopg.rows import dict_row
 
-from mcp_servers.business import documents_server, flow_store, ignite_client, reconciliation, reconciliation_mirror
-from mcp_servers.business.reconciliation import Invoice, Payment, reconcile, validate_invoices
+from mcp_servers.business import documents, ignite_client
+from mcp_servers.business.conciliacion_pagos import flow_store, reconciliation, reconciliation_mirror
+from mcp_servers.business.conciliacion_pagos import tools as payment_tools
+from mcp_servers.business.conciliacion_pagos.reconciliation import Invoice, Payment, reconcile, validate_invoices
 
 from ..dbt_objects.neon_catalog import NeonCatalog, model_config, request_model
 
@@ -77,7 +79,7 @@ def test_decision_reference_is_stable_and_run_specific():
     """A later decision uses the same public reference without exposing the approval token."""
     def reference(state, run_id):
         """Extract the public reference from a business event."""
-        event = documents_server.decision_event(state, "es", [], run_id=run_id)
+        event = payment_tools.decision_event(state, "es", [], run_id=run_id)
         return json.loads(event.split("=", 1)[1])["process_hash"]
 
     run_id = str(uuid.uuid4())
@@ -91,7 +93,7 @@ def test_unreadable_invoice_is_tracked(monkeypatch):
     execute = Mock(return_value=[{"idx": 0, "unreadable": True}])
     monkeypatch.setattr(reconciliation, "_execute_dbt", execute)
     missing = []
-    assert documents_server.ledger_invoices([{"type": "factura", "name": "invoice.pdf"}], missing) == []
+    assert payment_tools.ledger_invoices([{"type": "factura", "name": "invoice.pdf"}], missing) == []
     assert missing == ["invoice.pdf"]
     execute.assert_called_once_with("invoice_amounts", {"extractions": [
         {"idx": 0, "rows": [], "require_line_items": False}
@@ -107,7 +109,7 @@ def test_dbt_attention_survives_proposal_storage(monkeypatch):
     monkeypatch.setattr(reconciliation, "_execute_dbt", execute)
     result = reconciliation.reconcile([invoice], [payment])
     assert execute.call_args.args[0] == "match"
-    items = documents_server.decision_items(documents_server.reconciliation_test_outcomes(result))
+    items = payment_tools.decision_items(payment_tools.reconciliation_test_outcomes(result))
     assert items[0]["needs_attention"] is True
 
 
@@ -121,7 +123,7 @@ def test_empty_extraction_through_dbt(reconciliation_sql):
 
 def test_partial_completion_notice():
     """A successful match alone cannot confirm downstream steps."""
-    notice = documents_server.reconciliation_notice
+    notice = payment_tools.reconciliation_notice
     assert notice("en", "completed", "run", True) == ""
     assert notice("es", "not_applicable", "run", True) == ""
     assert "automated review" in notice("en", "error", "run", True)
@@ -134,9 +136,9 @@ def test_partial_completion_notice():
 async def test_retry_only_transient_advisory_errors(monkeypatch):
     """Retry one transient call and leave configuration failures alone."""
     review = Mock(side_effect=[{"status": "error", "error": "APITimeoutError"}, {"status": "completed"}, {"status": "disabled"}])
-    monkeypatch.setattr(documents_server.foundry_reconciliation, "review_candidates", review)
-    assert (await documents_server.review_with_retry([{}]))["status"] == "completed"
-    assert (await documents_server.review_with_retry([{}]))["status"] == "disabled"
+    monkeypatch.setattr(payment_tools.foundry_reconciliation, "review_candidates", review)
+    assert (await payment_tools.review_with_retry([{}]))["status"] == "completed"
+    assert (await payment_tools.review_with_retry([{}]))["status"] == "disabled"
     assert review.call_count == 3
 
 
@@ -149,7 +151,7 @@ def test_audit_preserves_a_formatted_invoice_number(monkeypatch):
     monkeypatch.setattr(reconciliation, "_execute_dbt", Mock(return_value=rows))
     result = reconcile([invoice], [])
     result["unusable"] = []
-    assert documents_server.reconciliation_test_outcomes(result)[0]["invoice_number"] == "F004-00006392"
+    assert payment_tools.reconciliation_test_outcomes(result)[0]["invoice_number"] == "F004-00006392"
 
 
 @pytest.fixture
@@ -160,15 +162,15 @@ def cached_inputs(tmp_path, monkeypatch):
     invoice.write_bytes(b"synthetic invoice")
     payments = tmp_path / "payments.csv"
     payments.write_text("Date,Amount,Reference,Currency\n2025-10-02,-100.00,F001-123,PEN\n", encoding="utf-8")
-    digest = documents_server.file_hash(invoice)
+    digest = documents.file_hash(invoice)
     ledger = {"documents": {digest: {"name": invoice.name, "type": "factura", "template": "Invoice_Standard",
                                       "sha": digest, "rows": [{
                                           "Numero_Factura": "F001-123", "Fecha_Factura": "01/10/2025",
                                           "Emisor": "Supplier", "Moneda": "PEN", "Descripcion": "Service",
                                           "Cantidad": "1", "Precio_Unitario": "100.00", "Importe_Total": "100.00",
                                       }]}}}
-    monkeypatch.setattr(documents_server, "load_ledger", Mock(return_value=ledger))
-    monkeypatch.setattr(documents_server, "save_ledger", Mock(side_effect=AssertionError("Test touched the live ledger")))
+    monkeypatch.setattr(documents, "load_ledger", Mock(return_value=ledger))
+    monkeypatch.setattr(documents, "save_ledger", Mock(side_effect=AssertionError("Test touched the live ledger")))
     monkeypatch.setattr(ignite_client, "extract", Mock(side_effect=AssertionError("Test uploaded to Ignite")))
     return {"invoices": [str(invoice)], "payments": [str(payments)], "output_path": str(tmp_path / "report.xlsx"),
             "test_label": "Invoice smoke test", "language": "en"}
@@ -198,9 +200,9 @@ async def test_duplicate_models_block_extraction(test_inputs, monkeypatch, tmp_p
     monkeypatch.setattr(flow_store, "start_reconciliation_test", Mock(return_value={}))
     monkeypatch.setattr(flow_store, "finish_reconciliation_test", Mock())
     process = Mock()
-    monkeypatch.setattr(documents_server, "process_file", process)
+    monkeypatch.setattr(documents, "process_file", process)
     with pytest.raises(ToolError, match="AUTOPILOT_DBT_UNAVAILABLE=true"):
-        await documents_server.reconcile_payments(**{**test_inputs, "language": "es", "test_label": label})
+        await payment_tools.reconcile_payments(**{**test_inputs, "language": "es", "test_label": label})
     process.assert_not_called()
 
 
@@ -211,7 +213,7 @@ async def test_reconciliation_test_waits_for_approval_before_excel_release(test_
     calls.start.return_value = {"status": "waiting"}
     monkeypatch.setattr(reconciliation_mirror, "start_warmup", calls.warmup)
     history = Mock(side_effect=AssertionError("Synthetic test tried to read operational history"))
-    monkeypatch.setattr(documents_server.foundry_reconciliation, "attach_neon_history", history)
+    monkeypatch.setattr(payment_tools.foundry_reconciliation, "attach_neon_history", history)
     Path(test_inputs["payments"][0]).write_text(
         "Date,Amount,Reference,Currency\n2025-10-02,-90.00,TEST-F001-124,PEN\n"
         "2025-10-02,-100.00,TEST-F001-123,PEN\n2025-10-02,-11.00,TEST-F001-1234,PEN\n",
@@ -219,9 +221,9 @@ async def test_reconciliation_test_waits_for_approval_before_excel_release(test_
     )
     monkeypatch.setattr(flow_store, "start_reconciliation_test", calls.start)
     monkeypatch.setattr(flow_store, "stage_reconciliation_test", calls.stage)
-    monkeypatch.setattr(documents_server, "mirror_reconciliation_test", calls.mirror)
+    monkeypatch.setattr(payment_tools, "mirror_reconciliation_test", calls.mirror)
 
-    summary = await documents_server.reconcile_payments(**test_inputs)
+    summary = await payment_tools.reconcile_payments(**test_inputs)
 
     history.assert_not_called()
     calls.warmup.assert_called_once_with()
@@ -233,7 +235,7 @@ async def test_reconciliation_test_waits_for_approval_before_excel_release(test_
     assert calls.stage.call_args.args[1][0]["payment_reference"] == "TEST-F001-123"
     assert len(reconciliation._execute_dbt.call_args.args[1]["payments"]) == 1
     assert calls.stage.call_args.args[2] == [{
-        "sha256": documents_server.file_hash(Path(test_inputs["invoices"][0])),
+        "sha256": documents.file_hash(Path(test_inputs["invoices"][0])),
         "invoice_number": "F001-123",
         "file_name": "invoice.pdf",
         "source": "local_ledger_cache",
@@ -255,16 +257,16 @@ async def test_owner_approval_releases_the_report_then_the_dashboard(monkeypatch
     path = tmp_path / "proposal.xlsx"
     path.write_bytes(b"proposal")
     staged = {"approval_call": "vote", "report_path": str(path), "outcomes": [{"outcome": "matched"}], "invoice_inputs": [],
-              "artifact": {"sha256": documents_server.file_hash(path)}}
+              "artifact": {"sha256": documents.file_hash(path)}}
     finish = Mock()
     reject = Mock(return_value=True)
     mirror = Mock(return_value=True)
     monkeypatch.setattr(flow_store, "staged_reconciliation_test", Mock(return_value=staged))
     monkeypatch.setattr(flow_store, "finish_reconciliation_test", finish)
     monkeypatch.setattr(flow_store, "reject_staged_reconciliation_test", reject)
-    monkeypatch.setattr(documents_server, "mirror_reconciliation_test", mirror)
+    monkeypatch.setattr(payment_tools, "mirror_reconciliation_test", mirror)
 
-    approved = await documents_server.approve_reconciliation_test(
+    approved = await payment_tools.approve_reconciliation_test(
         run_id, "approve", "The four invoices match.", call_id="vote", language="en",
     )
 
@@ -274,11 +276,11 @@ async def test_owner_approval_releases_the_report_then_the_dashboard(monkeypatch
     assert str(path) in approved and "AUTOPILOT_AZURE_MIRROR=confirmed" in approved
     path.write_bytes(b"changed")
     with pytest.raises(ToolError, match="not ready"):
-        await documents_server.approve_reconciliation_test(run_id, "approve", "Verified", call_id="vote", language="en")
+        await payment_tools.approve_reconciliation_test(run_id, "approve", "Verified", call_id="vote", language="en")
     finish.assert_called_once()
 
     mirror.reset_mock()
-    rejected = await documents_server.approve_reconciliation_test(
+    rejected = await payment_tools.approve_reconciliation_test(
         run_id, "reject", "Hold this proposal.", call_id="vote", language="es",
     )
 
@@ -291,7 +293,7 @@ async def test_owner_approval_releases_the_report_then_the_dashboard(monkeypatch
 @pytest.mark.asyncio
 async def test_test_fixture_records_only_its_ignite_extraction(test_inputs, monkeypatch):
     """Verified fixture rows retain their source ID without acquiring shared-flow IDs."""
-    ledger = documents_server.load_ledger()
+    ledger = documents.load_ledger()
     cached = ledger["documents"].popitem()[1]
     extraction_id = "d82458ff-77ca-4748-a590-28f7e798fea2"
     monkeypatch.setattr(flow_store, "cached_invoice", Mock(return_value={
@@ -300,9 +302,9 @@ async def test_test_fixture_records_only_its_ignite_extraction(test_inputs, monk
     monkeypatch.setattr(flow_store, "start_reconciliation_test", Mock(return_value={"status": "waiting"}))
     stage = Mock()
     monkeypatch.setattr(flow_store, "stage_reconciliation_test", stage)
-    monkeypatch.setattr(documents_server, "mirror_reconciliation_test", Mock(return_value=False))
+    monkeypatch.setattr(payment_tools, "mirror_reconciliation_test", Mock(return_value=False))
 
-    await documents_server.reconcile_payments(**test_inputs)
+    await payment_tools.reconcile_payments(**test_inputs)
 
     source, = stage.call_args.args[2]
     assert source["source"] == "test_fixture_cache"
@@ -321,12 +323,12 @@ async def test_reconciliation_status_exposes_provenance_only_for_an_explicit_tes
         [{"is_test": True, "report_path": "reports/test.xlsx", "invoice_inputs": None}],
         [{"is_test": True, "report_path": "reports/test.xlsx", "invoice_inputs": None}],
     ])
-    monkeypatch.setattr(documents_server, "open_flow", Mock(return_value=connection))
+    monkeypatch.setattr(payment_tools, "open_flow", Mock(return_value=connection))
     monkeypatch.setattr(flow_store, "reconciliation_history", history)
 
-    assert json.loads(await documents_server.reconciliation_status(run_id))[0]["invoice_inputs"] == inputs
-    assert json.loads(await documents_server.reconciliation_status(run_id))[0]["invoice_inputs"] is None
-    assert "invoice_inputs" not in json.loads(await documents_server.reconciliation_status())[0]
+    assert json.loads(await payment_tools.reconciliation_status(run_id))[0]["invoice_inputs"] == inputs
+    assert json.loads(await payment_tools.reconciliation_status(run_id))[0]["invoice_inputs"] is None
+    assert "invoice_inputs" not in json.loads(await payment_tools.reconciliation_status())[0]
     assert connection.close.call_count == 3
 
 
@@ -335,27 +337,27 @@ async def test_status_distinguishes_payment_and_dashboard(monkeypatch):
     """A reporting delay does not make the four matched invoices unpaid."""
     row = dict(is_test=True, matched=4, pending=0, review=0, unidentified=0, status="done",
                report_ready=True, azure_mirror_pending=True, report_path="report.xlsx")
-    monkeypatch.setattr(documents_server, "open_flow", Mock(return_value=Mock()))
+    monkeypatch.setattr(payment_tools, "open_flow", Mock(return_value=Mock()))
     monkeypatch.setattr(flow_store, "reconciliation_history", Mock(return_value=[row.copy()]))
-    result = json.loads(await documents_server.reconciliation_status(language="es"))[0]
+    result = json.loads(await payment_tools.reconciliation_status(language="es"))[0]
     assert result["azure_mirror_pending"] and result["matched"] == 4
     message = result["message"]
     assert "conciliadas: 4" in message and "Pendientes de pago: 0" in message
     assert "Excel" in message and "Falta actualizar el panel" in message
     assert all(term not in message for term in ("Neon", "Azure", "AUTOPILOT_", "pyodbc"))
     row["azure_mirror_pending"] = False
-    assert "dashboard update was confirmed" in documents_server.reconciliation_message(row, "en")
+    assert "dashboard update was confirmed" in payment_tools.reconciliation_message(row, "en")
     row["report_ready"] = False
-    assert "not ready" in documents_server.reconciliation_message(row, "en")
+    assert "not ready" in payment_tools.reconciliation_message(row, "en")
     row["status"] = "failed"
-    assert "did not finish" in documents_server.reconciliation_message(row, "en")
+    assert "did not finish" in payment_tools.reconciliation_message(row, "en")
 
 
 @pytest.mark.asyncio
 async def test_retry_validates_saved_test_before_publishing(monkeypatch):
     """Block live and incomplete records, then verify the localized retry result."""
     run_id = "185b569a-e99c-4e74-8960-63808e68a9e3"
-    retry = documents_server.retry_reconciliation_test_mirror
+    retry = payment_tools.retry_reconciliation_test_mirror
     monkeypatch.setattr(flow_store, "connect", MagicMock())
     history = Mock(return_value=[{"is_test": False}])
     monkeypatch.setattr(flow_store, "reconciliation_history", history)
@@ -389,7 +391,7 @@ async def test_reconciliation_test_refuses_a_fresh_shared_extraction(test_inputs
     if not refresh:
         Path(test_inputs["invoices"][0]).write_bytes(b"uncached synthetic invoice")
     with pytest.raises(ToolError, match=message):
-        await documents_server.reconcile_payments(**test_inputs, refresh_extractions=refresh)
+        await payment_tools.reconcile_payments(**test_inputs, refresh_extractions=refresh)
 
     finish.assert_called_once_with(start.call_args.args[0], "failed", [], "ToolError")
     ignite_client.extract.assert_not_called()
@@ -401,10 +403,10 @@ async def test_reconciliation_test_does_not_publish_after_neon_write_failure(tes
     monkeypatch.setattr(flow_store, "start_reconciliation_test", Mock(return_value={"status": "waiting"}))
     monkeypatch.setattr(flow_store, "stage_reconciliation_test", Mock(side_effect=psycopg.OperationalError))
     mirror = Mock()
-    monkeypatch.setattr(documents_server, "mirror_reconciliation_test", mirror)
+    monkeypatch.setattr(payment_tools, "mirror_reconciliation_test", mirror)
 
     with pytest.raises(ToolError, match="could not confirm that your test results were saved"):
-        await documents_server.reconcile_payments(**test_inputs)
+        await payment_tools.reconcile_payments(**test_inputs)
 
     mirror.assert_not_called()
 
@@ -417,10 +419,10 @@ async def test_failed_export_never_queues_or_mirrors_a_saved_test(test_inputs, m
     events.start.return_value = {"status": "waiting"}
     monkeypatch.setattr(flow_store, "start_reconciliation_test", events.start)
     monkeypatch.setattr(flow_store, "finish_reconciliation_test", events.finish)
-    monkeypatch.setattr(documents_server, "mirror_reconciliation_test", events.mirror)
+    monkeypatch.setattr(payment_tools, "mirror_reconciliation_test", events.mirror)
 
     with pytest.raises(ToolError, match="Test reference"):
-        await documents_server.reconcile_payments(**test_inputs)
+        await payment_tools.reconcile_payments(**test_inputs)
 
     assert [call[0] for call in events.mock_calls] == ["start", "finish"]
     assert events.finish.call_args.args[1:] == ("failed", [], "ToolError")
@@ -571,7 +573,7 @@ def test_cached_invoice_without_extraction_id_still_publishes_items(reconciliati
                        "invoice_number": "RZR-2026-904", "ignite_extraction_id": None}]
             register_voters(db)
             outcomes = [{"outcome": "matched", "invoice_number": "RZR-2026-904", "score": 100}]
-            documents_server.record_foundry_outcomes(outcomes, {
+            payment_tools.record_foundry_outcomes(outcomes, {
                 "status": "completed", "agent": "advisor", "recommendations": [
                     {"case_id": "matched-1", "recommendation": "suggested_match", "confidence": 0.85}]})
             token = flow_store.stage_reconciliation_test(run_id, outcomes, inputs, "report.xlsx")
@@ -678,9 +680,9 @@ def test_incomplete_reporting_settings_preserve_saved_test(monkeypatch, executab
     monkeypatch.setattr(flow_store, "connect", connection)
     monkeypatch.setattr(flow_store, "reconciliation_history", Mock(return_value=[
         {"is_test": True, "status": "done", "report_ready": True}]))
-    assert documents_server.mirror_reconciliation_test("test") is False
+    assert payment_tools.mirror_reconciliation_test("test") is False
     with pytest.raises(ToolError, match="servicio de informes") as error:
-        documents_server.mirror_reconciliation_test("test", diagnose=True, language="es")
+        payment_tools.mirror_reconciliation_test("test", diagnose=True, language="es")
     assert "private-host" not in str(error.value)
 
 
@@ -697,11 +699,11 @@ def test_missing_dbt_adapter_is_reported_on_explicit_retry(monkeypatch):
     monkeypatch.setattr(flow_store, "connect", connection)
     error = Mock(returncode=1, stdout=b"The optional dependency `pyodbc` is not installed.", stderr=b"")
     monkeypatch.setattr(reconciliation_mirror.subprocess, "run", Mock(return_value=error))
-    assert documents_server.mirror_reconciliation_test("test") is False
+    assert payment_tools.mirror_reconciliation_test("test") is False
     monkeypatch.setattr(flow_store, "reconciliation_history", Mock(return_value=[
         {"is_test": True, "status": "done", "report_ready": True}]))
     with pytest.raises(ToolError, match="reporting service") as error:
-        documents_server.mirror_reconciliation_test("test", diagnose=True, language="en")
+        payment_tools.mirror_reconciliation_test("test", diagnose=True, language="en")
     assert "pyodbc" not in str(error.value)
 
 
@@ -709,9 +711,9 @@ def test_desktop_defers_azure_publish_to_the_cloud_node(monkeypatch):
     """Without managed identity, the PC leaves the dashboard pending for the cloud publisher."""
     monkeypatch.setattr(reconciliation_mirror, "enabled", lambda: True)
     monkeypatch.setattr(reconciliation_mirror, "publishes_locally", lambda: False)
-    assert documents_server.mirror_reconciliation_test("test") is False
+    assert payment_tools.mirror_reconciliation_test("test") is False
     with pytest.raises(ToolError, match="cloud"):
-        documents_server.mirror_reconciliation_test("test", diagnose=True, language="en")
+        payment_tools.mirror_reconciliation_test("test", diagnose=True, language="en")
     assert reconciliation_mirror.publish_pending(Mock()) == set()
     assert reconciliation_mirror.publish_pending(Mock(), run_id="49955d5d-12fc-4c28-9983-a52ffaa5ccaa") == set()
 
@@ -793,30 +795,30 @@ async def test_dashboard_retry_confirms_only_a_saved_operational_success(monkeyp
     monkeypatch.setattr(flow_store, "reconciliation_history", Mock(return_value=[row]))
     monkeypatch.setattr(reconciliation_mirror, "publishes_locally", lambda: True)
     monkeypatch.setattr(reconciliation_mirror, "publish_pending", Mock(return_value=set()))
-    result = await documents_server.publish_reconciliation_mirrors(target, language="en")
+    result = await payment_tools.publish_reconciliation_mirrors(target, language="en")
     assert "AUTOPILOT_AZURE_MIRROR=confirmed" in result
     row["azure_mirror_pending"] = True
     with pytest.raises(ToolError, match="synchronization failed"):
-        await documents_server.publish_reconciliation_mirrors(target, language="en")
+        await payment_tools.publish_reconciliation_mirrors(target, language="en")
     row["is_test"] = True
-    assert "confirmed" not in await documents_server.publish_reconciliation_mirrors(target, language="en")
+    assert "confirmed" not in await payment_tools.publish_reconciliation_mirrors(target, language="en")
 
 
 @pytest.mark.asyncio
 async def test_publish_reconciliation_mirrors_distinguishes_empty_queue_from_sync_failure(monkeypatch):
     """Missing work is a calm empty-queue reply; driver failures surface as synchronization errors."""
     monkeypatch.setattr(reconciliation_mirror, "publishes_locally", lambda: True)
-    monkeypatch.setattr(documents_server, "publish_pending_mirrors", Mock(return_value=set()))
-    empty = await documents_server.publish_reconciliation_mirrors(
+    monkeypatch.setattr(payment_tools, "publish_pending_mirrors", Mock(return_value=set()))
+    empty = await payment_tools.publish_reconciliation_mirrors(
         run_id="49955d5d-12fc-4c28-9983-a52ffaa5ccaa", language="en",
     )
     assert "queue" in empty.casefold() or "nothing" in empty.casefold()
     with pytest.raises(ToolError, match="Name the reconciliation|Indica la referencia"):
-        await documents_server.publish_reconciliation_mirrors(run_id="", language="en")
-    monkeypatch.setattr(documents_server, "publish_pending_mirrors",
+        await payment_tools.publish_reconciliation_mirrors(run_id="", language="en")
+    monkeypatch.setattr(payment_tools, "publish_pending_mirrors",
                         Mock(side_effect=RuntimeError("ODBC connection failed")))
     with pytest.raises(ToolError, match="synchronization failed|Falló la sincronización"):
-        await documents_server.publish_reconciliation_mirrors(
+        await payment_tools.publish_reconciliation_mirrors(
             run_id="49955d5d-12fc-4c28-9983-a52ffaa5ccaa", language="en",
         )
 
@@ -830,10 +832,10 @@ async def test_retry_of_completed_request_reuses_existing_neon_run(test_inputs, 
     finish = Mock()
     monkeypatch.setattr(flow_store, "start_reconciliation_test", start)
     monkeypatch.setattr(flow_store, "finish_reconciliation_test", finish)
-    monkeypatch.setattr(documents_server, "mirror_reconciliation_test", mirror)
-    monkeypatch.setattr(documents_server, "load_ledger", Mock(side_effect=AssertionError("Completed test was rerun")))
+    monkeypatch.setattr(payment_tools, "mirror_reconciliation_test", mirror)
+    monkeypatch.setattr(documents, "load_ledger", Mock(side_effect=AssertionError("Completed test was rerun")))
 
-    result = await documents_server.reconcile_payments(**test_inputs, test_run_id=run_id)
+    result = await payment_tools.reconcile_payments(**test_inputs, test_run_id=run_id)
 
     assert run_id in result and "dashboard update was confirmed" in result
     assert start.call_args.args[0] == run_id
@@ -900,6 +902,9 @@ def test_dbt_cli_completes_validation_and_payment_match(reconciliation_dsn, monk
     """
     if not shutil.which("dbt"):
         pytest.skip("The actual dbt integration test requires dbt on PATH")
+    # Track this run's handoffs while still executing the real CLI. Other runs can share the database.
+    dbt_run = Mock(wraps=reconciliation._run_dbt_model)
+    monkeypatch.setattr(reconciliation, "_run_dbt_model", dbt_run)
     monkeypatch.setattr(flow_store, "database_url", lambda: reconciliation_dsn)
     monkeypatch.setattr(reconciliation, "database_url", lambda: reconciliation_dsn)
     date_paid = date(2026, 12, 2)
@@ -915,7 +920,11 @@ def test_dbt_cli_completes_validation_and_payment_match(reconciliation_dsn, monk
     result = reconcile([invoice], [payment], today=date_paid)
     assert result["matched"][0]["score"] == 100
     with flow_store.connect() as database:
-        remaining = database.execute("select count(*) as total from ignite_flow.reconciliation_requests").fetchone()
+        request_ids = [uuid.UUID(call.args[0]) for call in dbt_run.call_args_list]
+        assert len(request_ids) >= 3
+        remaining = database.execute(
+            "select count(*) as total from ignite_flow.reconciliation_requests where id = any(%s)", (request_ids,),
+        ).fetchone()
     assert remaining["total"] == 0
 
 
@@ -937,7 +946,7 @@ def test_persisted_proposal_is_decided_once(reconciliation_dsn, monkeypatch, cho
             row = flow_store.reconciliation_history(database, run_id, 1)[0]
             assert row["approval_call"] and not row["report_ready"]
             assert flow_store.reconciliation_history(database, run_id, 1, pending_only=True)
-            assert "esperan tu aprobación" in documents_server.reconciliation_message(row, "es")
+            assert "esperan tu aprobación" in payment_tools.reconciliation_message(row, "es")
             assert flow_store.staged_reconciliation_test(run_id)["approval_call"] == row["approval_call"]
             register_voters(database)
             assert flow_store.finish_reconciliation_test(run_id, "completed", [], actor="owner", reason="First",
@@ -959,7 +968,7 @@ def test_persisted_proposal_is_decided_once(reconciliation_dsn, monkeypatch, cho
             assert not row["approval_call"] and row["owner_decision"] == choice
             assert not flow_store.reconciliation_history(database, run_id, 1, pending_only=True)
             if choice == "reject":
-                assert "Rechazado" in documents_server.reconciliation_message(row, "es")
+                assert "Rechazado" in payment_tools.reconciliation_message(row, "es")
             assert row["report_ready"] == row["azure_mirror_pending"] == (choice == "approve")
             audit = database.execute("select summary::jsonb as details from ignite_flow.reconciliation_runs where id = %s",
                                      (run_id,)).fetchone()["details"]
@@ -970,9 +979,9 @@ def test_persisted_proposal_is_decided_once(reconciliation_dsn, monkeypatch, cho
 
 def test_cross_node_draft_uses_confined_blob_copy(tmp_path, monkeypatch):
     """Another operating system's path cannot be used as a local destination for the verified copy."""
-    monkeypatch.setattr(documents_server, "autopilot_folder", lambda *args: tmp_path)
+    monkeypatch.setattr(documents, "autopilot_folder", lambda *args: tmp_path)
     key = str(uuid.uuid4())
-    path = documents_server.proposal_report_path("other-host/report.xlsx", {"key": key, "sha256": "digest"})
+    path = payment_tools.proposal_report_path("other-host/report.xlsx", {"key": key, "sha256": "digest"})
     assert path == tmp_path / f"Reconciliation_{key}.xlsx"
 
 
@@ -1168,9 +1177,9 @@ def test_matched_foundry_audit_is_independent_of_review_queue():
             {"outcome": "matched", "details": {"validated_outcome": True}}]
     advice = {"status": "completed", "agent": "agent", "recommendations": [
         {"case_id": "matched-1", "recommendation": "suggested_match", "confidence": 0.85, "evidence": ["private"]}]}
-    documents_server.record_foundry_outcomes(rows, advice)
+    payment_tools.record_foundry_outcomes(rows, advice)
     assert rows[0]["score"] == 100
-    assert documents_server.decision_items(rows)[0]["foundry"] == {
+    assert payment_tools.decision_items(rows)[0]["foundry"] == {
         "case_id": "matched-1", "agent": "agent", "status": "completed",
         "recommendation": "suggested_match", "confidence": 0.85}
     assert rows[1]["details"]["foundry"]["case_id"] == "review-1"
@@ -1191,7 +1200,7 @@ async def test_local_perfect_match_advisory_and_mirror_retry(cached_inputs, reco
         "Date,Amount,Reference,Currency,Description\n2025-10-02,-100.00,F001-123,PEN,Supplier\n", encoding="utf-8")
     advisory = Mock(return_value={"status": "completed", "agent": "local-advisor", "recommendations": [
         {"case_id": "matched-1", "recommendation": "suggested_match", "confidence": 0.85}]})
-    monkeypatch.setattr(documents_server.foundry_reconciliation, "review_candidates", advisory)
+    monkeypatch.setattr(payment_tools.foundry_reconciliation, "review_candidates", advisory)
     monkeypatch.setattr(reconciliation_mirror, "enabled", lambda: True)
     monkeypatch.setattr(reconciliation_mirror, "publishes_locally", lambda: True)
     monkeypatch.setattr(reconciliation_mirror, "start_warmup", Mock())
@@ -1204,13 +1213,13 @@ async def test_local_perfect_match_advisory_and_mirror_retry(cached_inputs, reco
         # CI starts with an empty PostgreSQL service. Render the real projection in this transaction.
         db.execute(NeonCatalog().fixture("publication").install_outcomes())
         register_voters(db)
-        await documents_server.reconcile_payments(**cached_inputs, test_run_id=run_id)
+        await payment_tools.reconcile_payments(**cached_inputs, test_run_id=run_id)
         assert advisory.call_args.args[0][0]["case_id"] == "matched-1"
         for actor in ("reviewer", "owner"):
             proposal = flow_store.staged_reconciliation_test(run_id)
             assert proposal["outcomes"][0]["score"] == 100
             publish.assert_not_called()
-            reply = await documents_server.approve_reconciliation_test(
+            reply = await payment_tools.approve_reconciliation_test(
                 run_id, "approve", "Verified payment", call_id=proposal["approval_call"], actor=actor, language="en")
         assert "AUTOPILOT_AZURE_MIRROR=pending" in reply
         saved = flow_store.reconciliation_history(db, run_id, 1)[0]
@@ -1218,7 +1227,7 @@ async def test_local_perfect_match_advisory_and_mirror_retry(cached_inputs, reco
         evidence, = saved["foundry_results"]
         assert evidence == {"status": "completed", "agent": "local-advisor", "case_id": "matched-1",
                             "recommendation": "suggested_match", "confidence": 0.85}
-        retry = await documents_server.retry_reconciliation_test_mirror(run_id, language="en")
+        retry = await payment_tools.retry_reconciliation_test_mirror(run_id, language="en")
         assert "AUTOPILOT_AZURE_MIRROR=confirmed" in retry
         assert not flow_store.reconciliation_history(db, run_id, 1)[0]["azure_mirror_pending"]
         advisory.assert_called_once()

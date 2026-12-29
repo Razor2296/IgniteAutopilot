@@ -5,7 +5,7 @@ from datetime import date
 
 import pytest
 
-from mcp_servers.business import reconciliation as rec
+from mcp_servers.business.conciliacion_pagos import reconciliation as rec
 
 logger = logging.getLogger(__name__)
 

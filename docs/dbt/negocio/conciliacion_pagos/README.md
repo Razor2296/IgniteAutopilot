@@ -1,22 +1,20 @@
-# Caso de negocio · Conciliación de pagos
+# Business use case · Payment reconciliation
 
-**Qué resuelve:** cruza las facturas por pagar del ERP con los egresos del banco y dice, para cada factura, si ya se pagó,
-si hay que revisarla, si está pendiente o vencida; y para cada egreso sin factura, si es un pago sin identificar o un
-gasto bancario. Ignite Autopilot usa dos de estos reportes como fuentes para cruzar lo que llega por correo.
+This case matches ERP payables against bank outflows. Each invoice is paid, needs review, is pending or is overdue. Each outflow without an invoice is either an unidentified payment or a bank charge. Ignite Autopilot uses two reports to match incoming email documents.
 
-| Archivo | Capa |
+| File | Layer |
 |---|---|
-| [`00_caso_completo.dbml`](00_caso_completo.dbml) | Todas las capas y relaciones |
+| [`00_caso_completo.dbml`](00_caso_completo.dbml) | All layers and relationships |
 | [`01_fuentes.dbml`](01_fuentes.dbml) | 🟦 ERP `ap.*` + 🟪 seeds |
 | [`02_staging.dbml`](02_staging.dbml) | 🟩 `stg_erp__*` |
 | [`03_intermedio.dbml`](03_intermedio.dbml) | 🟧 `int_cruce_conciliacion` |
 | [`04_reportes.dbml`](04_reportes.dbml) | 🟢 `rpt_*` |
 
-## Linaje por capas
+## Lineage by layer
 
 ```mermaid
 flowchart LR
-    subgraph L1["🗄️ 1 · Fuentes (ERP, esquema ap)"]
+    subgraph L1["🗄️ 1 · Sources (ERP, ap schema)"]
         prov[proveedores]:::fuentes
         cta[cuentas_bancarias]:::fuentes
         fac[facturas]:::fuentes
@@ -32,10 +30,10 @@ flowchart LR
         smov[stg_erp__movimientos]:::staging
         spag[stg_erp__pagos]:::staging
     end
-    subgraph L3["⚙️ 3 · Intermedio"]
+    subgraph L3["⚙️ 3 · Intermediate"]
         cruce[int_cruce_conciliacion]:::intermedio
     end
-    subgraph L4["📊 4 · Reportes (rpt.rpt_*)"]
+    subgraph L4["📊 4 · Reports (rpt.rpt_*)"]
         rcon[rpt_conciliacion]:::reportes
         rres[rpt_resumen_conciliacion]:::reportes
         rven[rpt_facturas_por_vencer]:::reportes
@@ -45,7 +43,7 @@ flowchart LR
     end
     usp[["🛠️ ap.usp_conciliar(@aplicar)"]]:::consumidor
     autopilot(("🤖 Ignite Autopilot")):::consumidor
-    personas(("👥 Personas<br/>Excel / SQL")):::consumidor
+    personas(("👥 Users<br/>Excel / SQL")):::consumidor
 
     prov --> sprov
     cta --> scta
@@ -74,21 +72,21 @@ flowchart LR
     style L4 fill:#F4FBF4,stroke:#43A047
 ```
 
-## Qué responde cada reporte
+## Report guide
 
-| Reporte | Pregunta | Quién lo usa |
+| Report | Question | Audience |
 |---|---|---|
-| `rpt_conciliacion` | ¿Cómo está cada factura y cada egreso? (`resultado_codigo`: MATCHED, REVIEW_FUTURE_DATE, OVERDUE, PENDING, UNIDENTIFIED, BANK_CHARGE) | Personas, Excel |
-| `rpt_resumen_conciliacion` | ¿Cuántas y por cuánto en cada resultado? | Gerencia |
-| `rpt_facturas_por_vencer` | ¿Qué vence esta semana y qué ya venció? | Tesorería |
-| `rpt_antiguedad_saldos` | ¿Cuánto debemos a cada proveedor, por antigüedad? | Finanzas |
-| `rpt_facturas_para_conciliar` | ¿Qué dice el ERP que se debe? | Ignite Autopilot (fuente `invoices`) |
-| `rpt_movimientos_para_conciliar` | ¿Qué salió del banco? | Ignite Autopilot (fuente `payments`) |
+| `rpt_conciliacion` | What is the status of each invoice and outflow? (`resultado_codigo` values include MATCHED, REVIEW_FUTURE_DATE, OVERDUE, PENDING, UNIDENTIFIED and BANK_CHARGE.) | Users, Excel |
+| `rpt_resumen_conciliacion` | What are the count and total amount for each outcome? | Management |
+| `rpt_facturas_por_vencer` | What is due this week or already overdue? | Treasury |
+| `rpt_antiguedad_saldos` | How much do we owe each supplier by age of debt? | Finance |
+| `rpt_facturas_para_conciliar` | What does the ERP show as payable? | Ignite Autopilot (`invoices` source) |
+| `rpt_movimientos_para_conciliar` | Which funds left the bank account? | Ignite Autopilot (`payments` source) |
 
-## Reglas que viven en el caso
+## Case rules
 
-- **Ventana de fechas:** `vars.ventana_dias_antes` (5) y `ventana_dias_despues` (60) en `dbt_project.yml`.
-- **Criterios del cruce:** seed `criterios_cruce` (3 pago vinculado en el ERP · 2 monto + n° de factura · 1 monto + proveedor).
-- **Gastos bancarios:** seed `palabras_gasto_bancario`.
-- **Idioma de los textos:** `vars.report_language` (`en` por defecto, `es` a pedido); los filtros usan siempre `resultado_codigo`.
-- **Aplicar en el ERP:** `ap.usp_conciliar(@aplicar = 1)` lee `int_cruce_conciliacion` y marca pagos, movimientos y facturas.
+- **Date window.** See `vars.ventana_dias_antes` (5) and `ventana_dias_despues` (60) in `dbt_project.yml`.
+- **Match criteria.** The `criterios_cruce` seed assigns 3 to a linked ERP payment, 2 to an amount and invoice number match, and 1 to an amount and supplier match.
+- **Bank charges.** See the `palabras_gasto_bancario` seed.
+- **Report language.** `vars.report_language` defaults to `en` and accepts `es` on request. Filters always use `resultado_codigo`.
+- **Apply to ERP.** `ap.usp_conciliar(@aplicar = 1)` reads `int_cruce_conciliacion` and marks payments, transactions and invoices.

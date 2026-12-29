@@ -14,7 +14,7 @@ from jinja2 import Environment, StrictUndefined
 from psycopg import sql
 from psycopg.rows import dict_row
 
-from mcp_servers.business import flow_store, reconciliation, reconciliation_mirror
+from mcp_servers.business.conciliacion_pagos import flow_store, reconciliation, reconciliation_mirror
 
 from ..dbt_objects.neon_catalog import NeonCatalog
 

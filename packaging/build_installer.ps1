@@ -55,6 +55,7 @@ $pyiArgs = @(
     '--add-data', "$(Join-Path $app 'dbt_objects\models');dbt_objects\models",
     '--add-data', "$(Join-Path $app 'dbt_objects\seeds');dbt_objects\seeds",
     '--add-data', "$(Join-Path $app 'dbt_objects\sql\conciliacion_pagos');dbt_objects\sql\conciliacion_pagos",
+    '--add-data', "$(Join-Path $app 'dbt_objects\sql\comunes');dbt_objects\sql\comunes",
     '--add-data', "$(Join-Path $app 'desktop\icon.ico');.",
     '--collect-submodules', 'backend', '--collect-submodules', 'server', '--collect-submodules', 'mcp_servers',
     '--hidden-import', 'desktop.launcher', '--hidden-import', 'win32timezone',
@@ -77,7 +78,7 @@ try {
 }
 $dist = Join-Path $work "dist\$name"
 $toc = Get-Content (Join-Path $work "build\$name\PYZ-00.toc") -Raw
-foreach ($module in 'server.main', 'mcp_servers.core.workspace_server', 'mcp_servers.business.documents_server', 'mcp_servers.shared.ide_client', 'desktop.launcher') {
+foreach ($module in 'server.main', 'mcp_servers.core.workspace_server', 'mcp_servers.business.documents_server', 'mcp_servers.business.ignite_search', 'mcp_servers.business.conciliacion_pagos.tools', 'mcp_servers.shared.ide_client', 'desktop.launcher') {
     if ($toc -notmatch [regex]::Escape("'$module'")) { throw "Build is missing $module" }
 }
 Write-Host "   app folder: $dist"

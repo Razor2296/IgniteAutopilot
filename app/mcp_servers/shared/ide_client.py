@@ -18,8 +18,7 @@ from mcp.server.stdio import stdio_server
 from backend.core.i18n import tr
 from backend.core.logging_setup import get_logger
 from backend.core.module_config import module_value
-from backend.core.paths import data_dir
-from backend.core.runtime import module_command
+from backend.core.runtime import data_dir, module_command
 from backend.core.settings import get_secret, get_settings
 from backend.tools.mcp_gateway import OWNER_HEADER, error_result, owner_identity
 

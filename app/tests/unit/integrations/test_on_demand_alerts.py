@@ -6,9 +6,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from backend.core.activity import ActivityLog
 from backend.core.schemas import ActivityRecord
 from backend.core.settings import get_settings
+from backend.integrations.activity import ActivityLog
 from backend.integrations.watchers import health_text
 from mcp_servers.core import email_server
 

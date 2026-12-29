@@ -7,7 +7,8 @@ from unittest.mock import MagicMock, Mock
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
-from mcp_servers.business import documents_server, flow_store, reconciliation
+from mcp_servers.business.conciliacion_pagos import flow_store, reconciliation
+from mcp_servers.business.conciliacion_pagos import tools as payment_tools
 
 logger = logging.getLogger(__name__)
 
@@ -178,15 +179,15 @@ async def test_single_invoice_rerun_does_not_record_unrelated_payments(tmp_path,
     monkeypatch.setattr(flow_store, "matched_identities", settled)
     monkeypatch.setattr(flow_store, "save_run", save)
     monkeypatch.setattr(flow_store, "close_batch", close)
-    monkeypatch.setattr(documents_server, "default_report", lambda *_: tmp_path / "report.xlsx")
-    mirror = documents_server.reconciliation_mirror
+    monkeypatch.setattr(payment_tools, "default_report", lambda *_: tmp_path / "report.xlsx")
+    mirror = payment_tools.reconciliation_mirror
     monkeypatch.setattr(mirror, "enabled", lambda: True)
     monkeypatch.setenv(mirror.MANAGED_IDENTITY_ENDPOINT_ENV, "https://identity.invalid" if cloud else "")
     monkeypatch.setattr(mirror, "_wake_database", Mock())
-    monkeypatch.setattr(documents_server.reconciliation_mirror, "publish_pending", events.mirror)
+    monkeypatch.setattr(payment_tools.reconciliation_mirror, "publish_pending", events.mirror)
     conn = reconciliation_sql
 
-    summary = await documents_server.reconcile_in_flow(conn, None, {"documents": {}}, invoice_document_id=invoice_id)
+    summary = await payment_tools.reconcile_in_flow(conn, None, {"documents": {}}, invoice_document_id=invoice_id)
 
     get_documents.assert_called_once_with(conn, "batch-1", invoice_document_id=invoice_id, invoice_document_ids=[invoice_id])
     assert settled.call_args.kwargs == {"invoice_document_ids": [invoice_id]}
@@ -242,15 +243,15 @@ def test_report_cannot_overwrite_an_existing_file(tmp_path):
     target.write_bytes(b"existing data")
 
     with pytest.raises(ToolError, match="already exists"):
-        documents_server.write_report(reconciliation.reconcile([], []), target)
+        payment_tools.write_report(reconciliation.reconcile([], []), target)
 
     assert target.read_bytes() == b"existing data"
 
 
 def test_truncated_database_source_is_not_used_for_matching(monkeypatch):
     """A bounded read with one extra row detects truncation instead of returning a partial snapshot."""
-    monkeypatch.setattr(documents_server, "SOURCE_ROW_LIMIT", 1)
-    assert documents_server.complete_source_rows(["Amount"], [[100]]) == [["Amount"], [100]]
+    monkeypatch.setattr(payment_tools, "SOURCE_ROW_LIMIT", 1)
+    assert payment_tools.complete_source_rows(["Amount"], [[100]]) == [["Amount"], [100]]
 
     with pytest.raises(ToolError, match="exceeds"):
-        documents_server.complete_source_rows(["Amount"], [[100], [200]])
+        payment_tools.complete_source_rows(["Amount"], [[100], [200]])

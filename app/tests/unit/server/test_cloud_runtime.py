@@ -19,11 +19,12 @@ from starlette.applications import Starlette
 from starlette.routing import Mount
 
 from backend.core import settings
-from backend.core.activity import ActivityLog
-from backend.core.runs import RunStore
 from backend.core.schemas import ApprovalDecision, EventType, RunState
 from backend.integrations import watchers
+from backend.integrations.activity import ActivityLog
 from backend.integrations.notifier import render_activity
+from backend.processes.conciliacion_pagos import gateway as payment_gateway
+from backend.processors.runs import RunStore
 from backend.tools import mcp_gateway
 from backend.tools.mcp_gateway import MCPGateway
 from backend.tools.mcp_host import MCPHost
@@ -621,7 +622,7 @@ def test_mcp_reads_reconciliation_history_without_live_task_state(monkeypatch):
 
     monkeypatch.setattr(server.engine, "host", SimpleNamespace(call=call), raising=False)
     args = {"reconciliation_id": "eb04841b-edc2-427a-a795-9987735453e8"}
-    assert asyncio.run(server._mcp_reconciliation_status(args)) == {
+    assert asyncio.run(payment_gateway.status(server.engine.host, args)) == {
         "runs": [{"id": args["reconciliation_id"], "report_ready": True}],
     }
 
@@ -688,7 +689,7 @@ async def test_mcp_saved_recommendation(monkeypatch, approved):
     pair = {"run_id": "review_" + reference, "call_id": "case-1"}
     row = {"id": reference, "is_test": False, "pending_decisions": [pair], "started_at": "2026-12-15",
            "review_cases": {"case-1": {"invoice_number": "INV-1"}}}
-    monkeypatch.setattr(server, "_mcp_reconciliation_status", AsyncMock(return_value={"runs": [row]}))
+    monkeypatch.setattr(payment_gateway, "status", AsyncMock(return_value={"runs": [row]}))
     host = SimpleNamespace(call=AsyncMock(return_value=("Recorded", False)))
     monkeypatch.setattr(server.engine, "host", host, raising=False)
     token = mcp_gateway.approval_actor.set("owner")
@@ -716,7 +717,7 @@ async def test_desktop_decides_saved_proposal_once(monkeypatch, approved, is_tes
     pending = {"run_id": "proposal_" + reference, "call_id": "review_123456"}
     status = AsyncMock(side_effect=[{"runs": [{"id": reference, "is_test": is_test, "pending_decision": pending}]}, {"runs": []}])
     host = SimpleNamespace(call=AsyncMock(return_value=("Recorded", False)))
-    monkeypatch.setattr(server, "_mcp_reconciliation_status", status)
+    monkeypatch.setattr(payment_gateway, "status", status)
     monkeypatch.setattr(server.engine, "host", host, raising=False)
     monkeypatch.setattr(server.engine, "gateway", None, raising=False)
     monkeypatch.setattr(server, "desktop_owner", lambda token: "reviewer")
@@ -827,10 +828,10 @@ async def test_first_vote_keeps_proposal_open(monkeypatch, practice):
     reference = "eb04841b-edc2-427a-a795-9987735453e8"
     pair = {"run_id": "proposal_" + reference, "call_id": "first-vote"}
     row = {"id": reference, "is_test": practice, "pending_decision": pair}
-    monkeypatch.setattr(server, "_mcp_reconciliation_status", AsyncMock(return_value={"runs": [row]}))
+    monkeypatch.setattr(payment_gateway, "status", AsyncMock(return_value={"runs": [row]}))
     host = SimpleNamespace(call=AsyncMock(return_value=("Recorded\nAUTOPILOT_CONFIRMATION_REQUIRED=true", False)))
     monkeypatch.setattr(server.engine, "host", host, raising=False)
-    result = await server._decide_saved_proposal(server.MCPDecideTaskRequest(**pair, approved=True, reason="Checked"), "one")
+    result = await payment_gateway.decide_saved(server.engine.host, server.MCPDecideTaskRequest(**pair, approved=True, reason="Checked"), "one")
     assert result["confirmation_required"] and result["state"] == server.RunState.WAITING_APPROVAL.value
     assert host.call.await_args.args[1]["call_id"] == pair["call_id"]
 

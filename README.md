@@ -77,21 +77,62 @@ app/
   frontend/                   Codex layout, WhatsApp UX (index.html, css/, js/, assets/, vendor/)
   server/main.py              FastAPI engine (python -m server.main)
   backend/
-    core/                     settings, logging, schemas, approval policy, runs, activity log
-    processors/               agent loop, brains (Anthropic, Azure OpenAI, Gemini, Grok, DeepSeek)
-    tools/                    MCP host, memory (Neon pgvector)
-    integrations/             Gmail notifier, watchers (Ignite API, folders, health, MCP watches)
-    voice/                    voice notes (speech-to-text, stored audio)
+    core/                     runtime paths and commands, module_config, settings, logging, i18n, schemas, policy, setup_check
+    processors/               agent, brains, runs, attachments, voice
+    tools/                    MCP host, gateway and uploads, memory, guardrails
+    integrations/             activity, notifier, watchers, scheduler, ignite_rows
+    processes/                contracts.py and registry.py (shared across use cases)
+      conciliacion_pagos/     handler.py, schemas.py, settings.py, email.py, gateway.py
   mcp_servers/
     shared/                   logging, path confinement, backups, DPAPI token store
     core/                     workspace, system, email, memory
     media/                    spotify, apple_music
     apps/                     steam (+ QR sign-in), whatsapp, zoom
-    business/                 office, databases, documents (Ignite API, reconciliation, vision)
+    business/                 Office, databases, shared document tools and the MCP entry point
+      conciliacion_pagos/     payment tools, inbox, matching, storage, review and publication
   dbt_objects/                reconciliation as code (ERP base, dbt models for SQL Server and Neon, procedures)
-  tests/unit/                 core, processors, server, tools, integrations, voice, mcp_servers, frontend, dbt_objects
+  tests/unit/                 core, processors, server, tools, integrations, processes, mcp_servers, frontend, dbt_objects
 scripts/Set-AutopilotSecret.ps1   store a secret in Key Vault without exposing it
 ```
+
+### Where to change backend behavior
+
+The [agent](app/backend/processors/agent.py) runs interactive tasks. The [scheduler](app/backend/integrations/scheduler.py) runs unattended steps after checking approval policy. Both use the [process registry](app/backend/processes/registry.py) to interpret results from registered MCP tools. Unregistered tools follow the general task path.
+
+For payment reconciliation, [the handler](app/backend/processes/conciliacion_pagos/handler.py) reads tool results, carries references between scheduled steps and validates decision events. [Payment email content](app/backend/processes/conciliacion_pagos/email.py) goes through the shared [notifier](app/backend/integrations/notifier.py). The [activity log](app/backend/integrations/activity.py) persists decision mail and retries delivery. The [documents server](app/mcp_servers/business/documents_server.py) combines [shared document tools](app/mcp_servers/business/documents.py) with [payment tools](app/mcp_servers/business/conciliacion_pagos/tools.py) and matching rules stay in [dbt](app/dbt_objects/).
+
+The [shared search module](app/mcp_servers/business/ignite_search.py) reads the Ignite index in a read-only transaction. Its [SQL queries](app/dbt_objects/sql/comunes/) do not require payment tables.
+
+### Adding a use case
+
+1. Create a package in `app/backend/processes/`. Match its dbt folder name when it has one. Export `handler` from the package initializer. The [shared contract](app/backend/processes/contracts.py) requires a unique `MODULE_ID`, qualified `TOOLS` and `interpret(text, arguments)` returning action and event fields.
+2. Register the package once in [USE_CASES](app/backend/processes/registry.py). A handler alone can use ordinary task summaries. Export `email` for custom mail or `gateway` for saved tasks and routes. Add scheduling, reviewer and decision hooks only when needed.
+3. Place case-specific MCP tools in `app/mcp_servers/business/<package>/`. Register document tools on `documents.server` and import their module in the existing server entry point. Add the module to `INBOX_PROCESSES` only when it handles the mixed inbox. Use `documents.register_postprocessor(kind, callback)` for case-specific enrichment of both cached and fresh extractions.
+4. Mirror the package in [process tests](app/tests/unit/processes/). The [agent test](app/tests/unit/processors/test_action_tracking.py) exercises a second handler alongside payments.
+
+The payment package keeps [settings](app/backend/processes/conciliacion_pagos/settings.py), [notification fields](app/backend/processes/conciliacion_pagos/schemas.py) and [saved approvals](app/backend/processes/conciliacion_pagos/gateway.py) together. Its [prompt](app/config/prompts/conciliacion_pagos/agent.md) is inserted into the common agent instructions. Existing environment names and saved task references remain valid. The approval reason limit now uses `agent.max_decision_reason_chars` in [modules.json](app/config/modules.json). [Override aliases](app/config/module_aliases.json) preserve the previous key when the new one is absent.
+
+### Configure a use case
+
+Start with [shared defaults](app/config/modules.json). Give each process package a matching `app/config/use_cases/<package>/modules.json` file. Use `{}` to inherit everything. The [payment configuration](app/config/use_cases/conciliacion_pagos/modules.json) contains the payment-specific parameters.
+
+The loader applies these files in order. Later values replace an entire key, including a list or object.
+
+1. `app/config/modules.json`
+2. `app/config/use_cases/<package>/modules.json`
+3. `<data>/modules.json` for existing machine settings
+4. `<data>/use_cases/<package>/modules.json` for machine settings specific to one case
+
+Machine files may override known keys with the same JSON type. Restart the application after editing. To change only payment mail on one machine, put the following in `<data>/use_cases/conciliacion_pagos/modules.json`.
+
+```json
+{"notifier": {"subject_max_chars": 120, "smtp_timeout_seconds": 45}}
+```
+
+Shared code reads a case setting with `module_value("notifier", "subject_max_chars", use_case=package_name)`. Omit `use_case` for global settings. The email engine resolves the package from the registered module ID for each message. Title and request lengths, subject length, branding, theme and SMTP timeout follow that selection. The case can lower the attachment size limit. The shared maximum always applies. Shared security rules, routing and deployment roles remain global.
+
+
+### Model selection
 
 The model is chosen in the composer (Codex-style picker). Each provider translates the shared thread history:
 
@@ -104,24 +145,26 @@ The model is chosen in the composer (Codex-style picker). Each provider translat
 | Perplexity Orchestrator | Auto, GLM 5.3 Flash | `PERPLEXITY-API-KEY` |
 | DeepSeek | DeepSeek V4.1 Flash, DeepSeek V4 Pro | `DEEPSEEK-API-KEY` |
 
+See the [shared documentation](docs/README.md) and the [payment reconciliation guide](docs/use_cases/conciliacion_pagos/README.md).
+
 ## What is connected
 
 | Connector | What it does | Asks first |
 |---|---|---|
-| Archivos y código (`workspace`) | list, read, search, edit (with backups), run commands | commands and deletes |
-| Este equipo (`system`) | health, processes, Win32 + Store apps, open apps | killing processes |
+| Files and code (`workspace`) | list, read, search, edit (with backups), run commands | commands and deletes |
+| This PC (`system`) | health, processes, Win32 + Store apps, open apps | killing processes |
 | Gmail (`email`) | read the inbox, notify you, send emails | emails to others |
-| Memoria (`memory`) | remember, recall, index documents in Neon | — |
+| Memory (`memory`) | remember, recall, index documents in Neon | — |
 | Microsoft 365 (`office`) | read/create Excel, Word, PowerPoint (backups), read PDFs, export to PDF, open in Office | — |
-| Bases de datos (`databases`) | local SQL Server (Windows auth), Neon, SQLite files; read-only queries; start SQL Server (UAC) | `execute` (writes) |
-| Documentos (`documents`) | Ignite API extraction, payment reconciliation (Excel report), contracts registry and expiry alerts, image analysis | — |
+| Databases (`databases`) | local SQL Server (Windows auth), Neon, SQLite files; read-only queries; start SQL Server (UAC) | `execute` (writes) |
+| Documents (`documents`) | Ignite API extraction, payment reconciliation (Excel report), contracts registry and expiry alerts, image analysis | — |
 | Spotify (`spotify`) | your taste, search, playlists (create/add), playback | removing songs |
 | Apple Music (`apple_music`) | search, library playlists, open in the Apple Music app | removing songs |
 | Steam (`steam`) | library, store search, recommendations, real wishlist and cart (QR sign-in), launch games, price alerts | removing from wishlist, checkout / buying |
 | WhatsApp (`whatsapp`) | open Desktop, draft a chat (you still tap Send) | drafting chats |
 | Zoom (`zoom`) | open Workplace, join by meeting id or URL | joining meetings |
 
-Approval policy: reads and reversible writes run on their own; destructive and external actions (deleting, commands, database writes, emails to others, payments) show a friendly approval card. "Aprobar por mí" in the composer runs them without asking, for that task only. Paying is never automatic.
+Approval policy: reads and reversible writes run on their own; destructive and external actions (deleting, commands, database writes, emails to others, payments) show a friendly approval card. "Approve for me" in the composer runs them without asking, for that task only. Paying is never automatic.
 
 ## What it does on its own
 
@@ -147,7 +190,7 @@ See the [dbt project guide](app/dbt_objects/README.md).
 For a manual reprocess, Autopilot keeps the invoice's existing `document_id` and replaces its current extraction
 in place (SCD Type 1) when the extraction changes. dbt recalculates that invoice against eligible payments. The
 successful run supersedes the previous outcome and preserves it in the audit history. See the
-[single-invoice deployment and verification sequence](docs/e2e-payment-flow.md#reconcile-one-existing-invoice).
+[single-invoice deployment and verification sequence](docs/use_cases/conciliacion_pagos/e2e-payment-flow.md#reconcile-one-existing-invoice).
 
 ## What is tracked
 
@@ -155,9 +198,9 @@ Every activity lands in `activity.db` (Actividad view) and in your email (`AUTOP
 
 | Record | When | Fields | Email |
 |---|---|---|---|
-| `action` | every tool call the agent makes | task, connector, tool, risk (read/write/destructive/external), approval (automática / aprobada por ti / Aprobar por mí / denegada), result (hecho/falló/denegado), duration, input and output preview, run and thread ids | at once for actions that change something, are denied or fail (`AUTOPILOT_NOTIFY_ACTIONS=changes`; `all` = every action, `none` = off) |
-| `run` | every finished task | instruction, model, project, voice / Aprobar por mí flags, the numbered list of all its actions, final answer, state | always (`AUTOPILOT_NOTIFY_ACTIVITY`); also remembered in Neon |
-| `watcher` | every watcher event above | what was seen or done | **on demand** (ask "mándame los avisos de hoy" → `send_activity_report`); `AUTOPILOT_NOTIFY_WATCHERS=true` would email them automatically; also remembered in Neon |
+| `action` | every tool call the agent makes | task, connector, tool, risk (read/write/destructive/external), approval (automatic / approved by you / Approve for me / denied), result (done/failed/denied), duration, input and output preview, run and thread ids | at once for actions that change something, are denied or fail (`AUTOPILOT_NOTIFY_ACTIONS=changes`; `all` = every action, `none` = off) |
+| `run` | every finished task | instruction, model, project, voice / Approve for me flags, the numbered list of all its actions, final answer, state | always (`AUTOPILOT_NOTIFY_ACTIVITY`); also remembered in Neon |
+| `watcher` | every watcher event above | what was seen or done | **on demand** (ask "send me today's alerts" → `send_activity_report`); `AUTOPILOT_NOTIFY_WATCHERS=true` would email them automatically; also remembered in Neon |
 
 Long-term memory lives in Neon project **`ignite-rag`** (AWS US East 1), schema `autopilot`, table `memories` (runs and watcher events with 768-d Gemini embeddings). Browse it at [console.neon.tech](https://console.neon.tech) → ignite-rag → Tables → schema `autopilot`. The same project holds Ignite Chat (`chat`) and Ignite API (`ignite`).
 
@@ -190,9 +233,9 @@ The cloud node exposes `start_task`, `upload_file`, `reconciliation_status`, `li
 
 ### Reconciliation approvals
 
-The Windows installer includes the MCP client for IDEs. The optional owner setup stores a personal credential in Windows Credential Manager. Open **Autopilot MCP - IDE settings** in Start for the generated Codex, Cursor and VS Code profiles. See [MCP setup and owner enrollment](docs/owner-approvals-provisioning.md#3-mcp-clients-no-literals).
+The Windows installer includes the MCP client for IDEs. The optional owner setup stores a personal credential in Windows Credential Manager. Open **Autopilot MCP - IDE settings** in Start for the generated Codex, Cursor and VS Code profiles. See [MCP setup and owner enrollment](docs/shared/owner-approvals-provisioning.md#3-mcp-clients-no-literals).
 
-The desktop and MCP share a proposal in Neon. Two different people at the same approval level must approve it. The first vote keeps the workbook private and rotates the call ID. The second reviewer reloads the proposal and confirms it. A rejection closes an open proposal immediately. A timeout or cancellation leaves it pending. See [deployment and enrollment](docs/owner-approvals-provisioning.md#deployment-and-enrollment) before upgrading.
+The desktop and MCP share a proposal in Neon. Two different people at the same approval level must approve it. The first vote keeps the workbook private and rotates the call ID. The second reviewer reloads the proposal and confirms it. A rejection closes an open proposal immediately. A timeout or cancellation leaves it pending. See [deployment and enrollment](docs/shared/owner-approvals-provisioning.md#deployment-and-enrollment) before upgrading.
 
 For Ignite Chat, read `pending_calls` from `get_task` and show the exact action to the owner. Only after the owner confirms, send `decide_task` with the matching `run_id`, `call_id`, a JSON boolean `approved` and a `reason` for saved proposals. For a live call, poll for the result. Acknowledging the decision alone does not confirm publication. Denying a proposed release rejects the proposal. Denying an unrelated tool skips it.
 
@@ -200,7 +243,7 @@ Agent sessions and event cursors are in memory. After a restart, call `list_task
 
 ### Configure remote approvers
 
-Cursor, Ignite Chat and Autopilot share one owner-approval path. Checklist: [`docs/owner-approvals-provisioning.md`](docs/owner-approvals-provisioning.md). APIM policy: [`scripts/azure/apim-forward-owner-token.policy.xml`](scripts/azure/apim-forward-owner-token.policy.xml). Client MCP examples: [`.cursor/mcp.json`](.cursor/mcp.json) and [`docs/mcp-clients/cursor-ignite-chat.mcp.example.json`](docs/mcp-clients/cursor-ignite-chat.mcp.example.json) (env refs only).
+Cursor, Ignite Chat and Autopilot share one owner-approval path. Checklist: [`docs/shared/owner-approvals-provisioning.md`](docs/shared/owner-approvals-provisioning.md). APIM policy: [`scripts/azure/apim-forward-owner-token.policy.xml`](scripts/azure/apim-forward-owner-token.policy.xml). Client MCP examples: [`.cursor/mcp.json`](.cursor/mcp.json) and [`docs/mcp-clients/cursor-ignite-chat.mcp.example.json`](docs/mcp-clients/cursor-ignite-chat.mcp.example.json) (env refs only).
 
 1. Generate a distinct, high-entropy random credential for each reviewer in a secure credential manager. Use at least 32 random bytes encoded as hex. Keep the actual credential out of chat, prompts, tool arguments and logs.
 2. Store a JSON object mapping each pseudonymous owner alias to the lowercase SHA-256 hex digest of the exact credential text. Use `scripts/Set-AutopilotSecret.ps1 -Name AUTOPILOT-APPROVAL-OWNERS` with the hidden prompt. Preserve existing entries when adding owners. Use letters, digits, underscores or hyphens for aliases, up to 48 characters.
@@ -209,7 +252,7 @@ Cursor, Ignite Chat and Autopilot share one owner-approval path. Checklist: [`do
 
 Without a valid independent owner credential, hosted decisions fail closed. The local desktop continues to use its local engine authentication.
 
-Hosted same-chat proof of concept: the Cursor HTTP connection keeps one session owner token. After that token is accepted, `decide_task` with `reviewer` records the vote as that provisioned alias, so Julian and Razor can both approve from the same cloud chat. Local MCP still selects the named reviewer's saved credential. APIM keeps forwarding the existing owner header; no APIM configuration change is required. See [hosted same-chat dual approval](docs/owner-approvals-provisioning.md#hosted-same-chat-dual-approval-proof-of-concept).
+Hosted same-chat proof of concept: the Cursor HTTP connection keeps one session owner token. After that token is accepted, `decide_task` with `reviewer` records the vote as that provisioned alias, so Julian and Razor can both approve from the same cloud chat. Local MCP still selects the named reviewer's saved credential. APIM keeps forwarding the existing owner header; no APIM configuration change is required. See [hosted same-chat dual approval](docs/shared/owner-approvals-provisioning.md#hosted-same-chat-dual-approval-proof-of-concept).
 
 ## Data on this PC
 
@@ -228,7 +271,7 @@ Hosted same-chat proof of concept: the Cursor HTTP connection keeps one session 
 | `.agents/skills/` | project skills |
 
 The Gmail → Blob → Event Grid → Function → Ignite API → Neon POC runbook, synthetic files and stage-timing SQL are in
-[`docs/e2e-payment-flow.md`](docs/e2e-payment-flow.md).
+[`docs/use_cases/conciliacion_pagos/e2e-payment-flow.md`](docs/use_cases/conciliacion_pagos/e2e-payment-flow.md).
 
 Virtual environments, installer builds, caches and test logs never live in this folder (OneDrive syncs it); they go to `%LOCALAPPDATA%\IgniteAutopilot` or are ignored by git.
 

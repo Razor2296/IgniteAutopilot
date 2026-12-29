@@ -2,13 +2,16 @@
 
 import asyncio
 import logging
+from types import SimpleNamespace
 
 import pytest
 
-from backend.core.runs import Run, ThreadStore
 from backend.core.schemas import EventType, Risk, RunRequest
+from backend.integrations import notifier
+from backend.processes import registry
 from backend.processors import agent
 from backend.processors.agent import AgentRunner
+from backend.processors.runs import Run, ThreadStore
 from backend.tools.mcp_host import PLAIN_SUMMARY_ARG, with_plain_summary
 from tests.unit.processors.test_agent_loop import FakeClaude, FakeHost, text, tool_use
 
@@ -38,7 +41,7 @@ class RecordingActivity:
 ])
 def test_should_email_action(mode, risk, status, expected):
     """Successful reads are summarized; anything that changes, fails or is denied is emailed at once."""
-    assert agent.should_email_action(mode, risk, status) is expected
+    assert notifier.should_email_action(mode, risk, status) is expected
 
 
 @pytest.mark.asyncio
@@ -146,14 +149,35 @@ async def test_every_tool_call_is_tracked_and_summarized(tmp_path):
 
 def test_email_task_title_uses_introductory_sentence():
     """Tool arguments and long instructions do not become email subject lines."""
-    assert agent.email_task_title("Prueba E2E del lote 08EEDF6A. Ejecuta documents__reconcile_payments") == "Prueba E2E del lote 08EEDF6A"
-    assert not agent.email_task_title("Ejecuta documents__reconcile_payments en C:\\privado")
+    assert notifier.email_task_title("Prueba E2E del lote 08EEDF6A. Ejecuta documents__reconcile_payments") == "Prueba E2E del lote 08EEDF6A"
+    assert not notifier.email_task_title("Ejecuta documents__reconcile_payments en C:\\privado")
 
 
 def test_email_request_excerpt_keeps_natural_language_before_paths():
     """Folder paths stay out of the emailed request while the Spanish ask remains readable."""
     text = "Conciliá facturas y comprobantes de C:\\Users\\julcu\\OneDrive\\Ignite API\\Autopilot\\release\\E2E"
-    assert agent.email_request_excerpt(text) == "Conciliá facturas y comprobantes de"
-    assert "documents__reconcile_payments" not in agent.email_request_excerpt(
+    assert notifier.email_request_excerpt(text) == "Conciliá facturas y comprobantes de"
+    assert "documents__reconcile_payments" not in notifier.email_request_excerpt(
         "Revisa el lote y ejecuta documents__reconcile_payments language=es"
     )
+
+
+@pytest.mark.asyncio
+async def test_second_case_uses_agent_and_general_mail_without_payment_hooks(tmp_path, monkeypatch):
+    """A second handler coexists with payment reconciliation and uses the ordinary task pipeline."""
+    name = "example__lookup"
+    handler = SimpleNamespace(MODULE_ID="example", TOOLS={name},
+                              interpret=lambda result, args: ({"example_value": result}, {}))
+    cases = (*registry.USE_CASES, SimpleNamespace(handler=handler))
+    handlers, tools, _, _ = registry.index_cases(cases)
+    monkeypatch.setattr(registry, "HANDLERS", handlers)
+    monkeypatch.setattr(registry, "BY_TOOL", tools)
+    host = FakeHost({name: Risk.READ})
+    brain = FakeClaude([([tool_use("c1", name, {})], "tool_use"), ([text("ok")], "end_turn")])
+    activity = RecordingActivity()
+    runner = AgentRunner(host, ThreadStore(tmp_path / "threads"), activity=activity, brain_factory=lambda provider: brain)
+    await runner.execute(Run("thr_example"), RunRequest(text="Look up an example"))
+    assert host.calls == [(name, {})]
+    record, email, _ = activity.entries[-1]
+    assert email and record.run_notification.module == registry.DEFAULT_EMAIL_MODULE
+    assert record.meta["actions"][0]["example_value"] == "result of example__lookup"

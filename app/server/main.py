@@ -7,7 +7,6 @@ keeps running (watchers, notifications) when the window is closed.
 # Import required libraries
 import asyncio
 import hmac
-import json
 import os
 import secrets
 from contextlib import asynccontextmanager
@@ -15,17 +14,13 @@ from pathlib import Path
 from typing import Any, Callable
 
 import uvicorn
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query
 from fastapi.responses import JSONResponse
 from starlette.requests import Request
 
-from backend.core.activity import ActivityLog
-from backend.core.attachments import AttachmentError, grant, save_upload
 from backend.core.i18n import set_language, tr
 from backend.core.logging_setup import configure_logging, get_logger
-from backend.core.mcp_uploads import materialize_uploads, stage_upload
-from backend.core.paths import data_dir
-from backend.core.runs import RunStore, ThreadStore, is_safe_id, new_id
+from backend.core.runtime import data_dir
 from backend.core.schemas import (
     ApprovalDecision,
     AttachRequest,
@@ -40,14 +35,19 @@ from backend.core.schemas import (
 from backend.core.settings import get_settings, load_mcp_registry
 from backend.core.setup_check import SetupError, az_login, install_azure_cli
 from backend.core.setup_check import check as setup_check
+from backend.integrations.activity import ActivityLog
 from backend.integrations.notifier import EmailNotifier
 from backend.integrations.watchers import WatcherManager
+from backend.processes import registry
 from backend.processors.agent import AgentRunner
+from backend.processors.attachments import AttachmentError, grant, save_upload
 from backend.processors.brains import model_catalog
+from backend.processors.runs import RunStore, ThreadStore, is_safe_id, new_id
+from backend.processors.voice import TranscriptionError, decode_audio, load_voice_note, save_voice_note, transcribe
 from backend.tools.mcp_gateway import OAUTH_NOT_SUPPORTED, OWNER_HEADER, MCPGateway, approval_actor, is_oauth_probe, owner_identity
 from backend.tools.mcp_host import MCPHost
+from backend.tools.mcp_uploads import materialize_uploads, stage_upload
 from backend.tools.memory import MemoryStore
-from backend.voice.voice_processor import TranscriptionError, decode_audio, load_voice_note, save_voice_note, transcribe
 from mcp_servers.shared.ide_client import personal_token, reviewer_credential
 
 ENGINE_TOKEN_ENV = "AUTOPILOT_ENGINE_TOKEN"  # noqa: S105 — an env var name, not a token
@@ -142,7 +142,7 @@ async def lifespan(_app: FastAPI):
         agent_handlers = {
             "start_task": _mcp_start_task,
             "upload_file": _mcp_upload_file,
-            "reconciliation_status": _mcp_reconciliation_status,
+            **registry.gateway_callbacks(engine.host),
             "list_tasks": _mcp_list_tasks,
             "get_task": _mcp_get_task,
             "decide_task": _mcp_decide_task,
@@ -303,77 +303,38 @@ async def _mcp_upload_file(arguments: dict[str, Any]) -> dict:
     return await asyncio.to_thread(stage_upload, request.name, request.data_base64)
 
 
-async def _mcp_reconciliation_status(arguments: dict[str, Any]) -> dict:
-    """Read the shared Documents history through the existing MCP host.
-
-    Raises:
-        RuntimeError: The Documents connector could not read the history.
-        ValueError: The connector returned malformed JSON.
-    """
-    text, is_error = await engine.host.call("documents__reconciliation_status", arguments)
-    if is_error:
-        raise RuntimeError("Reconciliation history could not be read.")
-    return {"runs": json.loads(text)}
-
-
 def _task_view(run) -> dict:
     """Return run metadata plus the call ids waiting for the same decision as the Approve button."""
     view = run.summary().model_dump(mode="json")
     view["pending_calls"] = [call_id for call_id, future in run.approvals.items() if not future.done()]
     for event in reversed(run.events):
         if event.data.get("decision_redirect"):
-            view["next_tool"] = "reconciliation_status"
+            view["next_tool"] = event.data["decision_redirect"]["next_tool"]
             view["decision_redirect"] = event.data["decision_redirect"]
             break
         if event.data.get("call_id") in view["pending_calls"] and event.data.get("proposal_release"):
             view["pending_decision"] = {"run_id": run.run_id, "call_id": event.data["call_id"]}
-            view["reconciliation_id"] = event.data["arguments"].get("run_id")
+            view.update(event.data.get("release_fields", {}))
             view["next_tool"] = "decide_task"
             break
     return view
-
-
-def _proposal_view(row: dict) -> dict:
-    """Describe a durable business decision without reconstructing an agent session."""
-    if row.get("pending_decisions"):
-        return {"run_id": f"review_{row['id']}", "reconciliation_id": str(row["id"]),
-                "state": RunState.WAITING_APPROVAL.value, "pending_decisions": row["pending_decisions"],
-                "pending_calls": [item["call_id"] for item in row["pending_decisions"]],
-                "review_cases": row["review_cases"], "started_at": row["started_at"]}
-    return {"run_id": f"proposal_{row['id']}", "reconciliation_id": str(row["id"]),
-            "pending_decision": row.get("pending_decision"), "items": row.get("decision_items") or [],
-            "first_approver": row.get("first_approver"), "approval_level": row.get("approval_level"),
-            "is_test": row.get("is_test"), "process_hash": row.get("process_hash"),
-            "batch_id": row.get("batch_id"), "process_start": row.get("process_start") or row["started_at"],
-            "state": RunState.WAITING_APPROVAL.value if row.get("approval_call") else row["status"],
-            "pending_calls": [row["approval_call"]] if row.get("approval_call") else [],
-            "message": row["message"], "started_at": row["started_at"]}
 
 
 async def _mcp_list_tasks(arguments: dict[str, Any]) -> list[dict]:
     """List live runs, optionally including staged proposals that survive restarts."""
     tasks = [_task_view(run) for run in engine.runs.active()]
     if arguments.get("include_saved") is True:
-        history = await _mcp_reconciliation_status({"pending_only": True, "limit": 20})
-        tasks.extend(_proposal_view(row) for row in history["runs"]
-                     if row.get("pending_decision") or row.get("pending_decisions"))
+        for gateway in registry.GATEWAYS:
+            tasks.extend(await gateway.list_saved(engine.host))
     return tasks
 
 
 async def _mcp_get_task(arguments: dict[str, Any]) -> dict:
     """Return one live run and its events from the requested sequence cursor."""
     reference = str(arguments.get("run_id") or "")
-    if reference.startswith("review_"):
-        history = await _mcp_reconciliation_status({"reconciliation_id": reference.removeprefix("review_")})
-        if len(history["runs"]) != 1 or not history["runs"][0].get("pending_decisions"):
-            raise ValueError("No pending recommendations")
-        return {**_proposal_view(history["runs"][0]), "events": []}
-    if reference.startswith("proposal_"):
-        history = await _mcp_reconciliation_status({"reconciliation_id": reference.removeprefix("proposal_")})
-        if len(history["runs"]) != 1 or not (history["runs"][0].get("is_test") or history["runs"][0].get("approval_call")
-                                             or history["runs"][0].get("owner_decision")):
-            raise ValueError("Unknown proposal")
-        return {**_proposal_view(history["runs"][0]), "events": []}
+    gateway = registry.saved_gateway(reference)
+    if gateway:
+        return await gateway.get_saved(engine.host, reference)
     run = _run_or_404(reference)
     after = max(0, int(arguments.get("after", 0)))
     return {**_task_view(run), "events": [event.model_dump(mode="json") for event in run.events[after:]]}
@@ -391,43 +352,6 @@ def desktop_owner(engine_token: str, reviewer: str = "") -> str:
     return alias
 
 
-async def _decide_saved_proposal(decision: MCPDecideTaskRequest, actor: str) -> dict:
-    """Resolve only the persisted proposal returned by status, never replay an old agent tool."""
-    reference = decision.run_id.partition("_")[2]
-    history = await _mcp_reconciliation_status({"reconciliation_id": reference})
-    rows = history["runs"]
-    expected = {"run_id": decision.run_id, "call_id": decision.call_id}
-    if decision.run_id.startswith("review_"):
-        if (len(rows) != 1 or rows[0].get("is_test") or expected not in rows[0].get("pending_decisions", [])
-                or not decision.reason.strip()):
-            raise ValueError("Expected a pending recommendation and owner reason")
-        _, error = await engine.host.call("documents__record_reconciliation_review", {
-            "reconciliation_id": reference, "case_id": decision.call_id, "reason": decision.reason.strip(), "actor": actor,
-            "decision": "approve" if decision.approved else "reject",
-        })
-        if error:
-            raise RuntimeError("Recommendation could not be decided")
-        return {**expected, "approved": decision.approved, "state": "done", "reconciliation_id": reference,
-                "recommendation_only": True}
-    if len(rows) != 1 or rows[0].get("pending_decision") != expected or str(rows[0]["id"]) != reference:
-        raise ValueError("no pending proposal")
-    if not decision.reason.strip():
-        raise ValueError("A payment decision requires a reason")
-    test = rows[0]["is_test"]
-    tool = "documents__approve_reconciliation_test" if test else "documents__decide_reconciliation"
-    result, error = await engine.host.call(tool, {
-        "call_id": decision.call_id,
-        "run_id": reference, "actor": actor, "decision": "approve" if decision.approved else "reject",
-        "reason": decision.reason.strip(),
-    })
-    if error:
-        raise RuntimeError("Saved proposal could not be decided")
-    confirming = "AUTOPILOT_CONFIRMATION_REQUIRED=true" in result.splitlines()
-    return {**expected, "approved": decision.approved, "decision_recorded": True,
-            "state": RunState.WAITING_APPROVAL.value if confirming else ("done" if decision.approved else "failed"),
-            "confirmation_required": confirming, "message": result.splitlines()[0], "reconciliation_id": reference}
-
-
 async def _mcp_decide_task(arguments: dict[str, Any]) -> dict:
     """Record the owner's decision for one tool call that is already waiting.
 
@@ -442,8 +366,9 @@ async def _mcp_decide_task(arguments: dict[str, Any]) -> dict:
     decision = MCPDecideTaskRequest.model_validate(arguments)
     if decision.reviewer and decision.reviewer.lower() != actor.lower():
         raise PermissionError("Named reviewer does not match the authenticated owner")
-    if decision.run_id.startswith(("proposal_", "review_")):
-        return await _decide_saved_proposal(decision, actor)
+    gateway = registry.saved_gateway(decision.run_id)
+    if gateway:
+        return await gateway.decide_saved(engine.host, decision, actor)
     run = _run_or_404(decision.run_id)
     if not run.resolve_approval(decision.call_id, decision.approved, actor=actor, reason=decision.reason.strip()):
         raise ValueError("no pending approval for this call")
@@ -470,14 +395,12 @@ async def run_events(run_id: str, after: int = Query(default=0, ge=0)) -> dict:
     events = await run.wait_events(after)
     return {"state": run.state.value, "events": [event.model_dump(mode="json") for event in events]}
 
-@app.get("/api/reconciliations/pending", dependencies=[Depends(require_token)])
-async def pending_reconciliations() -> dict:
-    """List saved proposals for the desktop without starting a new task."""
-    try:
-        history = await _mcp_reconciliation_status({"pending_only": True, "limit": 20})
-    except (RuntimeError, ValueError) as exc:
-        raise HTTPException(status_code=503, detail=tr("reconciliation_unavailable")) from exc
-    return {"proposals": [_proposal_view(row) for row in history["runs"] if row.get("pending_decision")]}
+
+
+process_routes = APIRouter(dependencies=[Depends(require_token)])
+for process_gateway in registry.GATEWAYS:
+    process_gateway.add_routes(process_routes, engine)
+app.include_router(process_routes)
 
 
 # Endpoint to approve or deny a pending tool call
@@ -489,22 +412,21 @@ async def decide(run_id: str, call_id: str, decision: ApprovalDecision, request:
         actor = await asyncio.to_thread(owner_identity, request.headers.raw, engine.token)
         if not actor:
             raise HTTPException(status_code=403, detail=tr("owner_required"))
-    saved_proposal = run_id.startswith("proposal_")
-    run = None if saved_proposal else _run_or_404(run_id)
-    payment_call = run and any(event.data.get("call_id") == call_id and event.data.get("name") in (
-        "documents__decide_reconciliation", "documents__approve_reconciliation_test"
-    ) for event in run.events)
-    if engine.gateway is None and (saved_proposal or payment_call):
+    gateway = registry.saved_gateway(run_id, desktop=True)
+    run = None if gateway else _run_or_404(run_id)
+    owner_call = run and any(event.data.get("call_id") == call_id and registry.requires_owner(event.data.get("name"))
+                             for event in run.events)
+    if engine.gateway is None and (gateway or owner_call):
         actor = await asyncio.to_thread(desktop_owner, engine.token)
         if not actor:
             raise HTTPException(status_code=403, detail=tr("owner_required"))
-    if saved_proposal:
+    if gateway:
         try:
             saved = MCPDecideTaskRequest(run_id=run_id, call_id=call_id, approved=decision.approved, reason=decision.reason)
-            return {"ok": True, **await _decide_saved_proposal(saved, actor)}
+            return {"ok": True, **await gateway.decide_saved(engine.host, saved, actor)}
         except (ValueError, RuntimeError) as exc:
-            raise HTTPException(status_code=409, detail=tr(
-                "approval_expired" if isinstance(exc, ValueError) else "reconciliation_unavailable")) from exc
+            raise HTTPException(status_code=409, detail=tr("approval_expired") if isinstance(exc, ValueError)
+                                else gateway.error_message("decide_task", {"run_id": run_id})) from exc
     if not run or not run.resolve_approval(call_id, decision.approved, actor=actor, reason=decision.reason.strip()):
         raise HTTPException(status_code=409, detail="no pending approval for this call")
     logger.info("Run %s call %s %s by user", run_id, call_id, "approved" if decision.approved else "denied")

@@ -15,7 +15,7 @@ from jinja2 import Environment, StrictUndefined
 from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
 
-from mcp_servers.business import flow_store, foundry_reconciliation, reconciliation
+from mcp_servers.business.conciliacion_pagos import flow_store, foundry_reconciliation, reconciliation
 
 from ..dbt_objects.neon_catalog import request_model
 

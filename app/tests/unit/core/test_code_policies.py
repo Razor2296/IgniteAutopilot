@@ -221,53 +221,53 @@ CODE_INVARIANTS = {
     ("backend/tools/mcp_host.py", "PLAIN_SUMMARY_ARG"): "argument name contract between the host and the agent",
     ("mcp_servers/core/system_server.py", "PROTECTED_PROCESSES"): "security list of processes never killed",
     ("mcp_servers/shared/secure_store.py", "ENTROPY"): "DPAPI entropy; changing it makes every stored token unreadable",
-    ("mcp_servers/business/payment_inbox.py", "DEFENDER_THREAT_EXIT"): "MpCmdRun exit-code protocol",
-    ("mcp_servers/business/payment_inbox.py", "CLAMSCAN_THREAT_EXIT"): "clamscan exit-code protocol",
+    ("mcp_servers/business/conciliacion_pagos/payment_inbox.py", "DEFENDER_THREAT_EXIT"): "MpCmdRun exit-code protocol",
+    ("mcp_servers/business/conciliacion_pagos/payment_inbox.py", "CLAMSCAN_THREAT_EXIT"): "clamscan exit-code protocol",
     ("mcp_servers/apps/steam_session.py", "PLATFORM_STEAM_CLIENT"): "Steam API enum",
     ("mcp_servers/apps/steam_session.py", "ERESULT_OK"): "Steam API enum",
     ("mcp_servers/apps/steam_server.py", "STEAM_ID64_BASE"): "SteamID64 arithmetic",
     ("mcp_servers/business/office_server.py", "WORD_PDF_FORMAT"): "Microsoft Office COM enum",
     ("mcp_servers/business/office_server.py", "EXCEL_PDF_FORMAT"): "Microsoft Office COM enum",
     ("mcp_servers/business/office_server.py", "POWERPOINT_PDF_FORMAT"): "Microsoft Office COM enum",
-    ("mcp_servers/business/flow_store.py", "DOCUMENT_STATUSES"): "data contract: CHECK constraint of ignite_flow.documents",
-    ("mcp_servers/business/flow_store.py", "REJECT_REASONS"): "data contract: CHECK constraints of ignite_flow",
-    ("mcp_servers/business/flow_store.py", "PAYMENT_KINDS"): "data contract: kinds stored in ignite_flow and read by dbt",
-    ("mcp_servers/business/flow_store.py", "FLOW_DBT_SQL_DIR"): "repository layout: dbt-owned runtime DDL directory",
-    ("mcp_servers/business/flow_store.py", "TABLE_SCHEMA_SQL"): "runtime database bootstrap: schema/table DDL maintained under dbt",
-    ("mcp_servers/business/flow_store.py", "CONSTRAINTS_SQL"): "runtime database bootstrap: relational constraints maintained separately under dbt",
-    ("mcp_servers/business/flow_store.py", "SCHEMA_SQL"): "runtime database bootstrap order: tables first, then relational constraints",
+    ("mcp_servers/business/conciliacion_pagos/flow_store.py", "DOCUMENT_STATUSES"): "data contract: CHECK constraint of ignite_flow.documents",
+    ("mcp_servers/business/conciliacion_pagos/flow_store.py", "REJECT_REASONS"): "data contract: CHECK constraints of ignite_flow",
+    ("mcp_servers/business/conciliacion_pagos/flow_store.py", "PAYMENT_KINDS"): "data contract: kinds stored in ignite_flow and read by dbt",
+    ("mcp_servers/business/conciliacion_pagos/flow_store.py", "FLOW_DBT_SQL_DIR"): "repository layout: dbt-owned runtime DDL directory",
+    ("mcp_servers/business/conciliacion_pagos/flow_store.py", "TABLE_SCHEMA_SQL"): "runtime database bootstrap: schema/table DDL maintained under dbt",
+    ("mcp_servers/business/conciliacion_pagos/flow_store.py", "CONSTRAINTS_SQL"): "runtime database bootstrap: relational constraints maintained separately under dbt",
+    ("mcp_servers/business/conciliacion_pagos/flow_store.py", "SCHEMA_SQL"): "runtime database bootstrap order: tables first, then relational constraints",
     ("backend/tools/memory.py", "SEARCH_PATH"): "data contract: the Neon schemas of the memory",
     ("mcp_servers/media/spotify_server.py", "MAX_ITEMS_PER_ADD"): "Spotify Web API limit per request",
     ("mcp_servers/media/apple_music_server.py", "MAX_TRACKS_PER_ADD"): "Apple Music API limit per request",
-    ("backend/core/paths.py", "DATA_FOLDER_NAME"): "bootstrap: needed to find the per-machine configuration itself",
+    ("backend/core/runtime.py", "DATA_FOLDER_NAME"): "bootstrap: needed to find the per-machine configuration itself",
     ("backend/core/module_config.py", "MODULES_FILE"): "bootstrap: the name of the configuration file itself",
     ("backend/core/settings.py", "INSTALL_LANGUAGE_FILE"): "contract with the Inno Setup installer, which writes this marker",
     ("backend/core/settings.py", "INSTALL_LANGUAGES"): "contract with the installer's language choices",
-    ("mcp_servers/business/documents_server.py", "LOCAL_SOURCE_PREFIXES"): "syntax of source locations parsed by the code",
+    ("mcp_servers/business/conciliacion_pagos/tools.py", "LOCAL_SOURCE_PREFIXES"): "syntax of source locations parsed by the code",
     ("mcp_servers/business/database_server.py", "READ_PREFIXES"): "security: the read-only SQL validator",
     ("backend/core/setup_check.py", "PROVIDER_SECRETS"): "env var names (configuration keys themselves)",
     ("backend/processors/agent.py", "ACTION_STATUS_KEYS"): "code ↔ i18n key mapping",
     ("backend/processors/agent.py", "RUN_OUTCOME_KEYS"): "code ↔ i18n key mapping",
     ("backend/processors/brains.py", "PROVIDERS"): "providers that have a brain class in this code",
-    ("mcp_servers/business/reconciliation.py", "REASON_AMOUNT"): "data contract: reason codes stored in Neon",
-    ("mcp_servers/business/reconciliation.py", "REASON_NUMBER"): "data contract: reason codes stored in Neon",
-    ("mcp_servers/business/reconciliation.py", "REASON_TAX_ID"): "data contract: reason codes stored in Neon",
-    ("mcp_servers/business/reconciliation.py", "REASON_PARTY"): "data contract: reason codes stored in Neon",
-    ("mcp_servers/business/reconciliation.py", "REASON_DATE"): "data contract: reason codes stored in Neon",
-    ("mcp_servers/business/reconciliation.py", "REASON_LATE"): "data contract: reason codes stored in Neon",
-    ("mcp_servers/business/reconciliation.py", "FUTURE_PAYMENT_REASON"): "data contract: reason codes stored in Neon",
-    ("mcp_servers/business/reconciliation.py", "MISSING_REQUIRED_FIELDS"): "data contract: reason code read by dbt",
-    ("backend/core/attachments.py", "UNSAFE_NAME_CHARS"): "security: characters never allowed in a saved file name",
-    ("backend/core/runs.py", "SAFE_ID"): "security: id format accepted in file paths",
+    ("mcp_servers/business/conciliacion_pagos/reconciliation.py", "REASON_AMOUNT"): "data contract: reason codes stored in Neon",
+    ("mcp_servers/business/conciliacion_pagos/reconciliation.py", "REASON_NUMBER"): "data contract: reason codes stored in Neon",
+    ("mcp_servers/business/conciliacion_pagos/reconciliation.py", "REASON_TAX_ID"): "data contract: reason codes stored in Neon",
+    ("mcp_servers/business/conciliacion_pagos/reconciliation.py", "REASON_PARTY"): "data contract: reason codes stored in Neon",
+    ("mcp_servers/business/conciliacion_pagos/reconciliation.py", "REASON_DATE"): "data contract: reason codes stored in Neon",
+    ("mcp_servers/business/conciliacion_pagos/reconciliation.py", "REASON_LATE"): "data contract: reason codes stored in Neon",
+    ("mcp_servers/business/conciliacion_pagos/reconciliation.py", "FUTURE_PAYMENT_REASON"): "data contract: reason codes stored in Neon",
+    ("mcp_servers/business/conciliacion_pagos/reconciliation.py", "MISSING_REQUIRED_FIELDS"): "data contract: reason code read by dbt",
+    ("backend/processors/attachments.py", "UNSAFE_NAME_CHARS"): "security: characters never allowed in a saved file name",
+    ("backend/processors/runs.py", "SAFE_ID"): "security: id format accepted in file paths",
     ("backend/tools/mcp_host.py", "_SAFE_NAME"): "tool-name characters the model APIs accept",
-    ("backend/voice/voice_processor.py", "VOICE_ID"): "security: voice-note id format accepted in file paths",
-    ("mcp_servers/business/reconciliation.py", "DBT_RULES"): "loads report settings from the dbt project",
-    ("mcp_servers/business/reconciliation.py", "DBT_PROJECT"): "bootstrap: path of the bundled dbt project",
-    ("mcp_servers/business/reconciliation.py", "REQUEST_SCHEMA_SQL"): "loads transient handoff DDL from the dbt project",
+    ("backend/processors/voice.py", "VOICE_ID"): "security: voice-note id format accepted in file paths",
+    ("mcp_servers/business/conciliacion_pagos/reconciliation.py", "DBT_RULES"): "loads report settings from the dbt project",
+    ("mcp_servers/business/conciliacion_pagos/reconciliation.py", "DBT_PROJECT"): "bootstrap: path of the bundled dbt project",
+    ("mcp_servers/business/conciliacion_pagos/reconciliation.py", "REQUEST_SCHEMA_SQL"): "loads transient handoff DDL from the dbt project",
     ("mcp_servers/business/database_server.py", "WRITE_KEYWORDS"): "security: the read-only SQL validator",
     ("mcp_servers/business/database_server.py", "SAFE_NAME"): "security: identifiers accepted in generated SQL",
-    ("mcp_servers/business/documents_server.py", "SQL_IDENTIFIER"): "security: identifiers accepted in generated SQL",
-    ("backend/core/paths.py", "CONFIG_DIR"): "bootstrap: where the configuration itself lives",
+    ("mcp_servers/business/conciliacion_pagos/tools.py", "SQL_IDENTIFIER"): "security: identifiers accepted in generated SQL",
+    ("backend/core/runtime.py", "CONFIG_DIR"): "bootstrap: where the configuration itself lives",
     ("backend/core/runtime.py", "FROZEN"): "Python runtime fact (PyInstaller sets sys.frozen)",
     ("backend/core/settings.py", "NO_WINDOW"): "Windows API flag",
     ("mcp_servers/shared/common.py", "NO_WINDOW"): "Windows API flag",
@@ -349,6 +349,9 @@ def test_modules_json_and_the_code_agree():
     """Every module_value() reference exists in modules.json and every key in modules.json is used by some module."""
     table = json.loads(MODULES_JSON.read_text(encoding="utf-8"))
     keys = {(section, key) for section, values in table.items() for key in values}
+    for path in MODULES_JSON.parent.glob("use_cases/*/modules.json"):
+        case = json.loads(path.read_text(encoding="utf-8"))
+        keys.update((section, key) for section, values in case.items() for key in values)
     used = set(string_calls("module_value"))
     assert used - keys == set(), f"referenced but missing in modules.json: {sorted(used - keys)}"
     assert keys - used == set(), f"in modules.json but unused: {sorted(keys - used)}"
@@ -414,3 +417,18 @@ def test_policy_checkers_detect_violations():
     assert handler_logs_or_raises(next(n for n in ast.walk(good) if isinstance(n, ast.ExceptHandler)))
     assert any(isinstance(n, ast.Import) for n in ast.walk(bad.body[0]))
     logger.info("Policy checker self-test passed")
+
+
+def test_shared_document_modules_are_independent_of_process_packages():
+    """Only the MCP entry point composes shared document tools with business processes."""
+    business = APP_DIR / "mcp_servers" / "business"
+    cases = {path.parent.name for path in business.glob("*/__init__.py")}
+    for path in business.glob("*.py"):
+        if path.name == "documents_server.py":
+            continue
+        for node in ast.walk(parse(path)):
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                parts = set((getattr(node, "module", "") or "").split("."))
+                for alias in node.names:
+                    parts.update(alias.name.split("."))
+                assert not parts & cases, f"{path.name} imports a process at line {node.lineno}"

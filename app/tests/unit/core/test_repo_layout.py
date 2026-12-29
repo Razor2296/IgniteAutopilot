@@ -23,7 +23,7 @@ TOP_LEVEL = {
 """Folders the repository is organized in, and what each one holds."""
 
 APP_FOLDERS = {
-    "backend": "engine logic (core, processors, tools, integrations, voice)",
+    "backend": "engine logic (core, processors, tools, integrations, processes)",
     "server": "FastAPI engine",
     "mcp_servers": "every MCP server",
     "desktop": "the window (launcher) and the installed exe's entry point (autopilot) with its icon",
@@ -37,7 +37,7 @@ APP_FOLDERS = {
 NEVER_TRACKED = (".venv/", "__pycache__/", ".pytest_cache/", ".ruff_cache/", "release/", "build/", "dist/", ".env", "app/tests/unit/results/")
 """Local-only artifacts the root .gitignore must exclude (venvs live in %LOCALAPPDATA%, installers in the release)."""
 
-TEST_LAYERS = {"core", "frontend", "integrations", "mcp_servers", "processors", "server", "tools", "voice", "dbt_objects"}
+TEST_LAYERS = {"core", "frontend", "integrations", "mcp_servers", "processors", "server", "tools", "processes", "dbt_objects"}
 """Unit-test folders, one per layer (same layout as Ignite Chat), plus dbt_objects."""
 
 
@@ -84,9 +84,11 @@ def dbml_tables(path: Path, own_only: bool = False) -> set[str]:
 
 
 def test_docs_cover_the_architecture():
-    """docs/architecture.md holds the colored Mermaid diagrams with their legend."""
-    architecture = (REPO / "docs" / "architecture.md").read_text(encoding="utf-8")
-    assert architecture.count("```mermaid") >= 6 and "classDef" in architecture and "Leyenda de colores" in architecture
+    """Shared and payment architecture guides retain their diagrams and common legend."""
+    architecture = (REPO / "docs" / "shared" / "architecture.md").read_text(encoding="utf-8")
+    payments = (REPO / "docs/use_cases/conciliacion_pagos/payment-architecture.md").read_text(encoding="utf-8")
+    assert architecture.count("```mermaid") >= 6 and "classDef" in architecture and "Color legend" in architecture
+    assert payments.count("```mermaid") >= 2 and "stateDiagram-v2" in payments
 
 
 def test_every_business_case_is_documented_by_layer():

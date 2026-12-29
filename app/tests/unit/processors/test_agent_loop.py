@@ -7,11 +7,11 @@ import logging
 import pytest
 
 from backend.core.i18n import tr
-from backend.core.runs import Run, ThreadStore
 from backend.core.schemas import EventType, Risk, RunRequest, RunState, ToolInfo
 from backend.core.settings import get_settings
 from backend.processors.agent import EMPTY_REPLY_NUDGE, AgentRunner, fallback_for, trim_history
 from backend.processors.brains import BrainError, BrainReply
+from backend.processors.runs import Run, ThreadStore
 
 logger = logging.getLogger(__name__)
 

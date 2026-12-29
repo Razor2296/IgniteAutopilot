@@ -19,7 +19,7 @@ from mcp.types import ToolAnnotations
 
 from backend.core.i18n import tr
 from backend.core.module_config import module_value
-from backend.core.paths import data_dir
+from backend.core.runtime import data_dir
 from backend.core.settings import SMTP_PASSWORD_ENV, get_secret, get_settings
 from backend.integrations.notifier import SUBJECT_MAX_CHARS, EmailNotifier, subject_line
 from mcp_servers.shared.common import setup_server_logging

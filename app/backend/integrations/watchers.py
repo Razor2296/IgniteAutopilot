@@ -10,34 +10,24 @@ non-empty result, so connectors add watchers without engine code.
 import asyncio
 import json
 import os
-import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import psutil
 import psycopg
 
-from backend.core.activity import ActivityLog
 from backend.core.i18n import tr
-from backend.core.ignite_rows import normalize_rows
 from backend.core.logging_setup import get_logger
 from backend.core.module_config import module_value
-from backend.core.paths import data_dir
 from backend.core.policy import needs_approval
-from backend.core.schemas import ActivityRecord, RunNotification, RunState
+from backend.core.runtime import data_dir
+from backend.core.schemas import ActivityRecord
 from backend.core.settings import database_url, get_settings
-from backend.integrations.notifier import (
-    RECONCILIATION_MODULE,
-    RECONCILIATION_TOOLS,
-    extract_azure_mirror_status,
-    extract_batch_id,
-    extract_document_lines,
-    extract_pending_steps,
-    extract_reconciliation_review_notice,
-    extract_reconciliation_summary,
-    extract_report_paths,
-)
+from backend.integrations.activity import ActivityLog
+from backend.integrations.ignite_rows import normalize_rows
+from backend.integrations.scheduler import SCHEDULE_CHECK_SECONDS, ScheduledRoutine, scheduled_routines
+from backend.processes import registry
 from backend.tools.mcp_host import NO_OUTPUT, MCPHost, qualify
 from backend.tools.memory import connect
 
@@ -69,16 +59,6 @@ MCP_WATCH_MIN_INTERVAL_SECONDS = module_value("watchers", "mcp_watch_min_interva
 
 MCP_WATCH_DEFAULT_INTERVAL_SECONDS = module_value("watchers", "mcp_watch_default_interval_seconds")
 """Interval of an MCP watch that does not declare one."""
-
-SCHEDULE_CHECK_SECONDS = module_value("watchers", "schedule_check_seconds")
-"""How often a scheduled routine checks whether one of its times has come."""
-
-SCHEDULE_STEP_ATTEMPTS = module_value("watchers", "schedule_step_attempts")
-"""Tries per step of a scheduled routine (a cloud node waking up or a running flow pass get another chance)."""
-
-SCHEDULE_RETRY_SECONDS = module_value("watchers", "schedule_retry_seconds")
-"""Wait between two tries of a failed scheduled step."""
-
 
 class WatchState:
     """Small JSON file with each watcher's cursor."""
@@ -323,7 +303,7 @@ class MCPToolWatch:
             return 0
         await self.activity.record(ActivityRecord(
             kind="watcher", title=self.title, detail=text, meta={"watcher": "mcp", "tool": self.tool_name},
-        ), email=self.tool_name not in RECONCILIATION_TOOLS)
+        ), email=not registry.suppress_summary(self.tool_name))
         return 1
 
 
@@ -339,173 +319,6 @@ def mcp_watches(activity: ActivityLog, host: MCPHost | None) -> list[MCPToolWatc
             if isinstance(spec, dict) and spec.get("tool"):
                 watches.append(MCPToolWatch(activity, host, server, spec))
     return watches
-
-
-def parse_times(values: list[str]) -> list[tuple[int, int]]:
-    """Valid 'HH:MM' local times as sorted (hour, minute) pairs; invalid entries are logged and skipped."""
-    times = set()
-    for value in values:
-        try:
-            hour, minute = (int(part) for part in str(value).strip().split(":"))
-        except ValueError:
-            logger.warning("Ignoring scheduled time %r (expected HH:MM)", value)
-            continue
-        if 0 <= hour < 24 and 0 <= minute < 60:
-            times.add((hour, minute))
-        else:
-            logger.warning("Ignoring scheduled time %r (out of range)", value)
-    return sorted(times)
-
-
-def latest_slot(times: list[tuple[int, int]], now: datetime) -> datetime | None:
-    """The most recent scheduled time at or before `now` (today or yesterday), local time."""
-    candidates = [
-        (now - timedelta(days=back)).replace(hour=hour, minute=minute, second=0, microsecond=0)
-        for back in (0, 1) for hour, minute in times
-    ]
-    past = [slot for slot in candidates if slot <= now]
-    return max(past) if past else None
-
-
-class ScheduledRoutine:
-    """Runs a registry schedule — MCP tool steps in order — at fixed local times; a time missed while the PC was off
-    runs once at the next start (`catch_up`). Only steps that need no approval run unattended."""
-
-    def __init__(self, activity: ActivityLog, host: MCPHost, state: WatchState, name: str, spec: dict[str, Any]) -> None:
-        """Bind the host, the shared state and the registry spec (`at`: 'HH:MM' list or the name of a Settings list)."""
-        self.activity = activity
-        self.host = host
-        self.state = state
-        self.key = f"schedule:{name}"
-        at = spec.get("at") or []
-        self.times = parse_times(getattr(get_settings(), at, []) if isinstance(at, str) else at)
-        self.steps = [str(step) for step in spec.get("steps") or []]
-        self.catch_up = bool(spec.get("catch_up", True))
-        self.title = str(spec.get("title") or name)
-        self.description = str(spec.get("description") or "")
-
-    def due_slot(self, now: datetime) -> datetime | None:
-        """The slot to run now, or None; a slot older than one check is skipped unless `catch_up`."""
-        slot = latest_slot(self.times, now)
-        if slot is None:
-            return None
-        last = self.state.data.get(self.key)
-        if last and datetime.fromisoformat(last) >= slot:
-            return None
-        if not self.catch_up and (now - slot).total_seconds() > 2 * SCHEDULE_CHECK_SECONDS:
-            self.state.data[self.key] = now.isoformat()
-            self.state.save()
-            return None
-        return slot
-
-    async def _run_step(self, step: str, arguments: dict[str, Any] | None = None) -> tuple[str, bool]:
-        """Run one step with retries and report whether dependent steps may continue."""
-        detail = ""
-        for attempt in range(1, SCHEDULE_STEP_ATTEMPTS + 1):
-            tool = self.host.tool(step)
-            if tool is None:
-                detail = tr("watch_not_connected", tool=step)
-            elif needs_approval(tool.risk, approve_for_me=False):
-                return tr("watch_needs_approval", tool=step, risk=tool.risk.value), False
-            else:
-                text, is_error = await self.host.call(step, arguments or {})
-                if not is_error:
-                    return (text if text.strip() and text != NO_OUTPUT else ""), True
-                detail = text[:300]
-            logger.warning("Scheduled step %s failed (try %d/%d): %s", step, attempt, SCHEDULE_STEP_ATTEMPTS, detail)
-            if attempt < SCHEDULE_STEP_ATTEMPTS:
-                await asyncio.sleep(SCHEDULE_RETRY_SECONDS)
-        return f"✖ {step}: {detail}", False
-
-    async def poll_once(self) -> int:
-        """Run every step when a scheduled time has come; record one activity with their outputs."""
-        now = datetime.now()
-        slot = self.due_slot(now)
-        if slot is None:
-            return 0
-        logger.info("Scheduled routine %s runs for %s", self.key, f"{slot:%Y-%m-%d %H:%M}")
-        outputs = []
-        batch_id = ""
-        reconciliation_id = ""
-        review_output = ""
-        publication = ""
-        failed_actions = 0
-        for step in self.steps:
-            publishing = step.endswith("__publish_reconciliation_mirrors")
-            arguments: dict[str, Any] = {}
-            if step.endswith(("__reconcile_flow", "__process_payment_inbox")):
-                arguments["scheduled"] = True
-            if batch_id and step.endswith("__reconcile_flow"):
-                arguments["batch_id"] = batch_id
-            elif publishing:
-                if not reconciliation_id:
-                    logger.info("Scheduled mirror skipped: no AUTOPILOT_RECONCILIATION_ID from earlier steps")
-                    continue
-                arguments["run_id"] = reconciliation_id
-            output, succeeded = await self._run_step(step, arguments)
-            if publishing:
-                publication = extract_azure_mirror_status(output) if succeeded else "pending"
-            elif succeeded and step in RECONCILIATION_TOOLS:
-                reconciliation_id = ""
-                publication = ""
-                review_output = output if (extract_reconciliation_review_notice(output) or extract_pending_steps(output)
-                                           or extract_azure_mirror_status(output) == "pending") else ""
-            visible_lines = []
-            for line in output.splitlines():
-                if line.startswith("AUTOPILOT_BATCH_ID="):
-                    try:
-                        batch_id = str(uuid.UUID(line.partition("=")[2].strip()))
-                    except ValueError:
-                        logger.warning("Scheduled intake returned an invalid batch identifier")
-                    continue
-                if not publishing and step in RECONCILIATION_TOOLS and line.startswith("AUTOPILOT_RECONCILIATION_ID="):
-                    try:
-                        reconciliation_id = str(uuid.UUID(line.partition("=")[2].strip()))
-                    except ValueError:
-                        logger.warning("Scheduled reconciliation returned an invalid run identifier")
-                    continue
-                if not line.startswith("AUTOPILOT_"):
-                    visible_lines.append(line)
-            if "AUTOPILOT_AWAITING_APPROVAL=true" in output.splitlines():
-                reconciliation_id = ""
-            visible_output = "\n".join(visible_lines)
-            if visible_output:
-                outputs.append(visible_output)
-            if not succeeded:
-                failed_actions += 1
-                logger.error("Scheduled routine %s stopped after required step %s failed", self.key, step)
-                break
-        self.state.data[self.key] = datetime.now().isoformat()
-        self.state.save()
-        detail = "\n\n".join(text for text in outputs if text) or tr("schedule_nothing_new")
-        notification = None
-        if review_output:
-            summary, metrics = extract_reconciliation_summary(review_output) or ("", {})
-            files = extract_report_paths(review_output)
-            notice = extract_reconciliation_review_notice(review_output)
-            pending = extract_pending_steps(review_output)
-            if publication == "confirmed":
-                pending = [step for step in pending if step != "azure"]
-            notification = RunNotification(
-                state=RunState.DONE, module=RECONCILIATION_MODULE, task=self.title, answer=notice, summary=summary,
-                metrics=metrics, review_notice=notice, azure_mirror=publication or extract_azure_mirror_status(review_output),
-                pending_steps=pending,
-                documents=extract_document_lines(review_output), batch_id=extract_batch_id(review_output, files),
-                actions=len(outputs), failed_actions=failed_actions, files=files,
-            )
-        await self.activity.record(ActivityRecord(
-            kind="run" if notification else "watcher", title=self.title, detail=detail, run_notification=notification,
-            meta={"watcher": "schedule", "schedule": self.key, "slot": slot.isoformat()},
-        ), email=RECONCILIATION_TOOLS.isdisjoint(self.steps))
-        return 1
-
-
-def scheduled_routines(activity: ActivityLog, host: MCPHost | None, state: WatchState) -> list[ScheduledRoutine]:
-    """Build the registry's `schedules` (none when AUTOPILOT_MCP_WATCHES_ENABLED=false)."""
-    if host is None or not get_settings().mcp_watches_enabled:
-        return []
-    return [ScheduledRoutine(activity, host, state, name, spec) for name, spec in (host.registry.get("schedules") or {}).items()
-            if isinstance(spec, dict) and spec.get("steps")]
 
 
 class WatcherManager:

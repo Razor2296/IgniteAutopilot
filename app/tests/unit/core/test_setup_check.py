@@ -10,8 +10,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.core import settings, setup_check
-from backend.core.runs import RunStore, ThreadStore
+from backend.processes.conciliacion_pagos.settings import payment_settings
 from backend.processors import brains
+from backend.processors.runs import RunStore, ThreadStore
 from desktop import launcher
 from server import main as server
 
@@ -65,7 +66,7 @@ def test_reviewer_env_without_azure(tmp_path, monkeypatch):
     config = settings.get_settings()
     assert config.models == [config.model] and config.model.startswith("gemini:")
     assert config.runtime_mode == "local" and not config.fallback_model
-    assert not config.reconcile_times and not config.notify_activity and not config.rag_enabled
+    assert not payment_settings().reconcile_times and not config.notify_activity and not config.rag_enabled
     assert not config.profile.email and not config.smtp_user
     assert settings.get_secret("GEMINI_API_KEY") == "g-test"
     assert setup_check.check() == {"ready": True}

@@ -1,14 +1,4 @@
 {
-  "reconciliation_mirror": {
-    "access_token_attribute": 1256,
-    "token_scope": "https://database.windows.net/.default",
-    "batch_size": 10,
-    "connect_timeout": 90,
-    "query_timeout": 120,
-    "payload_chunk_size": 3000,
-    "retry_delay_seconds": 30,
-    "retry_sqlstates": ["08S01", "40001", "HY000", "HYT00", "HYT01"]
-  },
   "activity": {
     "activity_list_limit": 200,
     "delivery_poll_seconds": 30,
@@ -99,25 +89,6 @@
     "subject_max_chars": 180,
     "brand_name": "Ignite Autopilot",
     "default_email_module": "general",
-    "reconciliation_module": "reconciliation",
-    "reconciliation_tools": [
-      "documents__reconcile_payments",
-      "documents__reconcile_flow",
-      "documents__approve_reconciliation_test",
-      "documents__record_reconciliation_review",
-      "documents__reconciliation_review_cases",
-      "documents__reconcile_pending",
-      "documents__payment_flow_pass",
-      "documents__process_payment_inbox",
-      "payments__process_payment_inbox",
-      "documents__decide_reconciliation",
-      "documents__reconciliation_status",
-      "documents__reviewer_queue",
-      "mirror__publish_reconciliation_mirrors",
-      "documents__publish_reconciliation_mirrors",
-      "mirror__retry_reconciliation_test_mirror",
-      "documents__retry_reconciliation_test_mirror"
-    ],
     "email_modules": {
       "general": {
         "template": "templates/run_email.html",
@@ -149,42 +120,9 @@
         "vnd.openxmlformats-officedocument.spreadsheetml.sheet"
       ]
     },
-    "report_path_pattern": "(?im)(?:Report|Reporte)\\s*:\\s*(.+?\\.xlsx)",
-    "batch_from_report_pattern": "(?i)^(?:Conciliaci[oó]n|Reconciliation)[_-](.+)\\.xlsx$",
-    "batch_from_document_pattern": "(?i)\\b(E2E-[A-Z0-9]+)(?:-\\d{2})\\b",
-    "batch_from_flow_pattern": "(?m)^AUTOPILOT_BATCH_ID=([\\w-]+)\\s*$",
     "date_formats": {
       "en": "%Y-%m-%d",
       "es": "%d/%m/%Y"
-    },
-    "summary_pattern": "(?im)^((?:Reconciliation|Conciliaci[oó]n):\\s*(\\d+)\\s+(?:matched|conciliadas),\\s*(\\d+)\\s+(?:to review|para revisar),\\s*(\\d+)\\s+(?:invoices pending payment|facturas pendientes de pago),\\s*(\\d+)\\s+(?:unidentified payments|pagos sin identificar),\\s*(\\d+)\\s+(?:bank charges|gastos bancarios)\\.?)",
-    "summary_metric_keys": [
-      "matched",
-      "review",
-      "pending",
-      "unidentified",
-      "bank"
-    ],
-    "document_line_pattern": "(?m)^(?:✔|🔎|⏳|❓|🏦|⚠|∅|☑)\\s+.+$",
-    "azure_mirror_pattern": "(?m)^AUTOPILOT_AZURE_MIRROR=(confirmed|pending)$",
-    "pending_steps_pattern": "(?m)^AUTOPILOT_PENDING_STEPS=([a-z,]+)$",
-    "mirror_log_pattern": "(?i)AUTOPILOT_AZURE_MIRROR=pending|Azure SQL mirror was not confirmed|Error executing tool retry_reconciliation_test_mirror",
-    "reconciliation_review_pattern": "(?m)^AUTOPILOT_REVIEW_REQUEST=(.+)$",
-    "document_accents": {
-      "✔": "matched",
-      "☑": "matched",
-      "🔎": "review",
-      "⏳": "pending",
-      "❓": "unidentified",
-      "🏦": "pending",
-      "⚠": "unidentified",
-      "∅": "pending"
-    },
-    "document_card_patterns": {
-      "matched": "(?is)^✔\\s+(?P<id>\\S+)\\s+\\((?P<amount>[\\d.,-]+)(?:\\s+(?P<currency>[A-Z]{3}))?\\)(?:\\s+↔\\s+(?:pago|payment)\\s+(?P<paid>[\\d.,-]+(?:\\s+[A-Z]{3})?)\\s+(?:del|on)\\s+(?P<date>\\S+))?(?:\\s+\\[(?P<meta>[^\\]]+)\\])?",
-      "review": "(?is)^🔎\\s+(?:Revisar|Review):\\s+(?P<id>\\S+)\\s+\\((?P<amount>[\\d.,-]+)(?:\\s+(?P<currency>[A-Z]{3}))?\\)\\s+↔\\s+(?:pago|payment)\\s+(?P<paid>[\\d.,-]+(?:\\s+[A-Z]{3})?)\\s+(?:del|on)\\s+(?P<date>\\S+)(?:\\s+\\[(?P<meta>[^\\]]+)\\])?",
-      "pending": "(?is)^⏳\\s+(?:Pendiente|Pending):\\s+(?P<id>\\S+)\\s+·\\s+(?P<detail>.+?)\\s+·\\s+(?P<amount>[\\d.,]+)\\s*(?P<currency>[A-Za-z]+)?",
-      "unidentified": "(?is)^❓\\s+(?:Sin identificar|Unidentified):\\s+(?P<amount>[\\d.,-]+)(?:\\s+(?P<currency>[A-Z]{3}))?\\s+(?:del|on)\\s+(?P<date>\\S+)\\s+·\\s+(?P<id>\\S+)\\s+·\\s+(?P<source>.+)"
     },
     "kpi_metric_keys": [
       "matched",
@@ -231,7 +169,10 @@
       "cancelled": "run_email_status_cancelled"
     },
     "status_pill_colors": {
-      "partial": ["warning", "card_bg"],
+      "partial": [
+        "warning",
+        "card_bg"
+      ],
       "done": [
         "header_accent",
         "status_pill_shell"
@@ -273,7 +214,6 @@
       "footer_bg": "#F8FAFC",
       "batch_chip_bg": "#FFFFFF1A",
       "on_accent": "#FFFFFF",
-
       "success": "#0F8A6B",
       "danger": "#DC2626",
       "warning": "#D97706",
@@ -348,11 +288,13 @@
     ]
   },
   "agent": {
-    "owner_decision_tools": ["documents__record_reconciliation_review", "documents__approve_reconciliation_test", "documents__decide_reconciliation", "agent__decide_task"],
-    "test_decision_tool": "documents__approve_reconciliation_test",
-    "reviewer_queue_tool": "documents__reviewer_queue",
-    "reviewer_chat_pattern": "concili|aprob|aprueb|rechaz|propuesta|approv|reject|proposal",
-    "reviewer_prefixes": ["como", "soy", "as", "i am"],
+    "max_decision_reason_chars": 600,
+    "owner_decision_tools": [
+      "documents__record_reconciliation_review",
+      "documents__approve_reconciliation_test",
+      "documents__decide_reconciliation",
+      "agent__decide_task"
+    ],
     "history_max_messages": 60,
     "recall_limit": 4,
     "preview_chars": 600,
@@ -572,14 +514,12 @@
       "SQL Server"
     ]
   },
+  "ignite_search": {
+    "connect_timeout_seconds": 20
+  },
   "documents_server": {
-    "receipt_text_total_pattern": "(?im)^[ \\t]*monto[ _]+total[ \\t]*:[ \\t]*(?:(?:PEN|S/)[ \\t]*)?([0-9]+(?:[.,][0-9]{1,2})?|[0-9]{1,3}(?:,[0-9]{3})+\\.[0-9]{2}|[0-9]{1,3}(?:\\.[0-9]{3})+,[0-9]{2})[ \\t]*(?:PEN)?[ \\t]*$",
+    "table_kind": "pagos_excel",
     "inbox_batch": 5,
-    "external_batch": 20,
-    "source_row_limit": 5000,
-    "blob_event_wait_seconds": 600,
-    "blob_event_poll_seconds": 5,
-    "flow_lease_margin_seconds": 300,
     "document_types": {
       "factura": [
         "Invoice_Standard",
@@ -747,69 +687,30 @@
       30,
       7,
       1
+    ]
+  },
+  "reconciliation": {
+    "date_formats": [
+      "%d/%m/%Y",
+      "%Y-%m-%d",
+      "%d-%m-%Y",
+      "%d/%m/%y",
+      "%d.%m.%Y",
+      "%Y/%m/%d",
+      "%m/%d/%Y"
     ],
-    "template_kinds": {
-      "Invoice_Standard": "factura",
-      "Bank_Statement": "estado_cuenta",
-      "Payment_Receipt": "comprobante_pago"
-    },
-    "reject_labels": {
-      "spam": "spam",
-      "no_attachment": "no attachments",
-      "not_payment": "not a payment document",
-      "corrupt": "damaged file",
-      "virus": "the antivirus found a threat",
-      "unsupported": "file too large or not supported",
-      "duplicate": "duplicate"
-    },
-    "flow_lease": "payment_flow",
-    "report_languages": [
-      "en",
-      "es"
-    ],
-    "direction_words": {
-      "ingreso": "incoming",
-      "egreso": "outgoing"
-    },
-    "report_theme": {
-      "header_fill": "17365D",
-      "header_font": "FFFFFF",
-      "accent_fill": "D9EAF7",
-      "alternate_fill": "F3F6FA",
-      "border_color": "D6DFEA",
-      "summary_tab_color": "2F75B5",
-      "detail_tab_color": "70AD47",
-      "minimum_column_width": 12,
-      "maximum_column_width": 48,
-      "header_height": 34,
-      "body_height": 28,
-      "amount_format": "#,##0.00;[Red]-#,##0.00",
-      "date_format": "dd/mm/yyyy",
-      "amount_header_tokens": [
-        "total",
-        "amount",
-        "monto",
-        "importe"
-      ],
-      "date_header_tokens": [
-        "date",
-        "fecha"
-      ]
-    }
+    "empty_values": [
+      "",
+      "-",
+      "n/a",
+      "na",
+      "no encontrado",
+      "no_encontrado",
+      "none",
+      "null"
+    ]
   },
   "foundry_reconciliation": {
-    "max_cases": 20,
-    "max_decision_reason_chars": 600,
-    "max_history_per_case": 3,
-    "max_evidence_items": 8,
-    "max_field_chars": 200,
-    "max_case_id_chars": 80,
-    "max_explanation_chars": 1200,
-    "timeout_seconds": 45,
-    "max_output_tokens": 5000,
-    "service_name": "foundry_reconciliation_agent",
-    "service_sku": "PromptAgent",
-    "auth_method": "DefaultAzureCredential",
     "role_scope_template": "/subscriptions/{subscription}/resourceGroups/{resource_group}/providers/Microsoft.CognitiveServices/accounts/{account}/projects/{project}",
     "required_role_definitions": [
       {
@@ -825,63 +726,6 @@
         "id": "53ca6127-db72-4b80-b1b0-d745d6d5456d"
       }
     ]
-  },
-  "flow_store": {
-    "connect_timeout_seconds": 20,
-    "link_window_minutes": 60,
-    "adopt_delay_minutes": 10,
-    "media_categories": {
-      "image": [
-        ".png",
-        ".jpg",
-        ".jpeg",
-        ".webp",
-        ".gif",
-        ".bmp",
-        ".tif",
-        ".tiff",
-        ".heic"
-      ],
-      "video": [
-        ".mp4",
-        ".mov",
-        ".avi",
-        ".mkv",
-        ".webm",
-        ".m4v"
-      ],
-      "audio": [
-        ".mp3",
-        ".wav",
-        ".m4a",
-        ".ogg",
-        ".opus",
-        ".flac",
-        ".aac"
-      ],
-      "pdf": [
-        ".pdf"
-      ],
-      "office": [
-        ".docx",
-        ".doc",
-        ".pptx",
-        ".ppt"
-      ],
-      "spreadsheet": [
-        ".xlsx",
-        ".xlsm",
-        ".xls",
-        ".csv"
-      ],
-      "text": [
-        ".txt",
-        ".xml",
-        ".json",
-        ".md"
-      ]
-    },
-    "media_category_other": "other"
   },
   "ignite_client": {
     "service_name": "ignite_api",
@@ -907,245 +751,6 @@
       ".pptx",
       ".ppt"
     ]
-  },
-  "payment_inbox": {
-    "generated_report_pattern": "^(?:conciliacion|reconciliation)_\\d{8}_\\d{6}_\\d{6}\\.xlsx$",
-    "imap_timeout_seconds": 30,
-    "max_messages_per_run": 25,
-    "max_attachment_bytes": 26214400,
-    "defender_timeout_seconds": 120,
-    "clamscan_timeout_seconds": 180,
-    "defender_paths": [
-      "C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\CurrentVersion\\MpCmdRun.exe",
-      "C:\\Program Files\\Windows Defender\\MpCmdRun.exe"
-    ],
-    "attachment_suffixes": [
-      ".pdf",
-      ".png",
-      ".jpg",
-      ".jpeg",
-      ".webp",
-      ".tif",
-      ".tiff",
-      ".bmp",
-      ".docx",
-      ".xlsx",
-      ".xlsm",
-      ".csv",
-      ".txt",
-      ".xml"
-    ],
-    "image_suffixes": [
-      ".png",
-      ".jpg",
-      ".jpeg",
-      ".webp",
-      ".tif",
-      ".tiff",
-      ".bmp"
-    ],
-    "office_suffixes": [
-      ".docx",
-      ".xlsx",
-      ".xlsm"
-    ],
-    "payment_keywords": [
-      "factura",
-      "invoice",
-      "boleta",
-      "recibo",
-      "receipt",
-      "pago",
-      "payment",
-      "voucher",
-      "comprobante",
-      "constancia",
-      "transferencia",
-      "transfer",
-      "deposito",
-      "abono",
-      "cobro",
-      "estado de cuenta",
-      "statement",
-      "extracto",
-      "yape",
-      "plin",
-      "nota de credito",
-      "credit note",
-      "orden de compra",
-      "purchase order",
-      "liquidacion",
-      "detraccion",
-      "cuenta por pagar",
-      "cuenta por cobrar",
-      "remittance",
-      "billing",
-      "bill",
-      "cancelacion",
-      "f001",
-      "e001",
-      "b001"
-    ],
-    "spam_headers": [
-      [
-        "x-spam-flag",
-        "yes"
-      ],
-      [
-        "x-spam-status",
-        "yes"
-      ]
-    ],
-    "auth_failure_pattern": "\\b(dmarc|spf)=fail\\b"
-  },
-  "reconciliation": {
-    "dbt_timeout_seconds": 180,
-    "dbt_request_retention_hours": 24,
-    "currency_aliases": {
-      "sol": "PEN",
-      "soles": "PEN",
-      "dolar estadounidense": "USD",
-      "dolares estadounidenses": "USD",
-      "euro": "EUR",
-      "euros": "EUR"
-    },
-    "date_formats": [
-      "%d/%m/%Y",
-      "%Y-%m-%d",
-      "%d-%m-%Y",
-      "%d/%m/%y",
-      "%d.%m.%Y",
-      "%Y/%m/%d",
-      "%m/%d/%Y"
-    ],
-    "empty_values": [
-      "",
-      "-",
-      "n/a",
-      "na",
-      "no encontrado",
-      "no_encontrado",
-      "none",
-      "null"
-    ],
-    "spreadsheet_columns": {
-      "currency": ["moneda", "currency", "divisa"],
-      "date": [
-        "fecha",
-        "date",
-        "f. operacion",
-        "fecha operacion",
-        "fecha valor"
-      ],
-      "amount": [
-        "monto",
-        "importe",
-        "amount",
-        "valor",
-        "total",
-        "abono",
-        "deposito",
-        "depósito",
-        "cargo",
-        "retiro",
-        "credito",
-        "débito",
-        "debito",
-        "crédito"
-      ],
-      "description": [
-        "descripcion",
-        "descripción",
-        "concepto",
-        "detalle",
-        "glosa",
-        "description",
-        "movimiento"
-      ],
-      "reference": [
-        "referencia",
-        "ref",
-        "operacion",
-        "operación",
-        "numero",
-        "número",
-        "nro",
-        "documento",
-        "folio"
-      ],
-      "direction": [
-        "tipo",
-        "direccion",
-        "dirección",
-        "naturaleza",
-        "direction"
-      ]
-    },
-    "direction_values": {
-      "egreso": [
-        "egreso",
-        "cargo",
-        "debito",
-        "retiro",
-        "salida",
-        "outgoing",
-        "debit"
-      ],
-      "ingreso": [
-        "ingreso",
-        "abono",
-        "credito",
-        "deposito",
-        "entrada",
-        "incoming",
-        "credit"
-      ]
-    },
-    "invoice_columns": {
-      "number": [
-        "numero_factura",
-        "numero factura",
-        "n factura",
-        "nro factura",
-        "factura",
-        "comprobante",
-        "numero",
-        "serie"
-      ],
-      "tax_id": [
-        "ruc",
-        "rfc",
-        "nit",
-        "tax id",
-        "tax_id"
-      ],
-      "issuer": [
-        "proveedor",
-        "razon_social",
-        "razon social",
-        "emisor",
-        "supplier",
-        "vendor"
-      ],
-      "date": [
-        "fecha_emision",
-        "fecha emision",
-        "fecha",
-        "date",
-        "issued"
-      ],
-      "total": [
-        "total",
-        "importe_total",
-        "importe total",
-        "monto",
-        "amount"
-      ],
-      "currency": [
-        "moneda",
-        "currency"
-      ]
-    }
   },
   "vision": {
     "service_name": "gemini",
