@@ -1,24 +1,22 @@
-# Negocio · modelos dbt por caso y por capa
+# Business models by use case and layer
 
-Cada **caso de negocio** es una carpeta (igual que en `app/dbt_objects/models/<caso>`), y dentro, un archivo DBML por
-**capa** más el modelo completo del caso. Todos los casos usan las mismas capas y los mismos colores, así un caso nuevo se
-lee igual que el anterior.
+Each **business use case** has a folder matching `app/dbt_objects/models/<case>`. It contains a DBML file for each **layer** and a complete model. Every case uses the same layers and colors.
 
-## Casos
+## Use cases
 
-| Caso | Pregunta de negocio que responde | Base | Estado |
+| Case | Business question | Database | Status |
 |---|---|---|---|
-| [`conciliacion_pagos`](conciliacion_pagos/README.md) | ¿Qué facturas de proveedores ya se pagaron, cuáles faltan, cuáles vencieron y qué salió del banco sin factura? | SQL Server local `IgniteConciliacion` (target `erp`) | ✅ En uso |
-| *(próximo caso)* | — | — | Agregar una carpeta con la misma estructura |
+| [`conciliacion_pagos`](conciliacion_pagos/README.md) | Which supplier invoices are paid, open or overdue? Which bank outflows have no invoice? | Local SQL Server `IgniteConciliacion` (target `erp`) | ✅ Active |
+| *(next case)* | — | — | Add a folder with the same structure |
 
-## Capas (iguales en todos los casos)
+## Layers shared by all cases
 
 ```mermaid
 flowchart LR
-    F["🗄️ 1 · Fuentes<br/>tablas del ERP + seeds"]:::fuentes
-    S["🧹 2 · Staging<br/>stg_* limpias, una por tabla"]:::staging
-    I["⚙️ 3 · Intermedio<br/>int_* lógica del caso"]:::intermedio
-    R["📊 4 · Reportes<br/>rpt_* para personas y Autopilot"]:::reportes
+    F["🗄️ 1 · Sources<br/>ERP tables + seeds"]:::fuentes
+    S["🧹 2 · Staging<br/>stg_* cleaned data, one per table"]:::staging
+    I["⚙️ 3 · Intermediate<br/>int_* case logic"]:::intermedio
+    R["📊 4 · Reports<br/>rpt_* for users and Autopilot"]:::reportes
     F --> S --> I --> R
     S --> R
 
@@ -28,28 +26,22 @@ flowchart LR
     classDef reportes fill:#E8F5E9,stroke:#43A047,stroke-width:2px,color:#1B5E20
 ```
 
-| Capa | Archivo | Color | Qué contiene | Prefijo en dbt |
+| Layer | File | Color | Contents | dbt prefix |
 |---|---|---|---|---|
-| 1 · Fuentes | `01_fuentes.dbml` | 🟦 `#1E88E5` (seeds 🟪 `#8E24AA`) | Tablas del sistema del cliente tal cual existen, y datos de referencia versionados | `source(...)`, `seeds/<caso>` |
-| 2 · Staging | `02_staging.dbml` | 🟩 `#00897B` | Una vista por tabla fuente: columnas renombradas, textos normalizados, filas inválidas fuera | `stg_<sistema>__<tabla>` |
-| 3 · Intermedio | `03_intermedio.dbml` | 🟧 `#FB8C00` | La lógica propia del caso (cruces, reglas, puntajes) | `int_<caso>` |
-| 4 · Reportes | `04_reportes.dbml` | 🟢 `#43A047` | Lo que se consume: reportes, resúmenes y las fuentes que lee Ignite Autopilot | `rpt_<tema>` |
-| Completo | `00_caso_completo.dbml` | todas | Todas las capas con todas sus relaciones, cada capa como grupo de color | — |
+| 1 · Sources | `01_fuentes.dbml` | 🟦 `#1E88E5` (seeds 🟪 `#8E24AA`) | Original customer tables and versioned reference data | `source(...)`, `seeds/<case>` |
+| 2 · Staging | `02_staging.dbml` | 🟩 `#00897B` | One view per source table with renamed columns, normalized text and invalid rows removed | `stg_<system>__<table>` |
+| 3 · Intermediate | `03_intermedio.dbml` | 🟧 `#FB8C00` | Case-specific matching, rules and scoring | `int_<case>` |
+| 4 · Reports | `04_reportes.dbml` | 🟢 `#43A047` | Reports, summaries and the sources Ignite Autopilot reads | `rpt_<topic>` |
+| Complete | `00_caso_completo.dbml` | All | Every layer and relationship, grouped by layer color | — |
 
-Cada archivo de capa se puede abrir solo en https://dbdiagram.io; las relaciones **entre** capas están en el completo y
-en el linaje del README de cada caso.
+Open individual layers in https://dbdiagram.io. The complete diagram and the lineage in each case README show relationships between layers.
 
-## Agregar un caso nuevo
+## Adding a use case
 
-1. Crear `app/dbt_objects/models/<caso>/...` (y sus `seeds`, `macros`, `tests`, `sql`) como indica el skill `autopilot-core`.
-2. Crear `docs/dbt/negocio/<caso>/00_caso_completo.dbml` (copiar el de `conciliacion_pagos` como plantilla: colores por
-   capa y un `TableGroup <caso>__<capa>` por capa) y su `README.md`. **Toda tabla debe tener al menos una relación.**
-3. Generar los archivos por capa (no se editan a mano):
-   `python scripts/docs/generate_negocio_layers.py <caso>`. Cada capa trae sus tablas completas y, en gris, las tablas de
-   otras capas con las que se relaciona (solo esas columnas), así ninguna entidad queda suelta.
-4. Agregar la fila del caso en la tabla de arriba.
-5. Validar: `npx -p @dbml/cli dbml2sql docs/dbt/negocio/<caso>/00_caso_completo.dbml --postgres`.
+1. Create `app/dbt_objects/models/<case>/...` and the corresponding `seeds`, `macros`, `tests` and `sql` folders following the `autopilot-core` skill.
+2. Create `docs/dbt/negocio/<case>/00_caso_completo.dbml` and its `README.md`. Use `conciliacion_pagos` as a template with one color and one `TableGroup <case>__<layer>` per layer. **Every table needs at least one relationship.**
+3. Generate the layer files with `python scripts/docs/generate_negocio_layers.py <case>`. Do not edit them manually. Each diagram shows all columns of its own tables and only the related columns of other layers in gray. This keeps every entity connected.
+4. Add a row to the case table above.
+5. Run `npx -p @dbml/cli dbml2sql docs/dbt/negocio/<case>/00_caso_completo.dbml --postgres`.
 
-Los tests de `core/test_repo_layout.py` fallan si un modelo, seed o fuente del caso no está en el modelo completo y en
-exactamente una capa, si una tabla de cualquier DBML no tiene relaciones, o si los archivos por capa no coinciden con lo
-que genera el script.
+The checks in `core/test_repo_layout.py` require each model, seed and source to appear in the complete model and exactly one layer. They also reject isolated tables and layer files that differ from generator output.

@@ -1,24 +1,22 @@
-# Modelo de datos dbt (DBML)
+# dbt data model (DBML)
 
-Antes de mover datos, consultar la [guía de gobernanza](gobernanza/README.md).
-Comparar el [recorrido actual](gobernanza/01_actual.dbml) con el
-[diseño propuesto](gobernanza/02_propuesto.dbml). Solo el primero describe los objetos vigentes.
+Before moving data, read the [governance guide](gobernanza/README.md). Compare the [current flow](gobernanza/01_actual.dbml) with the [proposed design](gobernanza/02_propuesto.dbml). Only the first diagram describes deployed objects.
 
-El proyecto dbt `ignite_dbt` (`app/dbt_objects`) tiene dos lados:
+The `ignite_dbt` project (`app/dbt_objects`) has two parts.
 
 ```mermaid
 flowchart LR
-    subgraph NEG["🏢 NEGOCIO · uno por caso"]
+    subgraph NEG["🏢 BUSINESS · one per use case"]
         direction TB
-        C1["💳 conciliacion_pagos<br/>ERP → reportes"]:::caso
-        C2["➕ próximo caso<br/>misma estructura"]:::futuro
+        C1["💳 conciliacion_pagos<br/>ERP → reports"]:::caso
+        C2["➕ next case<br/>same structure"]:::futuro
     end
-    subgraph OPE["⚙️ OPERACIÓN · compartida"]
+    subgraph OPE["⚙️ OPERATIONS · shared"]
         direction TB
-        FL["📨 Flujo de documentos<br/>correo → extracción → conciliación<br/>(Neon ignite_flow)"]:::operacion
-        RAG["🧠 RAG de Ignite API<br/>(Neon ignite)"]:::rag
+        FL["📨 Document flow<br/>email → extraction → reconciliation<br/>(Neon ignite_flow)"]:::operacion
+        RAG["🧠 Ignite API RAG<br/>(Neon ignite)"]:::rag
     end
-    FL -- "cada caso cruza<br/>lo que llega con su ERP" --> C1
+    FL -- "each case matches incoming<br/>data against its ERP" --> C1
     FL -.-> C2
     RAG --> FL
 
@@ -30,33 +28,29 @@ flowchart LR
     style OPE fill:#F7F4FC,stroke:#5E35B1
 ```
 
-| Lado | Dónde | Qué es |
+| Area | Location | Contents |
 |---|---|---|
-| 🏢 **Negocio** | [`negocio/`](negocio/README.md) → una carpeta por caso, un archivo por capa | Los datos del cliente (su ERP) y los reportes de cada caso de negocio. Hoy: [`conciliacion_pagos`](negocio/conciliacion_pagos/README.md) |
-| ⚙️ **Operación** | [`operacion.dbml`](operacion.dbml) | El registro del flujo de Ignite Autopilot en Neon: lotes, correos, documentos, extracciones, corridas y cruces, más el RAG de Ignite API. Es el mismo para todos los casos |
+| 🏢 **Business** | [`negocio/`](negocio/README.md) has one folder per case and one file per layer | Customer ERP data and case reports. The current case is [`conciliacion_pagos`](negocio/conciliacion_pagos/README.md). |
+| ⚙️ **Operations** | [`operacion.dbml`](operacion.dbml) | The shared Ignite Autopilot record in Neon covers batches, messages, documents, extractions, runs, matches and Ignite API RAG data. |
 
-**Cómo verlos:** pega cualquier `.dbml` en https://dbdiagram.io (o usa una extensión DBML del editor). Los colores de los
-encabezados y de los grupos indican la capa (ver [`negocio/README.md`](negocio/README.md)). Las vistas de dbt no tienen
-llaves en la base: las que se dibujan son las que verifican los tests de dbt (`unique`, `not_null`, `unique_combination`,
-`relationships`).
+**Viewing diagrams.** Paste a `.dbml` file into https://dbdiagram.io or open it with a DBML editor extension. Header and group colors identify the [layer](negocio/README.md). The keys drawn for dbt views represent constraints checked by dbt tests (`unique`, `not_null`, `unique_combination` and `relationships`). The database does not enforce these keys on views.
 
-**Cómo se mantienen:** al agregar o cambiar un modelo, una columna o una fuente, actualiza el DBML en el mismo PR y valida:
-`npx -p @dbml/cli dbml2sql <archivo>.dbml --postgres`. `core/test_repo_layout.py` falla si un objeto de dbt no está documentado.
+**Maintenance.** When adding or changing a model, column or source, update the DBML in the same pull request. Validate it with `npx -p @dbml/cli dbml2sql <file>.dbml --postgres`. The tests in `core/test_repo_layout.py` flag undocumented dbt objects.
 
-## Estadísticas y metadata de archivos (operación)
+## Processing statistics and file metadata
 
-| Objeto | Qué guarda |
+| Object | Contents |
 |---|---|
-| `ignite_flow.processing_stats` | Una fila por llamada a Ignite API o Gemini hecha para un documento: paso (classify, extract, complete, …), servicio, proveedor, modelo, **tokens de entrada, salida y total**, **duración medida por Autopilot** y **duración que informó el servicio**, resultado y error |
-| `ignite_flow.documents` (columnas de archivo) | Clave única de ingreso, extensión, categoría, peso en MB, veces recibido y última recepción. Una extracción adoptada usa `ignite:<id>` y puede coexistir con un registro por SHA-256 de los mismos bytes. |
-| `rpt_flow_estadisticas` | Por día, servicio, proveedor, modelo y paso: llamadas, errores, documentos, tokens y duración promedio / p95 / máxima / total |
-| `rpt_flow_archivos` | Cada archivo con su metadata, cuántas repeticiones se evitaron y cuánto costó procesarlo (llamadas, tokens, tiempo) |
+| `ignite_flow.processing_stats` | One row per document call to Ignite API or Gemini. Records the step (classify, extract, complete, etc.), service, provider, model, input/output/total tokens, elapsed time measured by Autopilot, service-reported duration, result and error. |
+| `ignite_flow.documents` (file columns) | Unique intake key, extension, category, size in MB, receipt count and last receipt. An adopted extraction uses `ignite:<id>` and can coexist with a SHA-256 record for the same bytes. |
+| `rpt_flow_estadisticas` | Calls, errors, documents, tokens and duration (average, p95, maximum and total) by day, service, provider, model and step. |
+| `rpt_flow_archivos` | File metadata, duplicates avoided and processing cost in calls, tokens and time. |
 
-## Linaje de la operación (target `neon`)
+## Operational lineage (target `neon`)
 
 ```mermaid
 flowchart LR
-    subgraph SRC["🗄️ Fuentes · ignite_flow (escribe Ignite Autopilot)"]
+    subgraph SRC["🗄️ Sources · ignite_flow (written by Ignite Autopilot)"]
         b[batches]:::fuentes
         m[inbound_messages]:::fuentes
         d[documents]:::fuentes
@@ -64,9 +58,9 @@ flowchart LR
         s[reconciliation_sources]:::fuentes
         r[reconciliation_runs]:::fuentes
         mt[reconciliation_matches]:::fuentes
-        ps["📈 processing_stats<br/>tokens · duración"]:::estadistica
+        ps["📈 processing_stats<br/>tokens · duration"]:::estadistica
     end
-    ie["🧠 ignite.extractions<br/>(escribe Ignite API)"]:::rag
+    ie["🧠 ignite.extractions<br/>(written by Ignite API)"]:::rag
     subgraph STG["🧹 Staging · rpt_conciliacion.stg_*"]
         sl[stg_flow__lotes]:::staging
         sm[stg_flow__mensajes]:::staging
@@ -77,12 +71,12 @@ flowchart LR
         si[stg_ignite__extracciones]:::staging
         se[stg_flow__estadisticas]:::staging
     end
-    subgraph RPT["📊 Reportes · rpt_conciliacion.rpt_flow_*"]
+    subgraph RPT["📊 Reports · rpt_conciliacion.rpt_flow_*"]
         rd[rpt_flow_documentos]:::reportes
         rc[rpt_flow_cruce_erp]:::reportes
         rl[rpt_flow_lotes]:::reportes
-        re["📈 rpt_flow_estadisticas<br/>por día · servicio · modelo"]:::estadistica
-        ra["🗂️ rpt_flow_archivos<br/>metadata · duplicados · costo"]:::estadistica
+        re["📈 rpt_flow_estadisticas<br/>by day · service · model"]:::estadistica
+        ra["🗂️ rpt_flow_archivos<br/>metadata · duplicates · cost"]:::estadistica
     end
     chat(("💬 Ignite Chat")):::consumidor
 

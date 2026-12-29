@@ -6,7 +6,7 @@ import sys
 from logging.handlers import RotatingFileHandler
 
 from backend.core.module_config import module_value
-from backend.core.paths import data_dir
+from backend.core.runtime import data_dir
 
 LOG_LEVEL_ENV = "AUTOPILOT_LOG_LEVEL"
 """Env var with the log level of the engine and the MCP servers (default INFO)."""

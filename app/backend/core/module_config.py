@@ -1,10 +1,12 @@
 """Per-module configuration: every value a module would otherwise hardcode.
 
 - `app/config/modules.json`: one section per module (file stem), any JSON value — timeouts, limits, URLs, file
-  names, keyword lists, column mappings, styles, labels. Read once at import with `module_value(section, key)` and
+  names, keyword lists, column mappings, styles, labels. Read fixed values at import with `module_value(section, key)` and
   kept in a documented UPPER_CASE constant below the imports. A per-machine `<data>/modules.json` overrides known
   keys with a value of the same JSON type (anything else is ignored with a warning).
-- Long texts live in their own files under `app/config/`: prompts (`prompts/*.md`), email templates
+- Use cases inherit shared defaults and add or replace keys in use_cases/<package>/modules.json.
+  Pass use_case explicitly for each operation that can serve multiple processes.
+- Long texts live in their own files under `app/config/`: prompts (`prompts/**/*.md`), email templates
   (`templates/*.html`) and text tables (`i18n.json`, `reports/*.json`), read with `config_text` /
   `config_json`.
 
@@ -14,11 +16,12 @@ and security lists stay in code (listed with their reason in the policy test `CO
 
 import json
 import logging
+from copy import deepcopy
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from backend.core.paths import CONFIG_DIR, data_dir
+from backend.core.runtime import CONFIG_DIR, data_dir
 
 MODULES_FILE = "modules.json"
 """File name of the per-module table (versioned in app/config, optional override in the data folder)."""
@@ -47,44 +50,79 @@ def _read_table(path: Path) -> dict[str, dict[str, Any]]:
     return data
 
 
-@lru_cache(maxsize=1)
-def load_modules() -> dict[str, dict[str, Any]]:
-    """The versioned table merged with the user's override (same keys, same JSON types only).
-
-    Raises:
-        RuntimeError: the versioned modules.json is missing or invalid (the build is broken).
-    """
+def _machine_values(path: Path) -> dict:
+    """Read optional machine settings and migrate legacy names without replacing current keys."""
+    if not path.is_file():
+        return {}
     try:
-        table = _read_table(CONFIG_DIR / MODULES_FILE)
+        override = _read_table(path)
     except (OSError, ValueError) as exc:
-        logger.error("Versioned %s unusable: %s", MODULES_FILE, exc)
-        raise RuntimeError(f"app/config/{MODULES_FILE} is missing or invalid: {exc}") from exc
-    override_path = data_dir() / MODULES_FILE
-    if override_path.is_file():
-        try:
-            override = _read_table(override_path)
-        except (OSError, ValueError) as exc:
-            logger.warning("Ignoring the user's %s: %s", MODULES_FILE, exc)
-            return table
-        for section, values in override.items():
-            for key, value in values.items():
+        logger.warning("Ignoring %s: %s", path, exc)
+        return {}
+    for old, new in config_json("module_aliases.json").items():
+        section, key = old.split(".", 1)
+        if key in override.get(section, {}):
+            destination, field = new.split(".", 1)
+            override.setdefault(destination, {}).setdefault(field, override[section].pop(key))
+    return override
+
+
+def _apply_machine(path: Path, tables: list[dict]) -> None:
+    """Apply an override to every eligible table, including legacy keys moved into a case."""
+    for section, values in _machine_values(path).items():
+        for key, value in values.items():
+            matched = False
+            for table in tables:
                 known = table.get(section, {})
                 if key in known and _json_type(value) == _json_type(known[key]):
                     known[key] = value
-                else:
-                    logger.warning("Ignoring %s.%s in the user's %s (unknown key or different type)", section, key, MODULES_FILE)
-    return table
+                    matched = True
+            if not matched:
+                logger.warning("Ignoring %s.%s in %s (unknown key or different type)", section, key, path)
 
 
-def module_value(section: str, key: str) -> Any:
-    """One configured value of a module.
+@lru_cache(maxsize=1)
+def _module_tables() -> dict:
+    """Build independent snapshots from trusted package names and validated machine overrides."""
+    try:
+        shared = _read_table(CONFIG_DIR / MODULES_FILE)
+        tables = {None: shared}
+        for path in sorted((CONFIG_DIR / "use_cases").glob(f"*/{MODULES_FILE}")):
+            table = deepcopy(shared)
+            for section, values in _read_table(path).items():
+                target = table.setdefault(section, {})
+                for key, value in values.items():
+                    if key in target and _json_type(value) != _json_type(target[key]):
+                        raise ValueError(f"{path}: wrong type for {section}.{key}")
+                    target[key] = value
+            tables[path.parent.name] = table
+    except (OSError, ValueError) as exc:
+        logger.error("Versioned %s unusable: %s", MODULES_FILE, exc)
+        raise RuntimeError(f"Versioned {MODULES_FILE} is missing or invalid: {exc}") from exc
+    root = data_dir()
+    _apply_machine(root / MODULES_FILE, list(tables.values()))
+    for case, table in tables.items():
+        if case:
+            _apply_machine(root / "use_cases" / case / MODULES_FILE, [table])
+    return tables
 
-    Raises:
-        RuntimeError: the key is missing (the build is broken; a policy test checks every reference).
-    """
-    values = load_modules().get(section, {})
+
+def load_modules(*, use_case: str | None = None) -> dict[str, dict[str, Any]]:
+    """Return the selected configuration or fail on an unknown package."""
+    tables = _module_tables()
+    if use_case not in tables:
+        raise RuntimeError(f"Unknown use case: {use_case}")
+    return tables[use_case]
+
+
+load_modules.cache_clear = _module_tables.cache_clear
+
+
+def module_value(section: str, key: str, *, use_case: str | None = None) -> Any:
+    """Read a shared or case-specific parameter, failing on an undefined key."""
+    values = load_modules(use_case=use_case).get(section, {})
     if key not in values:
-        raise RuntimeError(f"{MODULES_FILE} has no {section}.{key}")
+        raise RuntimeError(f"{MODULES_FILE} has no {section}.{key} for {use_case or 'shared'}")
     return values[key]
 
 

@@ -10,18 +10,16 @@ import pytest
 from backend.core.schemas import ActivityRecord, RunNotification, RunState
 from backend.integrations.notifier import (
     DEFAULT_EMAIL_MODULE,
-    RECONCILIATION_MODULE,
     EmailNotifier,
-    extract_batch_id,
-    extract_document_lines,
-    extract_pending_steps,
-    extract_reconciliation_summary,
-    extract_report_paths,
-    parse_document_card,
     process_datetime_label,
     render_activity,
     resolve_email_module,
 )
+from backend.processes.conciliacion_pagos.handler import (
+    MODULE_ID,
+    extract_pending_steps,
+)
+from backend.processes.conciliacion_pagos.schemas import PaymentNotification
 from dbt_objects.scripts import notify_duplicate_audit
 
 logger = logging.getLogger(__name__)
@@ -33,7 +31,7 @@ def test_owner_email_keeps_missing_data_separate_from_payments():
              for number, amount in (("F001-000777", 1250.40), ("F001-000045", 354), ("F001-000052", 236))]
     items.extend([{"outcome": "unidentified", "currency": "PEN", "payment_reference": "PERE26MS0420519", "payment_amount": 11.16},
                   {"outcome": "unusable", "reason": "dbt source"}, {"outcome": "unusable", "reason": "internal path"}])
-    notice = RunNotification(module=RECONCILIATION_MODULE, decision_status="pending", operational=True, language="es",
+    notice = PaymentNotification(module=MODULE_ID, decision_status="pending", operational=True, language="es",
                              state=RunState.WAITING_APPROVAL, items=items, answer="", actions=2, failed_actions=1)
     record = ActivityRecord(kind="run", title="Task", run_notification=notice)
     subject, plain, body, files = render_activity(record)
@@ -55,7 +53,7 @@ def test_owner_email_keeps_missing_data_separate_from_payments():
 @pytest.mark.parametrize("language, warning", [("en", "Needs attention"), ("es", "Requiere atención")])
 def test_decision_highlights_incomplete_invoice(language, warning):
     """Approval cannot hide an unreadable invoice or count its amount as reconciled."""
-    notice = RunNotification(module=RECONCILIATION_MODULE, decision_status="approved", language=language,
+    notice = PaymentNotification(module=MODULE_ID, decision_status="approved", language=language,
                              state=RunState.DONE, answer="", actions=0, failed_actions=0,
                              items=[{"outcome": "matched", "invoice_number": "F-1", "invoice_total": 23, "currency": "USD"},
                                     {"outcome": "unusable", "invoice_number": "<F-2>", "invoice_total": 99, "reason": "private"}])
@@ -120,84 +118,16 @@ def test_report_language_is_used_for_general_email_with_english_profile(monkeypa
 def test_resolve_email_module_selects_general_or_reconciliation():
     """Explicit module wins; recon payload heuristics apply when module is empty."""
     general = RunNotification(state=RunState.DONE, module=DEFAULT_EMAIL_MODULE, answer="ok", actions=1, failed_actions=0)
-    recon = RunNotification(
-        state=RunState.DONE, module=RECONCILIATION_MODULE, answer="ok", actions=1, failed_actions=0,
+    recon = PaymentNotification(
+        state=RunState.DONE, module=MODULE_ID, answer="ok", actions=1, failed_actions=0,
         metrics={"matched": 1, "review": 0, "pending": 0, "unidentified": 0, "bank": 0},
     )
-    inferred = RunNotification(
+    inferred = PaymentNotification(
         state=RunState.DONE, answer="ok", actions=1, failed_actions=0, batch_id="E2E-1",
     )
     assert resolve_email_module(general) == DEFAULT_EMAIL_MODULE
-    assert resolve_email_module(recon) == RECONCILIATION_MODULE
-    assert resolve_email_module(inferred) == RECONCILIATION_MODULE
-
-
-def test_extract_report_paths_from_reconcile_summary():
-    """Spanish and English report lines yield the Excel path once."""
-    text = (
-        "Conciliación: 2 conciliadas, 1 para revisar, 2 facturas pendientes de pago, 1 pagos sin identificar, 0 gastos bancarios.\n"
-        r"Reporte: C:\Users\julcu\OneDrive\Ignite API\Autopilot\release\E2E-15-7B5D2C91\Conciliacion_E2E_7B5D2C91.xlsx"
-        "\nReport: C:\\dup\\Conciliacion_E2E_7B5D2C91.xlsx"
-    )
-    assert extract_report_paths(text) == [
-        r"C:\Users\julcu\OneDrive\Ignite API\Autopilot\release\E2E-15-7B5D2C91\Conciliacion_E2E_7B5D2C91.xlsx",
-        r"C:\dup\Conciliacion_E2E_7B5D2C91.xlsx",
-    ]
-
-
-def test_extract_reconciliation_summary_from_main_output_line():
-    """The opening reconcile line becomes the email summary and metric counts."""
-    spanish = (
-        "Conciliación: 2 conciliadas, 1 para revisar, 2 facturas pendientes de pago, "
-        "1 pagos sin identificar, 0 gastos bancarios.\nReporte: C:\\x.xlsx"
-    )
-    english = (
-        "Reconciliation: 3 matched, 0 to review, 1 invoices pending payment, "
-        "1 unidentified payments, 2 bank charges."
-    )
-    assert extract_reconciliation_summary(spanish) == (
-        "Conciliación: 2 conciliadas, 1 para revisar, 2 facturas pendientes de pago, "
-        "1 pagos sin identificar, 0 gastos bancarios",
-        {"matched": 2, "review": 1, "pending": 2, "unidentified": 1, "bank": 0},
-    )
-    assert extract_reconciliation_summary(english)[1] == {
-        "matched": 3, "review": 0, "pending": 1, "unidentified": 1, "bank": 2,
-    }
-
-
-def test_extract_document_lines_marks_each_processed_item():
-    """Every marked document line from the tool output is kept for the email result."""
-    text = (
-        "Conciliación: 2 conciliadas, 1 para revisar, 2 facturas pendientes de pago, "
-        "1 pagos sin identificar, 0 gastos bancarios.\n"
-        "Reporte: C:\\x.xlsx\n"
-        "✔ E2E-01 (1,917.50) ↔ pago 1,917.50 del 30/11/2026 [alta, 100 pts: monto]\n"
-        "✔ E2E-03 (4,248.00) ↔ pago 4,248.00 del 30/11/2026 [alta, 100 pts: monto]\n"
-        "🔎 Revisar: E2E-04 (5,752.50) ↔ pago 5,721.50 del 30/11/2026 [50 pts: monto]\n"
-        "⏳ Pendiente: E2E-02 · Proveedor · 2,926.40 PEN\n"
-        "⏳ Pendiente: E2E-05 · Proveedor · 7,434.00 PEN\n"
-        "❓ Sin identificar: 8,654.90 del 30/11/2026 · TRANSF-99 · COMPROBANTE-99.txt\n"
-    )
-    lines = extract_document_lines(text)
-    assert len(lines) == 6
-    assert lines[0].startswith("✔ E2E-01")
-    assert lines[-1].startswith("❓ Sin identificar")
-
-
-def test_extract_batch_id_from_report_and_documents():
-    """The lote comes from the Excel name first, then from document identifiers."""
-    path = r"C:\tmp\Conciliacion_E2E_7B5D2C91.xlsx"
-    assert extract_batch_id(paths=[path]) == "E2E-7B5D2C91"
-    assert extract_batch_id("✔ E2E-7B5D2C91-01 (100.00) ↔ pago 100.00") == "E2E-7B5D2C91"
-    assert extract_batch_id("AUTOPILOT_BATCH_ID=flow-42\n") == "flow-42"
-
-
-def test_parse_document_card_splits_status_id_and_amount():
-    """Document cards expose the status family, identifier and amount separately."""
-    matched = parse_document_card("✔ E2E-7B5D2C91-01 (1,917.50) ↔ pago 1,917.50 del 30/11/2026 [alta, 100 pts: monto]")
-    pending = parse_document_card("⏳ Pendiente: E2E-7B5D2C91-02 · Proveedor Ficticio · 2,926.40 PEN")
-    assert matched["kind"] == "matched" and matched["id"] == "E2E-7B5D2C91-01" and matched["amount"] == "1,917.50"
-    assert pending["kind"] == "pending" and pending["id"] == "E2E-7B5D2C91-02" and pending["amount"] == "2,926.40"
+    assert resolve_email_module(recon) == MODULE_ID
+    assert resolve_email_module(inferred) == MODULE_ID
 
 
 def test_run_email_lists_and_keeps_reconciliation_attachment(tmp_path):
@@ -215,8 +145,8 @@ def test_run_email_lists_and_keeps_reconciliation_attachment(tmp_path):
     ]
     record = ActivityRecord(
         kind="run", title="Task", at=datetime(2026, 12, 2, 15, 57, tzinfo=timezone.utc),
-        run_notification=RunNotification(
-            state=RunState.DONE, module=RECONCILIATION_MODULE, language="es", task="Conciliar lote E2E",
+        run_notification=PaymentNotification(
+            state=RunState.DONE, module=MODULE_ID, language="es", task="Conciliar lote E2E",
             request="Conciliá facturas y comprobantes",
             answer="Detalle adicional del agente.",
             summary="ignored when metrics exist",
@@ -265,7 +195,7 @@ def test_mirror_history_is_condensed_for_email_only():
 
 def test_advisory_failure_is_partial_even_with_verified_mirror():
     """The dashboard can be current while the advisory review still needs attention."""
-    note = RunNotification(state=RunState.DONE, language="en", module=RECONCILIATION_MODULE, azure_mirror="confirmed",
+    note = PaymentNotification(state=RunState.DONE, language="en", module=MODULE_ID, azure_mirror="confirmed",
                            answer="", actions=1, failed_actions=0,
                            pending_steps=extract_pending_steps("AUTOPILOT_PENDING_STEPS=foundry"))
     subject, plain, body, _ = render_activity(ActivityRecord(kind="run", title="Task", run_notification=note))

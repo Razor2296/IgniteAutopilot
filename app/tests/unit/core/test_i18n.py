@@ -9,11 +9,11 @@ from dotenv import dotenv_values
 from fastapi.testclient import TestClient
 
 from backend.core import i18n, settings
-from backend.core.paths import data_dir
-from backend.core.runs import Run, RunStore, ThreadStore
+from backend.core.runtime import data_dir
 from backend.core.schemas import Risk, RunRequest
 from backend.processors.agent import AgentRunner, approval_label
 from backend.processors.brains import BrainReply
+from backend.processors.runs import Run, RunStore, ThreadStore
 from server import main as server
 
 logger = logging.getLogger(__name__)

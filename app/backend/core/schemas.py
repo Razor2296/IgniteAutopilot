@@ -93,7 +93,7 @@ class MCPDecideTaskRequest(BaseModel):
     run_id: str = Field(min_length=1, max_length=64, description="Live run or saved proposal reference.")
     call_id: str = Field(min_length=1, max_length=80, description="Call id from the pending approval.")
     approved: bool = Field(description="True to run the waiting tool, False to deny it.")
-    reason: str = Field(default="", max_length=module_value("foundry_reconciliation", "max_decision_reason_chars"),
+    reason: str = Field(default="", max_length=module_value("agent", "max_decision_reason_chars"),
                         description="Owner's reason for the decision, if supplied.")
     reviewer: str = Field(
         default="",
@@ -140,8 +140,8 @@ class TranscribeRequest(BaseModel):
 class ApprovalDecision(BaseModel):
     """The user's answer to a pending approval."""
 
-    reason: str = Field(default="", max_length=module_value("foundry_reconciliation", "max_decision_reason_chars"),
-                        description="Reason for a payment decision.")
+    reason: str = Field(default="", max_length=module_value("agent", "max_decision_reason_chars"),
+                        description="Reason for an approval decision.")
     approved: bool = Field(strict=True, description="True to run the tool call, False to deny it.")
 
 
@@ -191,28 +191,20 @@ class RunNotification(BaseModel):
 
     state: RunState = Field(description="Final execution state.")
     report_sha256: str = Field(default="", description="Checksum of the approved workbook for delayed delivery.")
-    process_hash: str = Field(default="", description="Short hash shared by all decisions for this reconciliation.")
-    process_start: datetime | None = Field(default=None, description="Original reconciliation start time.")
-    decision_status: Literal["pending", "confirming", "approved", "rejected"] | None = Field(
-        default=None, description="Persisted owner decision state for reconciliation notifications.")
-    advisory: bool = Field(default=False, description="The decision concerns a recommendation only.")
-    operational: bool = Field(default=False, description="True for a live proposal.")
-    items: list[dict[str, Any]] = Field(default_factory=list, description="Business outcomes for the decision email.")
+    process_hash: str = Field(default="", description="Short hash shared by all decisions for this process.")
+    process_start: datetime | None = Field(default=None, description="Original process start time.")
+    decision_status: str | None = Field(
+        default=None, description="Persisted owner decision state for process notifications.")
     language: Literal["en", "es"] | None = Field(default=None, description="Language of the generated report, if explicit.")
     module: str = Field(
         default="",
-        description="Email module id from notifier.email_modules (`general` or `reconciliation`); empty uses payload heuristics.",
+        description="Email module id from notifier.email_modules; empty uses payload heuristics.",
     )
     task: str = Field(default="", description="Short task title suitable for the email subject.")
     request: str = Field(default="", description="Brief readable excerpt of the user's request.")
     answer: str = Field(description="Final user-facing response.")
     summary: str = Field(default="", description="One-line executive summary taken from the main tool output.")
-    metrics: dict[str, int] = Field(default_factory=dict, description="Numeric counts parsed from the reconciliation summary line.")
-    azure_mirror: str = Field(default="", description="Azure SQL publication status reported by reconciliation.")
-    pending_steps: list[str] = Field(default_factory=list, description="Unconfirmed steps after the reconciliation report was generated.")
-    review_notice: str = Field(default="", description="Owner review request grounded in the reconciliation outcome.")
-    documents: list[str] = Field(default_factory=list, description="Per-document result lines from the reconciliation output.")
-    batch_id: str = Field(default="", description="Reconciliation batch / lote identifier when known.")
+    metrics: dict[str, int] = Field(default_factory=dict, description="Numeric counts parsed from the process result.")
     actions: int = Field(description="Number of tool actions.")
     failed_actions: int = Field(description="Number of failed or denied tool actions.")
     files: list[str] = Field(default_factory=list, description="Local report files to attach to the notification email.")

@@ -2,11 +2,13 @@
 
 import logging
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.core.runs import RunStore, ThreadStore
+from backend.processors.runs import RunStore, ThreadStore
 from server import main as server
 
 logger = logging.getLogger(__name__)
@@ -75,3 +77,15 @@ def test_token_file_is_random_and_reused(tmp_path):
     first = server.load_or_create_token()
     assert len(first) >= 43
     assert server.load_or_create_token() == first
+
+
+def test_registered_pending_route_keeps_engine_authentication(client, monkeypatch):
+    """Protect process routes with the same token as the shared API."""
+    host = SimpleNamespace(call=AsyncMock(return_value=("[]", False)))
+    monkeypatch.setattr(server.engine, "host", host, raising=False)
+    route = "/api/reconciliations/pending"
+    assert client.get(route).status_code == 401
+    host.call.assert_not_awaited()
+    response = client.get(route, headers={"X-Autopilot-Token": "t" * 43})
+    assert response.status_code == 200 and response.json() == {"proposals": []}
+    host.call.assert_awaited_once_with("documents__reconciliation_status", {"pending_only": True, "limit": 20})

@@ -42,7 +42,7 @@ INLINE_MIME_PREFIXES = tuple(module_value("vision", "inline_mime_prefixes"))
 GEMINI_SERVICE = module_value("vision", "service_name")
 """Service (and provider) name stored in the processing statistics for Gemini calls."""
 
-CONTRACT_PROMPT = config_text("prompts/vision_contract.md")
+CONTRACT_PROMPT = config_text("prompts/shared/vision_contract.md")
 """Instruction for general contract extraction."""
 
 

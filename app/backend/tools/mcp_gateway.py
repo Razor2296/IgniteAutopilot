@@ -3,7 +3,7 @@
 The cloud node keeps one stdio session per server (owned by `MCPHost`); the gateway answers `tools/list`
 with that server's own definitions (annotations included, so the desktop resolves the same risk) and
 forwards `tools/call` to the live session. Every request needs the engine token (`X-Autopilot-Token`).
-A call whose client disconnects (ingress timeout, closed window) keeps running here: payment-flow passes
+A call whose client disconnects (ingress timeout, closed window) keeps running here: long-running tasks
 must finish and close their batches.
 """
 
@@ -23,11 +23,12 @@ from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from starlette.responses import JSONResponse
 from starlette.types import Receive, Scope, Send
 
-from backend.core.i18n import current_language, tr, tr_language
+from backend.core.i18n import tr
 from backend.core.logging_setup import get_logger
 from backend.core.module_config import module_value
 from backend.core.schemas import MCPDecideTaskRequest, MCPStartTaskRequest, UploadRequest
 from backend.core.settings import get_secret
+from backend.processes import registry
 from backend.tools.mcp_host import MCPHost
 
 logger = get_logger("mcp_gateway")
@@ -142,15 +143,10 @@ class MCPGateway:
             """Forward the call; a client that disconnects does not cancel it."""
             arguments = dict(params.arguments or {})
             qualified = f"{server_id}__{params.name}"
-            if qualified in ("documents__reconcile_payments", "documents__reconcile_flow", "documents__process_payment_inbox"):
-                arguments["initiator"] = approval_actor.get() or "mcp"
-                if approval_actor.get() or params.name == "reconcile_payments":
-                    arguments.pop("scheduled", None)
             if qualified in OWNER_TOOLS:
                 if not approval_actor.get():
                     return error_result(tr("owner_required"))
-                if server_id == "documents":
-                    arguments["actor"] = approval_actor.get()
+            registry.prepare_gateway(qualified, arguments, approval_actor.get())
             task = asyncio.ensure_future(self.host.call_server_tool(server_id, params.name, arguments))
             self._pending.add(task)
             task.add_done_callback(self._finished)
@@ -177,7 +173,7 @@ class MCPGateway:
                 types.Tool(
                     name="start_task",
                     description="Start a new task only. Never relay approval or rejection as a new task. "
-                                "For a reconciliation decision use reconciliation_status then decide_task directly, "
+                                "For a saved decision use list_tasks with include_saved then decide_task directly, "
                                 "even in a new chat. If this connection lacks decide_task, use the authenticated "
                                 "Ignite Autopilot cloud connection for the same saved proposal.",
                     inputSchema={**MCPStartTaskRequest.model_json_schema(), "additionalProperties": False},
@@ -189,26 +185,11 @@ class MCPGateway:
                     inputSchema={**UploadRequest.model_json_schema(), "additionalProperties": False},
                     annotations=types.ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True),
                 ),
-                types.Tool(
-                    name="reconciliation_status",
-                    description="Read saved results from Neon (no live agent session required). After a restart or from a new chat, "
-                                "pass pending_only or a reconciliation_id, show the proposal, and use pending_decision with "
-                                "decide_task only after the owner explicitly decides. For operational recommendations "
-                                "select the exact case from pending_decisions and supply the owner's reason. "
-                                "Never repeat the reconciliation.",
-                    inputSchema={"type": "object", "properties": {
-                        "reconciliation_id": {"type": "string", "format": "uuid"},
-                        "language": {"type": "string", "enum": ["es", "en"]},
-                        "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 5},
-                        "pending_only": {"type": "boolean", "default": False,
-                                         "description": "Only proposals or recommendations still awaiting an owner decision."},
-                    }, "additionalProperties": False},
-                    annotations=types.ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False),
-                ),
+                *(tool for gateway in registry.GATEWAYS for tool in gateway.tools()),
                 types.Tool(
                     name="list_tasks",
-                    description="List live tasks. Set include_saved to find pending reconciliation proposals after a restart "
-                                "or when the original agent session is gone (Neon-backed proposal_* run ids).",
+                    description="List live tasks. Set include_saved to find pending proposals after a restart "
+                                "or when the original agent session is gone (saved run ids).",
                     inputSchema={"type": "object", "properties": {
                         "include_saved": {"type": "boolean", "default": False},
                     }, "additionalProperties": False},
@@ -216,11 +197,11 @@ class MCPGateway:
                 ),
                 types.Tool(
                     name="get_task",
-                    description="Get a live run or saved proposal. If decision_redirect is present, check reconciliation_status "
+                    description="Get a live run or saved proposal. If decision_redirect is present, follow next_tool "
                                 "and submit the owner's explicit choice via decide_task on the verified pair. "
                                 "Do not repeat the question or treat task completion as business approval.",
                     inputSchema={"type": "object", "properties": {
-                        "run_id": {"type": "string", "description": "Live run id or proposal_<uuid> from list_tasks/include_saved."},
+                        "run_id": {"type": "string", "description": "Live run id or saved reference from list_tasks/include_saved."},
                         "after": {"type": "integer", "minimum": 0, "description": "Return events whose sequence is at or after this index."},
                     }, "required": ["run_id"], "additionalProperties": False},
                     annotations=types.ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False),
@@ -229,10 +210,8 @@ class MCPGateway:
                     name="decide_task",
                     description="Record the owner's explicit approval or rejection for one tool call that is already waiting. "
                                 "This is the same decision as the Approve button. Call it only after the user decides that exact call. "
-                                "Denying a proposed release records a business rejection. For a saved pending_decision, true "
-                                "records one vote, false rejects it. Check is_test first. A first approval leaves the draft "
-                                "waiting for a different person at the same level. Never repeat a vote or reuse a stale call ID. "
-                                "Only final confirmation releases a report. Review cases record advice only. "
+                                "Read the saved proposal first. Never reuse a stale call ID or repeat a vote. "
+                                "A recorded decision may still require confirmation. "
                                 "Optional reviewer selects which enrolled local credential to present (julian, razor, …). "
                                 "On a hosted connection a valid session owner token may record the vote as that "
                                 "provisioned alias. "
@@ -290,19 +269,21 @@ class MCPGateway:
                 result = handler(arguments)
                 if hasattr(result, "__await__"):
                     result = await result
-                if params.name == "reconciliation_status" and not result["runs"]:
-                    language = arguments.get("language") or current_language()
-                    result = {"message": tr_language(language, "reconciliation_empty"), **result}
+                for gateway in registry.GATEWAYS:
+                    result = gateway.format_result(params.name, arguments, result)
                 return types.CallToolResult(content=[types.TextContent(type="text", text=json.dumps(result, ensure_ascii=False, default=str))])
             except Exception as exc:
                 if params.name == "decide_task":
                     logger.warning("Decision request failed (%s)", type(exc).__name__)
                     if isinstance(exc, PermissionError):
                         return error_result(tr("owner_required"))
-                    return error_result(tr("reconciliation_unavailable" if isinstance(exc, RuntimeError) else "approval_expired"))
+                    if isinstance(exc, RuntimeError):
+                        return error_result(registry.gateway_error(params.name, arguments) or tr("approval_expired"))
+                    return error_result(tr("approval_expired"))
                 logger.error("Autopilot agent MCP tool %s failed: %s", params.name, exc, exc_info=True)
-                if params.name == "reconciliation_status":
-                    return error_result(tr_language(arguments.get("language") or current_language(), "reconciliation_unavailable"))
+                message = registry.gateway_error(params.name, arguments)
+                if message:
+                    return error_result(message)
                 return error_result(f"Autopilot agent tool {params.name} failed: {type(exc).__name__}")
             finally:
                 if owner_token is not None:

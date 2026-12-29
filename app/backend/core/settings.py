@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from backend.core.logging_setup import get_logger
 from backend.core.module_config import module_value
-from backend.core.paths import APP_DIR, CONFIG_DIR, data_dir
+from backend.core.runtime import APP_DIR, CONFIG_DIR, data_dir
 
 LANGUAGE_ENV = "AUTOPILOT_LANGUAGE"
 """Env var with the user's language; the installer's choice is written to the user `.env` under this name."""
@@ -70,7 +70,7 @@ DESKTOP_REGISTRY_NAME = module_value("settings", "desktop_registry_name")
 """Default (desktop) MCP registry."""
 
 REMOTE_REGISTRY_NAME = module_value("settings", "remote_registry_name")
-"""Overlay of the desktop registry in remote mode: the payment-flow intake on the cloud node, the rest on the PC."""
+"""Overlay of the desktop registry in remote mode: selected connectors on the cloud node, the rest on the PC."""
 
 SECRET_ENV_TO_VAULT = module_value("settings", "secret_vault_names")
 """Secret env names and the Key Vault secret each one falls back to."""
@@ -178,22 +178,12 @@ class Settings(BaseModel):
     approval_timeout_seconds: int = Field(description="How long a run waits for an approval decision.")
     tool_result_max_chars: int = Field(description="Tool output is truncated to this size before Claude sees it.")
     max_tool_timeout_seconds: int = Field(description="Ceiling for a connector's own `tool_timeout_seconds` in the MCP registry.")
-    report_language: str = Field(description="Language of reconciliation results: 'en', or 'es' only when the user asks for Spanish.")
-    bank_charge_keywords: list[str] = Field(description="Words that mark an unmatched bank movement as a bank charge.")
-    flow_stale_batch_minutes: int = Field(description="An open payment-flow batch older than this is closed (interrupted pass).")
-    flow_retry_after_minutes: int = Field(description="An email attachment still 'received' this long is extracted again.")
-    flow_retry_batch: int = Field(description="Interrupted attachments retried per payment-flow pass.")
-    blob_ingestion_enabled: bool = Field(description="Upload validated Gmail payment attachments to Blob Storage for Event Grid processing.")
-    blob_account_url: str = Field(description="Blob Storage account endpoint used by the payment intake.")
-    blob_raw_container: str = Field(description="Blob container for validated raw payment documents.")
-    flow_reads_local_sources: bool = Field(
-        description="This node can read the PC's reconciliation sources (local SQL Server, files); the cloud node cannot and leaves "
-                    "the reconciliation to the desktop.")
+    blob_account_url: str = Field(description="Blob Storage account endpoint used by uploads and ingestion.")
+    blob_raw_container: str = Field(description="Blob container for raw documents, isolated from task uploads.")
     runtime_mode: str = Field(
-        description="'local' = every connector runs on this PC; 'remote' = the heavy payment-flow intake runs on the cloud node "
+        description="'local' = every connector runs on this PC; 'remote' = selected connectors run on the cloud node "
                     "(mcp_servers.remote.json overlay).")
     cloud_url: str = Field(description="Base URL of the cloud node (Azure Container Apps) used in remote mode; `{cloud}` in the MCP registry.")
-    reconcile_times: list[str] = Field(description="Local 'HH:MM' times of the scheduled payment intake + reconciliation (registry schedule `payment_reconciliation`).")
     mcp_watches_enabled: bool = Field(description="Run the registry's MCP tool watches; Cloud Run turns them off (its CPU is throttled between requests).")
     expose_mcp_servers: list[str] = Field(description="Registry servers this engine serves at /mcp/<server> for desktops in remote mode (cloud node only).")
     host: str = Field(description="Interface the local engine binds to.")
@@ -208,7 +198,7 @@ class Settings(BaseModel):
     smtp_port: int = Field(description="SMTP port (STARTTLS).")
     smtp_user: str = Field(description="SMTP login (Gmail address).")
     imap_host: str = Field(description="IMAP server used by the email MCP server.")
-    imap_mailbox: str = Field(description="Mailbox folder read by the email tools and the payment intake (Gmail's spam folder is never read).")
+    imap_mailbox: str = Field(description="Mailbox folder read by the email tools and intake connectors (Gmail's spam folder is never read).")
     email_subject_prefix: str = Field(description="Prefix of every email Autopilot sends (notifications, reports, notes to the user).")
     stt_model: str = Field(description="Gemini model that transcribes voice notes.")
     embedding_model: str = Field(description="Gemini embedding model for the Neon RAG.")
@@ -244,18 +234,10 @@ def get_settings() -> Settings:
         approval_timeout_seconds=_env_int("AUTOPILOT_APPROVAL_TIMEOUT_SECONDS", 900),
         tool_result_max_chars=_env_int("AUTOPILOT_TOOL_RESULT_MAX_CHARS", 20000),
         max_tool_timeout_seconds=_env_int("AUTOPILOT_MAX_TOOL_TIMEOUT_SECONDS", 1800),
-        report_language=_env_choice("AUTOPILOT_REPORT_LANGUAGE", ("en", "es"), "en"),
-        bank_charge_keywords=_env_list("AUTOPILOT_BANK_CHARGE_KEYWORDS"),
-        flow_stale_batch_minutes=_env_int("AUTOPILOT_FLOW_STALE_BATCH_MINUTES", 30),
-        flow_retry_after_minutes=_env_int("AUTOPILOT_FLOW_RETRY_AFTER_MINUTES", 10),
-        flow_retry_batch=_env_int("AUTOPILOT_FLOW_RETRY_BATCH", 5),
-        blob_ingestion_enabled=_env_bool("AUTOPILOT_BLOB_INGESTION_ENABLED", False),
         blob_account_url=os.getenv("AUTOPILOT_BLOB_ACCOUNT_URL", "").strip().rstrip("/"),
         blob_raw_container=os.getenv("AUTOPILOT_BLOB_RAW_CONTAINER", "").strip(),
-        flow_reads_local_sources=_env_bool("AUTOPILOT_FLOW_READS_LOCAL_SOURCES", True),
         runtime_mode=_env_choice("AUTOPILOT_RUNTIME_MODE", ("local", "remote"), "local"),
         cloud_url=os.getenv("AUTOPILOT_CLOUD_URL", "").strip().rstrip("/"),
-        reconcile_times=_env_list("AUTOPILOT_RECONCILE_TIMES"),
         mcp_watches_enabled=_env_bool("AUTOPILOT_MCP_WATCHES_ENABLED", True),
         expose_mcp_servers=_env_list("AUTOPILOT_EXPOSE_MCP_SERVERS"),
         host=os.getenv("AUTOPILOT_HOST", "127.0.0.1"),

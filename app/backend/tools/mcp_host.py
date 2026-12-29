@@ -20,11 +20,11 @@ from mcp.types import CallToolResult, PaginatedRequestParams, Tool
 
 from backend.core.logging_setup import get_logger
 from backend.core.module_config import module_value
-from backend.core.paths import data_dir
 from backend.core.policy import resolve_risk
-from backend.core.runtime import frozen_args
+from backend.core.runtime import data_dir, frozen_args
 from backend.core.schemas import Risk, ServerStatus, ToolInfo
 from backend.core.settings import APP_DIR, get_secret, get_settings
+from backend.processes import registry
 
 try:
     import httpx2  # bundled with mcp 2.x; only remote (HTTP) servers use it
@@ -432,12 +432,13 @@ class MCPHost:
         return result
 
     async def _dispatch_decision(self, conn: _Connection, tool: str, result: CallToolResult) -> None:
-        """Consume the local Documents event once, before forwarding the result to other hosts."""
-        if tool == "payments__process_payment_inbox":
-            tool = "documents__process_payment_inbox"
-        if (conn.config.get("transport") == "http" or result.is_error
-                or not tool.startswith("documents__") or not result.content):
+        """Consume one local decision event before forwarding the tool response."""
+        if conn.config.get("transport") == "http" or result.is_error or not result.content:
             return
+        source = registry.decision_source(tool)
+        if source is None:
+            return
+        handler, tool = source
         block = result.content[-1]
         body, marker, payload = getattr(block, "text", "").rpartition("\nAUTOPILOT_DECISION_EVENT=")
         if not marker or "\n" in payload:
@@ -447,20 +448,9 @@ class MCPHost:
             if result.structured_content and "result" in result.structured_content:
                 result.structured_content["result"] = body
             event = json.loads(payload)
-            if event.get("publish_id") and event.get("state") == "approved" and tool in (
-                    "documents__decide_reconciliation", "documents__approve_reconciliation_test"):
-                mirror = ("mirror__publish_reconciliation_mirrors" if event.get("operational")
-                          else "mirror__retry_reconciliation_test_mirror")
-                if self.tool(mirror):
-                    try:
-                        reply, failed = await self.call(mirror, {"run_id": event["publish_id"], "language": event["language"]})
-                        event["mirrored"] = not failed and "AUTOPILOT_AZURE_MIRROR=confirmed" in reply.splitlines()
-                    except Exception as exc:
-                        logger.warning("Dashboard refresh deferred (%s)", type(exc).__name__)
-            copy = event.pop("mirror_copy", None)
-            if event.get("mirrored") and copy:
-                body = body.replace(copy[0], copy[1], 1).replace(
-                    "AUTOPILOT_AZURE_MIRROR=pending", "AUTOPILOT_AZURE_MIRROR=confirmed")
+            updated = await handler.after_decision(self, tool, event, body)
+            if updated != body:
+                body = updated
                 block.text = body
                 if result.structured_content and "result" in result.structured_content:
                     result.structured_content["result"] = body

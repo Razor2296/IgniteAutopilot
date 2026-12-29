@@ -141,7 +141,7 @@ writes the new run and marks prior results for that invoice as superseded. Both 
 The local E2E used five original PDFs and the five original movements from the PEN test fixture. The initial
 batch and each manual reprocess matched at 100 points. The audit confirmed five stable document IDs, five
 superseded outcomes and five current outcomes. This verifies the local flow. The
-[deployment and migration sequence](../../docs/e2e-payment-flow.md#reconcile-one-existing-invoice) applies to shared environments.
+[deployment and migration sequence](../../docs/use_cases/conciliacion_pagos/e2e-payment-flow.md#reconcile-one-existing-invoice) applies to shared environments.
 
 
 To run the Python reconciliation regressions locally, set `RECONCILIATION_TEST_DSN` to a
@@ -149,7 +149,7 @@ disposable PostgreSQL database named `autopilot_test` on `127.0.0.1` and run
 `python -m pytest app/tests/unit/mcp_servers`. The SQL fixture runs the production model in a transaction and rolls it back. Put dbt with the PostgreSQL
 adapter on PATH to include the real CLI integration test.
 
-For the isolated synthetic reconciliation records, follow [`docs/e2e-payment-flow.md`](../../docs/e2e-payment-flow.md); the E2E seed command uses target `neon` only and writes to `autopilot_e2e`.
+For the isolated synthetic reconciliation records, follow [`docs/use_cases/conciliacion_pagos/e2e-payment-flow.md`](../../docs/use_cases/conciliacion_pagos/e2e-payment-flow.md); the E2E seed command uses target `neon` only and writes to `autopilot_e2e`.
 
 SQL Server connects through shared memory (`lpc:localhost`, Windows authentication), so TCP/IP does not need to be enabled. Neon's connection is read from Key Vault `kvigniteautopilot` (`AUTOPILOT-DATABASE-URL`, signed-in Azure CLI) into the process environment only; no secret is stored in the project.
 
@@ -171,50 +171,26 @@ Corrections compare the invoice number and issuer. When either side has a usable
 RFC_Emisor, both sides need the same single ID. Otherwise both normalized supplier
 names must agree. A stale row revision requires a fresh review.
 
-### Diccionario de datos de ERP y Neon
+### ERP and Neon data dictionary
 
-La [guía de gobernanza](../../docs/dbt/gobernanza/README.md) identifica el responsable,
-la función, las claves de cada fila y el alcance de las fuentes y exportaciones
-principales mediante `config.meta.governance`. Revisar los dos DBML antes de
-cambiar la persistencia o la separación de pruebas.
+The [governance guide](../../docs/dbt/gobernanza/README.md) documents the owner, role, row keys and scope of the main sources and exports through `config.meta.governance`. Review both DBML diagrams before changing data storage or test isolation.
 
-Los archivos YAML de dbt contienen el diccionario en español. Cada entidad
-describe qué representa una fila. Cada columna incluye su nombre técnico,
-tipo de dato y significado. Las pruebas de datos documentan las restricciones
-de unicidad, valores permitidos y relaciones cuando corresponden.
+The dbt YAML files contain the Spanish data dictionary. Each entity describes what a row represents. Each column lists its technical name, data type and meaning. Data tests document uniqueness, allowed values and relationships where applicable.
 
-| Entidad | ERP | Neon | Azure SQL |
+| Entity | ERP | Neon | Azure SQL |
 |---|---|---|---|
-| Tablas de origen | [sources.yml](models/conciliacion_pagos/erp/sources.yml) | [sources.yml](models/conciliacion_pagos/neon/sources.yml) | [sources.yml](models/conciliacion_pagos/azure_mirror/sources.yml) |
-| Vistas | [schema.yml](models/conciliacion_pagos/erp/schema.yml) | [schema.yml](models/conciliacion_pagos/neon/schema.yml) | [schema.yml](models/conciliacion_pagos/azure_mirror/schema.yml) |
-| Datos de referencia y pruebas | [seed_properties.yml](models/conciliacion_pagos/erp/metadata/seed_properties.yml) | [schema.yml](seeds/conciliacion_pagos/neon/schema.yml) | [unit_tests.yml](models/conciliacion_pagos/azure_mirror/unit_tests.yml) |
+| Source tables | [sources.yml](models/conciliacion_pagos/erp/sources.yml) | [sources.yml](models/conciliacion_pagos/neon/sources.yml) | [sources.yml](models/conciliacion_pagos/azure_mirror/sources.yml) |
+| Views | [schema.yml](models/conciliacion_pagos/erp/schema.yml) | [schema.yml](models/conciliacion_pagos/neon/schema.yml) | [schema.yml](models/conciliacion_pagos/azure_mirror/schema.yml) |
+| Reference data and tests | [seed_properties.yml](models/conciliacion_pagos/erp/metadata/seed_properties.yml) | [schema.yml](seeds/conciliacion_pagos/neon/schema.yml) | [unit_tests.yml](models/conciliacion_pagos/azure_mirror/unit_tests.yml) |
 
-Cada modelo SQL declara su materialización y su alias en `config()`. Las vistas
-conservan el nombre del modelo. Si se cambia un alias, hay que actualizar
-también `config.alias` en el YAML para que Autopilot resuelva el mismo nombre.
-`stg_erp__cuentas_bancarias` y `stg_erp__pagos` son efímeros: dbt los incorpora
-a sus consumidores y no deja una vista independiente en `rpt`.
-La operación de conciliación mantiene la materialización `reconciliation_request`.
+Each SQL model declares its materialization and alias in `config()`. Views retain the model name. If you change an alias, update `config.alias` in YAML so Autopilot resolves the same name. The models `stg_erp__cuentas_bancarias` and `stg_erp__pagos` are ephemeral. dbt embeds them in their consumers without creating standalone views in `rpt`. The reconciliation operation retains the `reconciliation_request` materialization.
 
-En cada columna, `config.meta.primary_key` identifica una clave o una parte
-de una clave compuesta. En `rpt_conciliacion`, `conditional_key` distingue
-las dos claves opcionales. Una factura sin pago no tiene `movimiento_id`
-y un egreso sin factura no tiene `factura_id`.
+On each column, `config.meta.primary_key` identifies a key or part of a composite key. In `rpt_conciliacion`, `conditional_key` distinguishes the two optional keys. An unpaid invoice has no `movimiento_id`, and an outflow without an invoice has no `factura_id`.
 
-Las columnas con `foreign_key` indican la entidad de destino mediante
-`referenced_model` (modelo o semilla) o `referenced_source` (fuente y tabla),
-además de `referenced_column`. La prueba `relationships` comprueba los valores
-no nulos. En las vistas estas claves son lógicas y no crean restricciones
-físicas. Las dependencias de lectura de cada vista se declaran con `ref()`
-y `source()` en el SQL.
+Columns with `foreign_key` identify the target through `referenced_model` (model or seed) or `referenced_source` (source and table), along with `referenced_column`. The `relationships` test checks non-null values. These logical keys on views create no physical constraints. Each view declares its read dependencies with `ref()` and `source()` in SQL.
 
-Para consultar el catálogo de un destino desde esta carpeta, ejecuta
-`dbt docs generate --profiles-dir . --target erp` y luego
-`dbt docs serve --profiles-dir . --target erp`. Para Neon, configura la
-conexión y sustituye `erp` por `neon` en ambos comandos.
-El modelo `int_ejecutar_conciliacion` actualiza una solicitud y no expone
-columnas propias. Sus entradas y resultados se describen en
-`ignite_flow.reconciliation_requests`.
+To browse a target's catalog from this directory, run `dbt docs generate --profiles-dir . --target erp` followed by `dbt docs serve --profiles-dir . --target erp`. For Neon, configure the connection and replace `erp` with `neon` in both commands.
+The `int_ejecutar_conciliacion` model updates a request and exposes no columns of its own. See `ignite_flow.reconciliation_requests` for its inputs and results.
 
 ### Unit tests for ERP and Neon views
 
@@ -322,3 +298,7 @@ authentication. The test rolls back the outer transaction and verifies cleanup.
   Autopilot SMTP configured. dbt tests ERP business keys and confirmed Neon reconciliation identities. The command
   distinguishes duplicate findings from a failed audit, sends alerts to the configured owner and returns a nonzero exit
   code on failure. Use `-DuplicateAudit` alone for a check without email.
+
+## Shared Ignite search
+
+The [shared SQL directory](sql/comunes/) holds the read-only Ignite index queries. The desktop installer and container include these resources separately from payment reconciliation SQL.

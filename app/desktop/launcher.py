@@ -31,8 +31,7 @@ sys.path.insert(0, str(APP_DIR))
 
 from backend.core.logging_setup import configure_logging, get_logger  # noqa: E402
 from backend.core.module_config import module_value  # noqa: E402
-from backend.core.paths import data_dir  # noqa: E402
-from backend.core.runtime import engine_command  # noqa: E402
+from backend.core.runtime import data_dir, engine_command  # noqa: E402
 from backend.core.settings import get_settings  # noqa: E402
 
 DEBUG_ENV = "AUTOPILOT_DEBUG"

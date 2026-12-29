@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, Mock
 import psycopg
 import pytest
 
-from mcp_servers.business import foundry_reconciliation, reconciliation
+from mcp_servers.business.conciliacion_pagos import foundry_reconciliation, reconciliation
 
 logger = logging.getLogger(__name__)
 

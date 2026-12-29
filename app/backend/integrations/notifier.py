@@ -7,20 +7,18 @@ import re
 import smtplib
 import ssl
 from datetime import datetime
-from decimal import Decimal, InvalidOperation
 from email.message import EmailMessage
 from pathlib import Path
+from textwrap import shorten
 
 from backend.core.i18n import current_language, tr_language
 from backend.core.logging_setup import get_logger
 from backend.core.module_config import config_text, module_value
-from backend.core.schemas import ActivityRecord, RunNotification
+from backend.core.schemas import ActivityRecord, Risk, RunNotification
 from backend.core.settings import SMTP_PASSWORD_ENV, get_secret, get_settings
+from backend.processes.registry import CASE_NAMES, DEFAULT_EMAIL_MODULE, EMAIL_RENDERERS, notification_for_module
 
 logger = get_logger("notifier")
-
-SMTP_TIMEOUT_SECONDS = module_value("notifier", "smtp_timeout_seconds")
-"""Timeout of one SMTP session."""
 
 SUBJECT_MAX_CHARS = module_value("notifier", "subject_max_chars")
 """Longest subject line Autopilot sends."""
@@ -37,65 +35,17 @@ ATTACHMENT_SUFFIXES = tuple(module_value("notifier", "attachment_suffixes"))
 ATTACHMENT_MIME = {key.lower(): tuple(value) for key, value in module_value("notifier", "attachment_mime").items()}
 """MIME maintype/subtype for each allowed attachment suffix."""
 
-REPORT_PATH_PATTERN = re.compile(module_value("notifier", "report_path_pattern"))
-"""Finds reconciliation Excel paths in tool output (`Report:` / `Reporte:`)."""
-
-BATCH_FROM_REPORT_PATTERN = re.compile(module_value("notifier", "batch_from_report_pattern"))
-"""Batch / lote id embedded in the reconciliation workbook file name."""
-
-BATCH_FROM_DOCUMENT_PATTERN = re.compile(module_value("notifier", "batch_from_document_pattern"))
-"""Batch / lote id embedded in per-document result lines."""
-
-BATCH_FROM_FLOW_PATTERN = re.compile(module_value("notifier", "batch_from_flow_pattern"))
-"""Batch id emitted by the shared payment-flow tools."""
-
 DATE_FORMATS = module_value("notifier", "date_formats")
 """strftime patterns for the processing day shown next to the process title."""
 
-SUMMARY_PATTERN = re.compile(module_value("notifier", "summary_pattern"))
-"""Captures the main reconciliation summary line and its five counts."""
-
-SUMMARY_METRIC_KEYS = tuple(module_value("notifier", "summary_metric_keys"))
-"""Ordered metric keys used to build the one-paragraph email summary."""
-
 KPI_METRIC_KEYS = tuple(module_value("notifier", "kpi_metric_keys"))
-"""Default reconciliation KPI tile keys when a module entry omits kpi_keys."""
-
-AZURE_MIRROR_PATTERN = re.compile(module_value("notifier", "azure_mirror_pattern"))
-"""Publication state marker emitted by reconciliation tools."""
-
-RECONCILIATION_REVIEW_PATTERN = re.compile(module_value("notifier", "reconciliation_review_pattern"))
-"""Owner review notice emitted after saving actionable advice in Neon."""
-
-DOCUMENT_LINE_PATTERN = re.compile(module_value("notifier", "document_line_pattern"))
-"""Per-document result markers emitted by the reconciliation summary."""
-
-DOCUMENT_CARD_PATTERNS = {
-    kind: re.compile(pattern)
-    for kind, pattern in module_value("notifier", "document_card_patterns").items()
-}
-"""Parsers that turn each document result line into a structured email card."""
-
-DOCUMENT_ACCENTS = module_value("notifier", "document_accents")
-"""Card style family for each document-result marker."""
+"""Default process KPI tile keys when a module entry omits kpi_keys."""
 
 MONTH_NAMES = module_value("notifier", "month_names")
 """Short month labels used next to the process title."""
 
 ATTACHMENT_CID_DOMAIN = module_value("notifier", "attachment_cid_domain")
 """Domain used in Content-ID values for downloadable email attachments."""
-
-EMAIL_THEME = module_value("notifier", "email_theme")
-"""Inline colors for the HTML notification templates."""
-
-DEFAULT_EMAIL_MODULE = module_value("notifier", "default_email_module")
-"""Email module used when a run is not tagged as reconciliation."""
-
-RECONCILIATION_MODULE = module_value("notifier", "reconciliation_module")
-"""Email module id for payment-reconciliation run notifications."""
-
-RECONCILIATION_TOOLS = frozenset(module_value("notifier", "reconciliation_tools"))
-"""Tool names that mark a run for the reconciliation email template."""
 
 EMAIL_MODULES = module_value("notifier", "email_modules")
 """Per-module template path, title i18n key and KPI keys for run emails."""
@@ -106,14 +56,11 @@ ACTIVITY_EMAIL_TEMPLATE = config_text("templates/activity_email.html")
 RUN_EMAIL_GENERAL_TEMPLATE = config_text("templates/run_email.html")
 """HTML shell for general Autopilot run notifications."""
 
-RUN_EMAIL_RECONCILIATION_TEMPLATE = config_text("templates/run_email_reconciliation.html")
-"""HTML shell for payment-reconciliation run notifications."""
-
 RUN_EMAIL_TEMPLATES = {
     DEFAULT_EMAIL_MODULE: RUN_EMAIL_GENERAL_TEMPLATE,
-    RECONCILIATION_MODULE: RUN_EMAIL_RECONCILIATION_TEMPLATE,
+    **{key: renderer.TEMPLATE for key, renderer in EMAIL_RENDERERS.items()},
 }
-"""HTML bodies keyed by email module id (`general`, `reconciliation`, …)."""
+"""HTML bodies keyed by email module id."""
 
 STATUS_PILL_KEYS = module_value("notifier", "status_pill_keys")
 """i18n keys for the compact status pill in the task email."""
@@ -122,73 +69,41 @@ STATUS_PILL_COLORS = {state: tuple(colors) for state, colors in module_value("no
 """Foreground/background theme keys for each run state pill."""
 
 
-def subject_line(text: str) -> str:
+def email_task_title(instruction: str, *, use_case: str | None = None) -> str:
+    """Use a short introductory sentence when it contains no obvious technical arguments."""
+    first = re.split(r"[\n\r]|(?<=[.!?])\s+", instruction.strip(), maxsplit=1)[0].rstrip(".")
+    if len(first) > module_value("agent", "email_task_title_chars", use_case=use_case) or re.search(r"__|[\\{}=]", first):
+        return ""
+    return first
+
+
+def email_request_excerpt(instruction: str, *, use_case: str | None = None) -> str:
+    """Summarize a natural request while keeping inline tool arguments in activity."""
+    prefix = re.split(r"\s+(?:[A-Za-z]:[\\/]|[\w]+__\w+|[\w]+\s*=)", instruction, maxsplit=1)[0]
+    if re.search(r"__|[\\{}=]", prefix):
+        return email_task_title(prefix, use_case=use_case)
+    return shorten(prefix.replace("`", ""), width=module_value("agent", "email_request_chars", use_case=use_case), placeholder="…")
+
+
+def should_email_action(mode: str, risk: Risk, status: str) -> bool:
+    """Per-action email policy: 'all', 'none', or 'changes' (anything but a successful read)."""
+    if mode == "all":
+        return True
+    if mode == "none":
+        return False
+    return risk is not Risk.READ or status != "ok"
+
+
+def subject_line(text: str, *, use_case: str | None = None) -> str:
     """Subject with the configured prefix (AUTOPILOT_EMAIL_SUBJECT_PREFIX), cut to the subject limit."""
-    return f"{get_settings().email_subject_prefix} {text}"[:SUBJECT_MAX_CHARS]
+    limit = module_value("notifier", "subject_max_chars", use_case=use_case)
+    return f"{get_settings().email_subject_prefix} {text}"[:limit]
 
 
-def email_theme() -> dict[str, str]:
+def email_theme(*, use_case: str | None = None) -> dict[str, str]:
     """Copy of the configured email palette for template placeholders."""
-    return {key: str(value) for key, value in EMAIL_THEME.items()}
-
-
-def extract_report_paths(text: str) -> list[str]:
-    """Return unique reconciliation report paths mentioned in tool output."""
-    found: list[str] = []
-    seen: set[str] = set()
-    for match in REPORT_PATH_PATTERN.findall(text or ""):
-        path = match.strip().strip("`'\"")
-        if path and path not in seen:
-            seen.add(path)
-            found.append(path)
-    return found
-
-
-def extract_reconciliation_summary(text: str) -> tuple[str, dict[str, int]] | None:
-    """Parse the main reconciliation summary line into headline text and counts."""
-    match = SUMMARY_PATTERN.search(text or "")
-    if match is None or len(SUMMARY_METRIC_KEYS) != 5:
-        return None
-    metrics = {key: int(match.group(index)) for index, key in enumerate(SUMMARY_METRIC_KEYS, start=2)}
-    return match.group(1).rstrip("."), metrics
-
-
-def extract_document_lines(text: str) -> list[str]:
-    """Return the per-document result lines from a reconciliation tool output."""
-    return [match.group(0).strip() for match in DOCUMENT_LINE_PATTERN.finditer(text or "")]
-
-
-def extract_pending_steps(text: str) -> list[str]:
-    """Read only known readiness markers from a reconciliation result."""
-    matches = re.findall(module_value("notifier", "pending_steps_pattern"), text)
-    return [step for step in matches[-1].split(",") if step in ("neon", "foundry", "azure")] if matches else []
-
-
-def extract_azure_mirror_status(text: str) -> str:
-    """Read the final Azure SQL status from successful reconciliation tool output."""
-    matches = AZURE_MIRROR_PATTERN.findall(text)
-    return matches[-1] if matches else ""
-
-
-def extract_reconciliation_review_notice(text: str) -> str:
-    """Read the review request from a saved reconciliation tool result."""
-    matches = RECONCILIATION_REVIEW_PATTERN.findall(text)
-    return matches[-1] if matches else ""
-
-
-def extract_batch_id(text: str = "", paths: list[str] | None = None) -> str:
-    """Infer the reconciliation lote / batch id from the report path or tool output."""
-    for raw in paths or []:
-        match = BATCH_FROM_REPORT_PATTERN.search(Path(raw).name)
-        if match:
-            return match.group(1).replace("_", "-")
-    flow = BATCH_FROM_FLOW_PATTERN.search(text or "")
-    if flow:
-        return flow.group(1)
-    document = BATCH_FROM_DOCUMENT_PATTERN.search(text or "")
-    if document:
-        return document.group(1)
-    return ""
+    theme = module_value("notifier", "email_theme", use_case=use_case)
+    return {key: str(value) for key, value in theme.items()}
 
 
 def resolve_email_module(notification: RunNotification) -> str:
@@ -196,10 +111,9 @@ def resolve_email_module(notification: RunNotification) -> str:
     raw = (notification.module or "").strip()
     if raw in EMAIL_MODULES:
         return raw
-    if notification.metrics and all(key in notification.metrics for key in SUMMARY_METRIC_KEYS):
-        return RECONCILIATION_MODULE
-    if notification.documents or notification.batch_id:
-        return RECONCILIATION_MODULE
+    for module, renderer in EMAIL_RENDERERS.items():
+        if renderer.matches(notification):
+            return module
     return DEFAULT_EMAIL_MODULE
 
 
@@ -235,33 +149,6 @@ def process_datetime_label(language: str, when: str) -> str:
     return parsed.strftime(f"{fmt}, %H:%M")
 
 
-def parse_document_card(line: str) -> dict[str, str]:
-    """Split one reconciliation result line into badge, id, amount and detail fields."""
-    marker = line[0] if line else ""
-    kind = DOCUMENT_ACCENTS.get(marker, "pending")
-    pattern = DOCUMENT_CARD_PATTERNS.get(kind)
-    match = pattern.match(line) if pattern is not None else None
-    if match is None:
-        return {"kind": kind, "id": line, "amount": "", "detail": line, "raw": line}
-    data = {key: (value or "").strip() for key, value in match.groupdict().items()}
-    data["kind"] = kind
-    data["raw"] = line
-    return data
-
-
-def summary_paragraph(language: str, metrics: dict[str, int], fallback: str = "") -> str:
-    """Build a one-paragraph summary from reconciliation counts when available."""
-    if not metrics or any(key not in metrics for key in SUMMARY_METRIC_KEYS):
-        return fallback
-    if metrics["matched"] and not any(metrics[key] for key in SUMMARY_METRIC_KEYS if key != "matched"):
-        return tr_language(language, "run_email_all_matched", matched=metrics["matched"])
-    return tr_language(
-        language,
-        "run_email_summary_paragraph",
-        **{key: int(metrics[key]) for key in SUMMARY_METRIC_KEYS},
-    )
-
-
 def general_summary_paragraph(language: str, request: str) -> str:
     """Build the general-run summary from the user's request excerpt."""
     text = (request or "").strip()
@@ -271,7 +158,7 @@ def general_summary_paragraph(language: str, request: str) -> str:
 
 
 def general_run_metrics(notification: RunNotification) -> dict[str, int]:
-    """KPI counts for a non-reconciliation run (actions / succeeded / failed)."""
+    """KPI counts for a general run (actions / succeeded / failed)."""
     ok = max(0, int(notification.actions) - int(notification.failed_actions))
     return {
         "actions": int(notification.actions),
@@ -285,7 +172,7 @@ def attachment_cid(index: int) -> str:
     return f"autopilot-file-{index}@{ATTACHMENT_CID_DOMAIN}"
 
 
-def attachable_files(paths: list[str]) -> list[Path]:
+def attachable_files(paths: list[str], *, use_case: str | None = None) -> list[Path]:
     """Keep existing, allowed, size-bounded files that can travel with the email."""
     allowed = {suffix.lower() for suffix in ATTACHMENT_SUFFIXES}
     files: list[Path] = []
@@ -300,7 +187,7 @@ def attachable_files(paths: list[str]) -> list[Path]:
         except OSError as exc:
             logger.warning("Could not inspect email attachment %s (%s)", raw, type(exc).__name__)
             continue
-        if size > ATTACHMENT_MAX_BYTES:
+        if size > min(ATTACHMENT_MAX_BYTES, module_value("notifier", "attachment_max_bytes", use_case=use_case)):
             logger.warning("Skipping oversized email attachment %s (%s bytes)", path.name, size)
             continue
         seen.add(resolved)
@@ -308,9 +195,9 @@ def attachable_files(paths: list[str]) -> list[Path]:
     return files
 
 
-def format_email_answer(answer: str) -> tuple[str, str]:
+def format_email_answer(answer: str, *, theme: dict[str, str] | None = None) -> tuple[str, str]:
     """Render common Markdown blocks with escaped content and a plain-text equivalent."""
-    theme = email_theme()
+    theme = theme or email_theme()
     plain, rich = [], []
     active_list = ""
     for line in answer.splitlines():
@@ -431,8 +318,8 @@ def summary_block_html(
 
 
 def result_block_html(language: str, answer: str, theme: dict[str, str]) -> str:
-    """Card with the formatted agent answer for general (non-reconciliation) runs."""
-    _plain, rich = format_email_answer(answer or "")
+    """Card with the formatted agent answer for general runs."""
+    _plain, rich = format_email_answer(answer or "", theme=theme)
     if not rich.strip():
         return ""
     label = html.escape(tr_language(language, "run_email_result_label"))
@@ -458,147 +345,30 @@ def header_meta_html(theme: dict[str, str], dated: str, batch_chip: str = "") ->
     )
 
 
-def documents_block_html(language: str, documents: list[str], theme: dict[str, str],
-                         batch_id: str = "", process_date: str = "") -> str:
-    """Structured cards for every processed document from the reconciliation output."""
-    if not documents:
-        return ""
-    label = html.escape(tr_language(language, "run_email_documents_label"))
-    rows = []
-    for line in documents:
-        card = parse_document_card(line)
-        kind = card["kind"]
-        badge = html.escape(tr_language(language, f"run_email_doc_badge_{kind}"))
-        amount = card.get("amount") or ""
-        amount_html = (
-            html.escape(tr_language(language, "run_email_amount_prefix", amount=amount, currency=card.get("currency", "")).strip())
-            if amount else ""
-        )
-        if kind == "matched":
-            detail = tr_language(
-                language, "run_email_doc_matched_detail",
-                paid=card.get("paid") or amount, date=card.get("date") or "—", meta=card.get("meta") or "",
-            )
-        elif kind == "review":
-            detail = tr_language(
-                language, "run_email_doc_review_detail",
-                paid=card.get("paid") or "—", date=card.get("date") or "—", meta=card.get("meta") or "",
-            )
-        elif kind == "pending":
-            detail = tr_language(language, "run_email_doc_pending_detail", detail=card.get("detail") or "—")
-        elif kind == "unidentified":
-            detail = tr_language(
-                language, "run_email_doc_unidentified_detail",
-                date=card.get("date") or "—", source=card.get("source") or "—",
-            )
-        else:
-            detail = card.get("raw") or line
-        rows.append(
-            "<tr><td style='padding-bottom:10px'>"
-            f"<table role='presentation' width='100%' cellpadding='0' cellspacing='0' border='0' "
-            f"style='background-color:{theme[f'doc_{kind}_bg']};border:1px solid {theme[f'doc_{kind}_border']};"
-            f"border-left:4px solid {theme[f'doc_{kind}_bar']};border-radius:12px'>"
-            "<tr><td style='padding:12px 14px'>"
-            "<table role='presentation' width='100%' cellpadding='0' cellspacing='0' border='0'><tr>"
-            "<td style='vertical-align:middle'>"
-            f"<span style='display:inline-block;padding:2px 8px;border-radius:6px;background-color:{theme[f'doc_{kind}_badge_bg']};"
-            f"color:{theme[f'doc_{kind}_badge_fg']};font-size:11px;font-weight:700'>{badge}</span>"
-            f"<span style='margin-left:6px;font-weight:700;font-size:13px;color:{theme['header_bg']}'>"
-            f"{html.escape(card.get('id') or line)}</span></td>"
-            f"<td align='right' style='vertical-align:middle;font-family:Consolas,Courier New,monospace;"
-            f"font-size:14px;font-weight:700;color:{theme[f'doc_{kind}_badge_fg']}'>{amount_html}</td>"
-            f"</tr><tr><td colspan='2' style='padding-top:6px;font-size:12px;color:{theme['muted']};line-height:1.45'>"
-            f"{html.escape(detail)}</td></tr></table></td></tr></table></td></tr>"
-        )
-    return (
-        "<tr><td style='padding:18px 32px 12px'>"
-        "<table role='presentation' width='100%' cellpadding='0' cellspacing='0' border='0' style='margin-bottom:12px'>"
-        "<tr><td>"
-        f"<span style='font-size:11px;font-weight:700;letter-spacing:0.12em;text-transform:uppercase;"
-        f"color:{theme['accent_deep']}'>{label}</span></td>"
-        "</tr></table>"
-        f"<table role='presentation' width='100%' cellpadding='0' cellspacing='0' border='0'>{''.join(rows)}</table>"
-        "</td></tr>"
-    )
-
-
-def decision_detail(notice: RunNotification, language: str, theme: dict[str, str]) -> tuple[str, str]:
-    """Group movements by their stored outcome and currency. Keep data-quality issues separate."""
-    lines, blocks = [], []
-    labels = {"matched": "run_email_doc_badge_matched" if notice.decision_status == "approved" else "decision_proposed",
-              "review": "decision_verify", "pending": "decision_unpaid", "unidentified": "decision_unidentified",
-              "not_in_registry": "decision_unregistered", "bank_charge": "decision_bank_charge",
-              "no_charge": "decision_no_charge"}
-    for outcome, label in labels.items():
-        rows = [item for item in notice.items if item.get("outcome") == outcome]
-        if not rows:
-            continue
-        totals: dict[str, Decimal] = {}
-        details, cells = [], []
-        for row in rows:
-            currency = str(row.get("currency") or "")
-            raw = row.get("invoice_total") if row.get("invoice_total") is not None else row.get("payment_amount")
-            amount = ""
-            try:
-                number = Decimal(str(raw))
-                if number.is_finite():
-                    amount = f"{number:,.2f} {currency}".strip()
-                    if currency:
-                        totals[currency] = totals.get(currency, Decimal(0)) + number
-            except InvalidOperation:
-                logger.debug("No numeric amount in reconciliation item")
-            details.append(" · ".join(str(value) for value in (
-                row.get("invoice_number"), amount, row.get("payment_reference"), row.get("payment_date")) if value))
-            invoice, reference, date = (html.escape(str(row.get(key) or "")) for key in (
-                "invoice_number", "payment_reference", "payment_date"))
-            cells.append(
-                f"<tr><td style='padding:10px 8px;border-bottom:1px solid {theme['border']};word-break:break-word'>"
-                f"<strong>{invoice or reference}</strong>"
-                + (f"<div style='color:{theme['muted']};font-size:12px'>{reference}</div>" if invoice and reference else "")
-                + f"</td><td align='right' style='padding:10px 8px;border-bottom:1px solid {theme['border']}'>"
-                f"<strong>{html.escape(amount)}</strong><div style='color:{theme['muted']};font-size:12px'>{date}</div></td></tr>"
-            )
-        heading = " · ".join([tr_language(language, label), str(len(rows)),
-                              *(f"{value:,.2f} {key}" for key, value in sorted(totals.items()))])
-        lines.extend([heading, *details])
-        blocks.append(
-            f"<div style='padding:10px 8px;background:{theme['request_bg']};font-weight:700'>{html.escape(heading)}</div>"
-            f"<table role='presentation' width='100%' cellpadding='0' cellspacing='0' style='table-layout:fixed'>"
-            + "".join(cells) + "</table>")
-    missing = [item for item in notice.items if item.get("outcome") == "unusable"]
-    if missing:
-        warning = tr_language(language, "decision_missing", count=len(missing))
-        numbers = [str(item["invoice_number"]) for item in missing if item.get("invoice_number")]
-        if numbers:
-            warning += " " + tr_language(language, "decision_invoices") + " · " + ", ".join(numbers)
-        lines.insert(0, warning)
-        blocks.insert(0, f"<div style='padding:12px;background:{theme['result_bg']};border-left:4px solid "
-                         f"{theme['warning']}'>{html.escape(warning)}</div>")
-    body = "".join(f"<tr><td style='padding:8px 32px 16px;color:{theme['paragraph']};font-size:14px'>{block}</td></tr>"
-                   for block in blocks)
-    return body, "\n".join(lines)
-
-
 def render_run(notification: RunNotification, when: str, attachment_links: list[str] | None = None,
                ) -> tuple[str, str, str, list[Path]]:
-    """Render a compact subject and the module-specific run email (general or reconciliation)."""
+    """Render a compact subject and the module-specific run email (general or registered process)."""
     language = notification.language or current_language()
-    theme = email_theme()
     module = resolve_email_module(notification)
+    use_case = CASE_NAMES.get(module)
+    theme = email_theme(use_case=use_case)
+    brand = module_value("notifier", "brand_name", use_case=use_case)
     module_config = email_module_config(module)
     kpi_keys = tuple(module_config.get("kpi_keys") or KPI_METRIC_KEYS)
-    is_reconciliation = module == RECONCILIATION_MODULE
-    decision = notification.decision_status if is_reconciliation else None
-    files = attachable_files(notification.files) if is_reconciliation and decision in (None, "approved") else []
+    renderer = EMAIL_RENDERERS.get(module)
+    if renderer:
+        notification = notification_for_module(module, notification)
+    decision = notification.decision_status if renderer else None
+    files = attachable_files(renderer.attachment_paths(notification), use_case=use_case) if renderer else []
     links = attachment_links or [path.as_uri() for path in files]
     state = notification.state.value
     answer = notification.answer
-    diagnostic = not is_reconciliation and bool(re.search(module_value("notifier", "mirror_log_pattern"), answer or ""))
+    diagnostic = not renderer and any(item.diagnostic(answer) for item in EMAIL_RENDERERS.values() if hasattr(item, "diagnostic"))
     if diagnostic:
         answer = tr_language(language, "run_email_sync_diagnostic")
-    if is_reconciliation and not decision and state == "done" and (notification.azure_mirror == "pending" or notification.pending_steps):
+    if renderer and not decision and state == "done" and renderer.partial(notification):
         state = "partial"
-    if not is_reconciliation and state == "done" and notification.failed_actions:
+    if not renderer and state == "done" and notification.failed_actions:
         state = "with_errors"
     status = tr_language(language, f"decision_{decision}" if decision else f"run_email_{state}")
     title = process_title(language, module)
@@ -606,11 +376,12 @@ def render_run(notification: RunNotification, when: str, attachment_links: list[
     dated = process_datetime_label(language, started.astimezone().strftime("%Y-%m-%d %H:%M") if started else when)
     reference = f"#{notification.process_hash}" if decision and notification.process_hash else ""
     meta = tr_language(language, "decision_start", date=dated) if started else dated
+    label = renderer.reference_label(notification, language) if renderer else ""
     batch_chip = (
         f"<span style='display:inline-block;padding:2px 8px;border-radius:6px;background-color:{theme['batch_chip_bg']};"
         f"color:{theme['on_accent']};font-family:Consolas,Courier New,monospace;font-size:12px;font-weight:600'>"
-        f"{html.escape(tr_language(language, 'run_email_batch_chip', batch=notification.batch_id))}</span>"
-        if is_reconciliation and notification.batch_id else ""
+        f"{html.escape(label)}</span>"
+        if label else ""
     )
     task = notification.request or notification.task or tr_language(language, "run_email_request_in_activity")
     request_label = tr_language(language, "run_email_request")
@@ -618,40 +389,12 @@ def render_run(notification: RunNotification, when: str, attachment_links: list[
     actions = tr_language(language, "run_email_actions", count=notification.actions)
     if notification.failed_actions:
         actions += " · " + tr_language(language, "run_email_failed_actions", count=notification.failed_actions)
-    if decision:
-        title = tr_language(language, "decision_live" if notification.operational else
-                            "decision_review" if notification.advisory else "decision_test")
-        message = "review" if notification.advisory and decision != "pending" else decision
-        paragraph = tr_language(language, f"decision_{message}_text")
-        documents_block, plain_documents = decision_detail(notification, language, theme)
-        if decision == "pending" and any(item.get("outcome") == "pending" for item in notification.items) and not any(
-                item.get("outcome") in ("matched", "review") for item in notification.items):
-            paragraph = tr_language(language, "decision_no_match") + " " + paragraph
-        if decision == "approved" and notification.azure_mirror in ("confirmed", "pending"):
-            paragraph += " " + tr_language(language, "decision_dashboard_" + notification.azure_mirror)
-        if notification.documents and not plain_documents:
-            paragraph += " " + tr_language(language, "decision_invoices") + " · " + ", ".join(notification.documents)
-        result_block = ""
-        attachment_block = attachment_block_html(language, files, theme, links)
-        metrics = {}
-    elif is_reconciliation:
-        metrics = dict(notification.metrics)
-        paragraph = summary_paragraph(language, metrics, notification.summary)
-        if "neon" in notification.pending_steps:
-            paragraph += " " + tr_language(language, "run_email_save_pending")
-        elif notification.azure_mirror in ("confirmed", "pending") or "azure" in notification.pending_steps:
-            mirror = notification.azure_mirror or "pending"
-            paragraph = f"{paragraph} {tr_language(language, f'run_email_azure_mirror_{mirror}')}".strip()
-        if "foundry" in notification.pending_steps:
-            paragraph += " " + tr_language(language, "run_email_advice_pending")
-        if notification.review_notice:
-            paragraph += " " + tr_language(language, "run_email_review_needed")
-        documents_block = documents_block_html(
-            language, notification.documents, theme, notification.batch_id, dated,
-        )
+    if renderer:
+        content = renderer.content(notification, language, theme, title, dated)
+        title, paragraph, metrics = content.title, content.paragraph, content.metrics
+        documents_block, plain_documents = content.documents_html, content.documents_text
         attachment_block = attachment_block_html(language, files, theme, links)
         result_block = ""
-        plain_documents = "\n".join(notification.documents)
     else:
         metrics = general_run_metrics(notification)
         paragraph = (
@@ -669,26 +412,26 @@ def render_run(notification: RunNotification, when: str, attachment_links: list[
         subject_bits.extend([status, dated.split(",")[0]])
         if reference:
             subject_bits.append(reference)
-        if any(item.get("needs_attention", item.get("outcome") in ("unusable", "review", "not_in_registry")) for item in notification.items):
+        if renderer.needs_attention(notification):
             subject_bits.append(tr_language(language, "decision_attention"))
     if state == "partial" or diagnostic:
         subject_bits.insert(0, tr_language(language, "run_email_sync_subject") if diagnostic else status)
-    if is_reconciliation and notification.batch_id and not decision:
-        subject_bits.append(tr_language(language, "run_email_batch_chip", batch=notification.batch_id))
+    if label and not decision:
+        subject_bits.append(label)
     if not decision:
         subject_bits.append(dated.split(",")[0])
-    subject = subject_line(" · ".join(subject_bits))
+    subject = subject_line(" · ".join(subject_bits), use_case=use_case)
     summary_label = tr_language(language, "run_email_summary_label")
     plain_parts = [title, meta, status, when, ""]
     if reference:
         plain_parts.insert(1, reference)
-        if notification.batch_id:
-            plain_parts.insert(2, tr_language(language, "run_email_batch_chip", batch=notification.batch_id))
+        if label:
+            plain_parts.insert(2, label)
     if paragraph:
         plain_parts.extend([summary_label, paragraph, ""])
     if plain_documents:
         plain_parts.extend([tr_language(language, "run_email_documents_label"), plain_documents, ""])
-    if not is_reconciliation and answer:
+    if not renderer and answer:
         plain_parts.extend([tr_language(language, "run_email_result_label"), answer, ""])
     if not decision:
         plain_parts.extend([request_label, task, "", actions, history])
@@ -699,7 +442,7 @@ def render_run(notification: RunNotification, when: str, attachment_links: list[
     fg_key, bg_key = STATUS_PILL_COLORS.get(pill_state, ("header_accent", "status_pill_shell"))
     template = RUN_EMAIL_TEMPLATES.get(module) or RUN_EMAIL_TEMPLATES[DEFAULT_EMAIL_MODULE]
     body = template.format(
-        brand=html.escape(BRAND_NAME), status=html.escape(reference if decision else status),
+        brand=html.escape(brand), status=html.escape(reference if decision else status),
         process_title=html.escape(title), process_datetime=html.escape(dated),
         header_meta=header_meta_html(theme, meta, batch_chip), batch_chip=batch_chip,
         request_label=html.escape(request_label), task=html.escape(task),
@@ -712,7 +455,7 @@ def render_run(notification: RunNotification, when: str, attachment_links: list[
             f"{html.escape(actions)}<br>{html.escape(history)}"
         ),
         status_pill_fg=theme[fg_key], status_pill_bg=theme[bg_key],
-        footer_note=html.escape(tr_language(language, "run_email_footer_note", brand=BRAND_NAME)),
+        footer_note=html.escape(tr_language(language, "run_email_footer_note", brand=brand)),
         **theme,
     )
     return subject, plain, body, files
@@ -752,7 +495,7 @@ class EmailNotifier:
         return bool(self.settings.smtp_user and self.recipient and get_secret(SMTP_PASSWORD_ENV))
 
     def _send_sync(self, to: str, subject: str, plain: str, html_body: str | None, files: list[Path],
-                   report_sha256: str = "") -> None:
+                   report_sha256: str = "", *, use_case: str | None = None) -> None:
         """Send one message over STARTTLS (blocking; run in a thread).
 
         Raises:
@@ -785,7 +528,8 @@ class EmailNotifier:
                     part["Content-ID"] = f"<{attachment_cid(index)}>"
                     break
         context = ssl.create_default_context()
-        with smtplib.SMTP(self.settings.smtp_host, self.settings.smtp_port, timeout=SMTP_TIMEOUT_SECONDS) as smtp:
+        timeout = module_value("notifier", "smtp_timeout_seconds", use_case=use_case)
+        with smtplib.SMTP(self.settings.smtp_host, self.settings.smtp_port, timeout=timeout) as smtp:
             smtp.starttls(context=context)
             smtp.ehlo()
             if "PLAIN" in smtp.esmtp_features.get("auth", "").upper().split():
@@ -794,14 +538,14 @@ class EmailNotifier:
             smtp.send_message(message)
 
     async def send(self, to: str, subject: str, plain: str, html_body: str | None = None,
-                   files: list[str] | list[Path] | None = None, report_sha256: str = "") -> bool:
+                   files: list[str] | list[Path] | None = None, report_sha256: str = "", *, use_case: str | None = None) -> bool:
         """Send an email; returns False (and logs) instead of raising."""
         if not self.configured():
             logger.warning("Email not sent (SMTP not configured): %s", subject[:80])
             return False
-        attachments = attachable_files([str(path) for path in (files or [])])
+        attachments = attachable_files([str(path) for path in (files or [])], use_case=use_case)
         try:
-            await asyncio.to_thread(self._send_sync, to, subject, plain, html_body, attachments, report_sha256)
+            await asyncio.to_thread(self._send_sync, to, subject, plain, html_body, attachments, report_sha256, use_case=use_case)
         except smtplib.SMTPAuthenticationError as exc:
             logger.error(
                 "Gmail rejected %s's app password (%s): create it while signed in to that account and store it as AUTOPILOT-SMTP-PASSWORD",
@@ -817,11 +561,12 @@ class EmailNotifier:
     async def notify(self, record: ActivityRecord) -> bool:
         """Email an activity record to the user with downloadable report attachments."""
         notice = record.run_notification
-        if notice and resolve_email_module(notice) == RECONCILIATION_MODULE and not notice.decision_status:
+        module = resolve_email_module(notice) if notice else DEFAULT_EMAIL_MODULE
+        renderer = EMAIL_RENDERERS.get(module)
+        if renderer and not renderer.should_send(notice):
             return False
-        files = attachable_files(record.run_notification.files if record.run_notification else [])
+        files = attachable_files(notice.files if notice else [], use_case=CASE_NAMES.get(module))
         links = [f"cid:{attachment_cid(index)}" for index, _path in enumerate(files)]
         subject, plain, html_body, files = render_activity(record, attachment_links=links or None)
-        if notice and notice.report_sha256:
-            return await self.send(self.recipient, subject, plain, html_body, files, report_sha256=notice.report_sha256)
-        return await self.send(self.recipient, subject, plain, html_body, files)
+        return await self.send(self.recipient, subject, plain, html_body, files,
+                               report_sha256=notice.report_sha256 if notice else "", use_case=CASE_NAMES.get(module))

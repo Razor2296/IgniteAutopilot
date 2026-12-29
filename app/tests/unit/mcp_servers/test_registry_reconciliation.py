@@ -11,7 +11,9 @@ import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
 from backend.core.settings import get_settings
-from mcp_servers.business import documents_server, flow_store, reconciliation
+from backend.processes.conciliacion_pagos.settings import payment_settings
+from mcp_servers.business.conciliacion_pagos import flow_store, reconciliation
+from mcp_servers.business.conciliacion_pagos import tools as payment_tools
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +77,7 @@ def test_erp_and_bank_reconcile_with_every_outcome(reconciliation_sql):
     invoices = reconciliation.invoices_from_table(ERP_VIEW, "ERP")
     payments = reconciliation.payments_from_table(BANK_VIEW, "banco")
     assert {p.direction for p in payments} == {"egreso"}
-    result = reconciliation.reconcile(invoices, payments, today=TODAY, bank_charge_words=get_settings().bank_charge_keywords or None)
+    result = reconciliation.reconcile(invoices, payments, today=TODAY, bank_charge_words=payment_settings().bank_charge_keywords or None)
     matched = {m["invoice"].number: (m["confidence"], m["score"]) for m in result["matched"]}
     assert matched == {"F001-000888": ("high", 100), "F002-004512": ("medium", 65)}
     assert [i.number for i in result["pending"]] == ["F001-000777"]
@@ -113,7 +115,7 @@ def test_bank_charges_are_recognized_by_the_configured_words(monkeypatch, reconc
     monkeypatch.setenv("AUTOPILOT_BANK_CHARGE_KEYWORDS", "seguro desgravamen")
     get_settings.cache_clear()
     insurance = reconciliation.Payment(10.0, TODAY, "SEGURO DESGRAVAMEN NOV", "", "egreso", "b", currency="PEN")
-    result = reconciliation.reconcile([], [insurance], bank_charge_words=get_settings().bank_charge_keywords or None)
+    result = reconciliation.reconcile([], [insurance], bank_charge_words=payment_settings().bank_charge_keywords or None)
     assert result["bank_charges"] == [insurance]
 
 
@@ -121,15 +123,15 @@ def test_report_is_english_with_scores_and_criteria_and_spanish_on_request(tmp_p
     """The workbook carries the numeric score, the reasons and a Criteria sheet; Spanish only when asked for."""
     invoices = reconciliation.invoices_from_table(ERP_VIEW, "ERP")
     result = reconciliation.reconcile(invoices, reconciliation.payments_from_table(BANK_VIEW, "banco"), today=TODAY,
-                                      bank_charge_words=get_settings().bank_charge_keywords or None)
-    book = openpyxl.load_workbook(documents_server.write_report(result, tmp_path / "en.xlsx", language="en"))
+                                      bank_charge_words=payment_settings().bank_charge_keywords or None)
+    book = openpyxl.load_workbook(payment_tools.write_report(result, tmp_path / "en.xlsx", language="en"))
     assert book.sheetnames == ["Executive summary", "Matched", "Review", "Pending invoices", "Unidentified payments", "Bank charges", "Criteria"]
     header = [c.value for c in book["Matched"][1]]
     row = {header[i]: c.value for i, c in enumerate(book["Matched"][2])}
     assert row["Score"] == 100 and row["Confidence"] == "high" and "invoice number" in row["Reasons"]
     assert book["Bank charges"]["C2"].value == "outgoing"
     assert any(str(c.value).startswith(">= 50") for c in book["Criteria"]["B"])
-    book = openpyxl.load_workbook(documents_server.write_report(result, tmp_path / "es.xlsx", language="es"))
+    book = openpyxl.load_workbook(payment_tools.write_report(result, tmp_path / "es.xlsx", language="es"))
     assert book.sheetnames == ["Resumen ejecutivo", "Conciliados", "Revisar", "Facturas pendientes", "Pagos sin identificar", "Gastos bancarios", "Criterios"]
     assert book["Conciliados"]["J2"].value == "alta" and "n° de factura" in book["Conciliados"]["K2"].value
     assert book["Gastos bancarios"]["C2"].value == "egreso"
@@ -137,10 +139,10 @@ def test_report_is_english_with_scores_and_criteria_and_spanish_on_request(tmp_p
 
 def test_sources_are_read_by_role(monkeypatch):
     """A database source with role 'invoices' yields invoices, with role 'payments' yields payments."""
-    monkeypatch.setattr(documents_server, "read_database_table", lambda location: ERP_VIEW if "facturas" in location else BANK_VIEW)
-    invoices, payments = documents_server.read_source({"kind": "database", "location": "sqlserver:Db.ap.vw_facturas", "label": "ERP", "role": "invoices"}, [])
+    monkeypatch.setattr(payment_tools, "read_database_table", lambda location: ERP_VIEW if "facturas" in location else BANK_VIEW)
+    invoices, payments = payment_tools.read_source({"kind": "database", "location": "sqlserver:Db.ap.vw_facturas", "label": "ERP", "role": "invoices"}, [])
     assert len(invoices) == 3 and payments == []
-    invoices, payments = documents_server.read_source({"kind": "database", "location": "sqlserver:Db.ap.vw_movs", "label": "", "role": "payments"}, [])
+    invoices, payments = payment_tools.read_source({"kind": "database", "location": "sqlserver:Db.ap.vw_movs", "label": "", "role": "payments"}, [])
     assert invoices == [] and len(payments) == 3
 
 
@@ -148,22 +150,22 @@ def test_sources_are_read_by_role(monkeypatch):
 def test_sqlserver_source_names_are_strict(target):
     """Only <database>.<schema>.<object> with plain identifiers reaches SQL Server."""
     with pytest.raises(ToolError):
-        documents_server.read_sqlserver_table(target)
+        payment_tools.read_sqlserver_table(target)
 
 
 def test_register_source_validates_role_and_reads_it_first(monkeypatch):
     """Unknown roles are refused; a source is read once before it is registered (so a typo fails right away)."""
     with pytest.raises(ToolError, match="role"):
-        asyncio.run(documents_server.register_reconciliation_source("database", "sqlserver:Db.ap.vw", "", "budget"))
+        asyncio.run(payment_tools.register_reconciliation_source("database", "sqlserver:Db.ap.vw", "", "budget"))
 
     def unreadable(source, entries):
         """Simulate a missing view."""
         raise ToolError("No pude leer Db.ap.nope en SQL Server")
 
-    monkeypatch.setattr(documents_server, "read_source", unreadable)
-    monkeypatch.setattr(documents_server, "open_flow", lambda: pytest.fail("must not register an unreadable source"))
+    monkeypatch.setattr(payment_tools, "read_source", unreadable)
+    monkeypatch.setattr(payment_tools, "open_flow", lambda: pytest.fail("must not register an unreadable source"))
     with pytest.raises(ToolError, match="No pude leer"):
-        asyncio.run(documents_server.register_reconciliation_source("database", "sqlserver:Db.ap.nope", "", "invoices"))
+        asyncio.run(payment_tools.register_reconciliation_source("database", "sqlserver:Db.ap.nope", "", "invoices"))
 
 
 def test_schema_tracks_source_roles_and_registry_outcomes():

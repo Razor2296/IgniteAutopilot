@@ -3,7 +3,7 @@
 Same contract as Ignite Chat's client: multipart upload with `template_name` and `mode=auto`;
 HTTP 200 returns the extraction, HTTP 202 returns a job polled at `/api/v1/jobs/{id}`.
 `extracted_info` arrives as {row_1: {Field: {value: ...}}} (or a list of such maps); callers
-flatten it with `backend.core.ignite_rows.normalize_rows`.
+flatten it with `backend.integrations.ignite_rows.normalize_rows`.
 """
 
 import asyncio
