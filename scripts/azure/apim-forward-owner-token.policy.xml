@@ -3,12 +3,21 @@
   Applied live to ignite-autopilot-apim (API autopilot). Keep this file in sync with the portal.
 
   Purpose: require the engine credential and forward Cursor / Ignite Chat / Autopilot owner
-  credentials to ACA. Never log X-Autopilot-Token or X-Autopilot-Owner-Token in diagnostics.
+  credentials to ACA. Never log Authorization, X-Autopilot-Token or X-Autopilot-Owner-Token.
   Key Vault secret AUTOPILOT-APPROVAL-OWNERS is resolved on the Container App, not in APIM.
 -->
 <policies>
 	<inbound>
 		<base />
+		<!-- Claude uses Bearer for the engine credential. Existing client headers take precedence. -->
+		<choose>
+			<when condition='@(context.Request.OriginalUrl.Path == "/autopilot/mcp/agent" &amp;&amp; !context.Request.Headers.ContainsKey("X-Autopilot-Token") &amp;&amp; context.Request.Headers.GetValueOrDefault("Authorization","").StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))'>
+				<set-header name="X-Autopilot-Token" exists-action="override">
+					<value>@(context.Request.Headers.GetValueOrDefault("Authorization","").Substring(7).Trim())</value>
+				</set-header>
+				<set-header name="Authorization" exists-action="delete" />
+			</when>
+		</choose>
 		<check-header name="X-Autopilot-Token" failed-check-httpcode="401" failed-check-error-message="Backend credential required" ignore-case="false" />
 		<set-header name="X-Autopilot-Token" exists-action="override">
 			<value>@(context.Request.Headers.GetValueOrDefault("X-Autopilot-Token",""))</value>
