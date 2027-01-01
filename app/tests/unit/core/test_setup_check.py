@@ -22,6 +22,15 @@ TOKEN = "t" * 43
 """Engine token used by the route tests."""
 
 
+def test_neon_extraction_polling_is_opt_in(monkeypatch):
+    """Leave the payment scheduler enabled independently of desktop extraction notices."""
+    assert not settings.get_settings().ignite_watch_enabled
+    assert settings.get_settings().mcp_watches_enabled
+    monkeypatch.setenv("AUTOPILOT_IGNITE_WATCH_ENABLED", "true")
+    settings.get_settings.cache_clear()
+    assert settings.get_settings().ignite_watch_enabled
+
+
 def test_provider_configuration_consistency():
     """Every selectable provider has matching setup, runtime and vault configuration."""
     assert set(brains.PROVIDERS) == set(setup_check.PROVIDER_NAMES) == set(setup_check.PROVIDER_SECRETS)

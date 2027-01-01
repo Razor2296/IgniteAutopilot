@@ -266,7 +266,7 @@ def get_settings() -> Settings:
         workspace_roots=_env_list("AUTOPILOT_WORKSPACE_ROOTS") or default_roots,
         watch_folders=_env_list("AUTOPILOT_WATCH_FOLDERS") or [str(home / "Downloads")],
         watch_interval_seconds=_env_int("AUTOPILOT_WATCH_INTERVAL_SECONDS", 60),
-        ignite_watch_enabled=_env_bool("AUTOPILOT_IGNITE_WATCH_ENABLED", True),
+        ignite_watch_enabled=_env_bool("AUTOPILOT_IGNITE_WATCH_ENABLED", False),
         ignite_watch_interval_seconds=_env_int("AUTOPILOT_IGNITE_WATCH_INTERVAL_SECONDS", 120),
         disk_alert_percent=_env_int("AUTOPILOT_DISK_ALERT_PERCENT", 90),
         memory_alert_percent=_env_int("AUTOPILOT_MEMORY_ALERT_PERCENT", 92),

@@ -135,6 +135,7 @@
       "description": "A las horas de AUTOPILOT_RECONCILE_TIMES lee los correos nuevos con adjuntos, descarta spam, archivos dañados, con virus o que no son de pago, los extrae con Ignite API y concilia contra tus fuentes; si la PC estaba apagada, lo hace al prenderla.",
       "at": "reconcile_times",
       "catch_up": true,
+      "no_retry_on_timeout": ["documents__reconcile_flow"],
       "steps": ["documents__process_payment_inbox", "documents__reconcile_flow"]
     }
   }

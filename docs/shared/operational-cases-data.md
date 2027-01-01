@@ -30,7 +30,7 @@ flowchart LR
     tray --> dash["Dashboard"]
 ```
 
-Event Grid pushes each new blob to the Function. The Function then checks the Ignite API extraction every few seconds, and a five-minute timer retries a delivery that stalled. Autopilot waits on the saved document state before it starts a reconciliation. Those waits read rows. They do not decide the business result.
+Event Grid pushes each new blob to the Function. The Function checks the Ignite API extraction every few seconds while a job is running. A fallback timer retries stalled deliveries at the six daily reconciliation times. Autopilot waits on the saved document state before it starts a reconciliation. Those waits read rows. They do not decide the business result.
 
 dbt, in `int_ejecutar_conciliacion` and the business model `int_cruce_conciliacion`, is what classifies a match. Foundry may suggest a next step. A suggestion is not a payment and not a tray decision.
 
@@ -89,5 +89,5 @@ Ignite Chat stays read-only on these views. The write is the single transition o
 
 - Business seeds, date windows, and `int_cruce_conciliacion` stay the rules of the match.
 - `origin` values already in `ignite_flow.batches` stay valid.
-- SHA-256 uniqueness, one extraction per document, and the Event Grid retry plus the five-minute recovery timer stay the way a file is ingested once.
+- SHA-256 uniqueness, one extraction per document, Event Grid retries and scheduled recovery preserve one-time ingestion.
 - Publishing to Azure SQL still follows the run's own `report_ready` and `azure_mirror_pending` flags. A failed publication retries that publication. It does not open the lot again.

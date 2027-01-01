@@ -127,6 +127,11 @@ def tool_timeout(config: dict) -> int:
     return max(1, min(value, get_settings().max_tool_timeout_seconds))
 
 
+def timeout_prefix(qualified_name: str) -> str:
+    """Identify a host deadline after dispatch, when the tool may still be running."""
+    return f"Tool {qualified_name} timed out after "
+
+
 def build_child_env(extra: dict[str, str]) -> dict[str, str]:
     """Return the minimal env for a stdio server plus its explicit registry entries."""
     env = {key: os.environ[key] for key in CHILD_ENV_ALLOWLIST if key in os.environ}
@@ -402,7 +407,7 @@ class MCPHost:
                         session = conn.session
         except TimeoutError:
             logger.error("Tool %s timed out after %ss", qualified_name, timeout)
-            return f"Tool {qualified_name} timed out after {timeout}s", True
+            return f"{timeout_prefix(qualified_name)}{timeout}s", True
         except Exception as exc:  # MCP/transport errors are reported back to Claude
             logger.error("Tool %s failed: %s", qualified_name, exc)
             return f"Tool {qualified_name} failed: {type(exc).__name__}: {exc}", True

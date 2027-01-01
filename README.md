@@ -170,15 +170,20 @@ Approval policy: reads and reversible writes run on their own; destructive and e
 
 | Watcher | Every | What happens |
 |---|---|---|
-| Payment flow | 5 min | new Gmail messages with attachments: spam, no attachment, non-payment, corrupt and infected files (Microsoft Defender) are rejected; the rest is extracted with Ignite API, documents Ignite Chat processed through Ignite API are picked up from its RAG, and everything is reconciled against your registered sources (Excel, folder, or a SQL Server / Neon / SQLite table or view): extracted invoices are confirmed against the invoices in your system and every invoice is matched with the bank movement that paid it. All of it lands in the shared Neon schema `ignite_flow`. The sample accounts-payable ERP, its report objects, tests and stored procedures are a dbt project in `app/dbt_objects/` (SQL Server + Neon) |
+| Payment flow | Six configured windows per day | new Gmail messages with attachments: spam, no attachment, non-payment, corrupt and infected files (Microsoft Defender) are rejected; the rest is extracted with Ignite API, documents Ignite Chat processed through Ignite API are picked up from its RAG, and everything is reconciled against your registered sources (Excel, folder, or a SQL Server / Neon / SQLite table or view): extracted invoices are confirmed against the invoices in your system and every invoice is matched with the bank movement that paid it. All of it lands in the shared Neon schema `ignite_flow`. The sample accounts-payable ERP, its report objects, tests and stored procedures are a dbt project in `app/dbt_objects/` (SQL Server + Neon) |
 | Documents inbox | 15 min | files dropped in `~/Documents/Autopilot/Entrada` are classified, extracted with Ignite API (invoices, receipts, bank statements, contracts, IDs, bills of lading, images), contracts registered, and invoices reconciled against payments into `~/Documents/Autopilot/Reportes/Conciliacion_*.xlsx` |
 | Contract expiries | 12 h | alerts 30, 7 and 1 day before a contract ends or its notice deadline |
 | Steam deals | 6 h | games on your wishlist that drop in price or reach your target |
-| Ignite API | 2 min | every file Ignite API processes (`ignite.extractions` in Neon) |
+| Ignite API | Off by default | Set `AUTOPILOT_IGNITE_WATCH_ENABLED=true` for live extraction alerts. Polling Neon every two minutes keeps compute awake. |
 | Folders | 1 min | new or changed files in Downloads |
 | Health | 1 min | disk or RAM above threshold (6 h cooldown) |
 
 ## Payment reconciliation and manual reprocessing
+
+The desktop runs reconciliation at the times in `AUTOPILOT_RECONCILE_TIMES`. Disabling live extraction
+alerts leaves those runs enabled. If a scheduled reconciliation exceeds the tool deadline, the scheduler
+reports the failure and stops that pass before publication. Check the original run before retrying manually.
+The next scheduled slot remains enabled.
 
 For each reconciliation stage, Autopilot prepares the input and runs
 `dbt run --target neon --select int_ejecutar_conciliacion` with a request ID. The dbt project owns the ERP validation,
@@ -225,7 +230,7 @@ OAuth tokens (Spotify, Apple Music, Steam) are stored per user with Windows DPAP
 
 ## Cloud node (Azure and Google)
 
-Merging to `main` builds the Linux image (`Dockerfile`) and deploys the **headless engine** to Azure Container Apps (`ignite-autopilot`, same environment as Ignite API) and Google Cloud Run (`ignite-autopilot`, project `ignite-502301`, europe-west1). In the cloud it runs the agent loop with every model and the Linux connectors (Gmail, memory, documents through Ignite API), protected by the engine token (`AUTOPILOT-ENGINE-TOKEN`); the window and the Windows connectors stay on the PC.
+Merging changes to the cloud engine or its deployment inputs into `main` builds the Linux image (`Dockerfile`) and deploys the **headless engine** to Azure Container Apps (`ignite-autopilot`, same environment as Ignite API) and Google Cloud Run (`ignite-autopilot`, project `ignite-502301`, europe-west1). In the cloud it runs the agent loop with every model and the Linux connectors (Gmail, memory, documents through Ignite API), protected by the engine token (`AUTOPILOT-ENGINE-TOKEN`); the window and the Windows connectors stay on the PC.
 
 **Remote mode** (default, `AUTOPILOT_RUNTIME_MODE=remote` in `app/config/autopilot.env`): the installer stays light and the payment-flow intake runs on the Azure Container App (Gmail, ClamAV, Ignite API extraction into Neon). ACA scales 0–1 to keep POC cost low; the desktop's six scheduled reconciliation windows (`AUTOPILOT_RECONCILE_TIMES`: 03:00, 08:00, 12:00, 16:00, 19:00 and 00:00 PC time) wake it for intake. The desktop reaches it as the MCP server `payments` (`app/config/mcp_servers.remote.json` → `/mcp/documents`) and also supports on-demand reconciliation. Set `AUTOPILOT_RUNTIME_MODE=local` in the user `.env` to run everything on the PC. Details and the one-time setup (`scripts/Setup-CloudDeploy.ps1`) are in [.github/CI.md](.github/CI.md).
 
