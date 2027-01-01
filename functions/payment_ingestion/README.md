@@ -4,8 +4,11 @@ This Python v2 Azure Functions project consumes Blob Storage `BlobCreated` event
 reads and validates each email and attachment, uploads clean attachments to the private `raw-documents` container,
 and Neon links the blob to the registered document by ID and SHA-256. Event Grid delivers the event to
 `process_blob_created`; the Function downloads and verifies the content, calls Ignite API, and stores extraction,
-delivery, and Azure service metadata in Neon. A five-minute timer retries stale event rows; Event Grid delivery
-failures also use retry policy and dead-letter storage.
+delivery, and Azure service metadata in Neon. Event Grid handles delivery retries and dead-letter storage.
+The fallback timer checks Neon for stalled events at 00:00, 03:00, 08:00, 12:00, 16:00 and 19:00 Lima time
+(00:00, 05:00, 08:00, 13:00, 17:00 and 21:00 UTC). It runs even if the desktop is offline.
+The five-minute retry age is an eligibility threshold. A newly eligible event can wait up to five hours
+for the next scan, longer if the ten-document batch fills. Keep the timer aligned with AUTOPILOT_RECONCILE_TIMES.
 
 Each instance is configured for 2,048 MB on Flex Consumption. `scripts/azure/payment_ingestion/main.bicep` provisions
 Storage, the Function App, Flex plan, Application Insights, Key Vault references, managed-identity roles, and an Event

@@ -232,6 +232,8 @@ pairs first; only after those pass should the POC increase concurrency.
 - The synthetic Neon seed tables are test-only and intentionally separate from the active SQL Server ERP/bank sources.
 - Application Insights resources are provisioned for the Function, but Autopilot engine telemetry is not yet wired
   there. Use Neon stage timings plus the respective service logs for this POC.
-- The Function's five-minute recovery timer is independent of the desktop's six scheduled reconciliation runs.
+- The Function checks for stalled deliveries at the six Lima reconciliation times above, even if the PC is off.
+  Event Grid still delivers new uploads immediately. A stalled event becomes eligible after five minutes and
+  may wait up to five more hours for the next scheduled check.
 - Keep the test mailbox and all artifacts synthetic. Remove the test email and test rows only through the agreed
   cleanup procedure; do not truncate shared Neon schemas.
