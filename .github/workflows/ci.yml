@@ -154,7 +154,7 @@ jobs:
 
       - name: Test payment ingestion
         run: |
-          python -m ruff check functions
+          python -m ruff check functions scripts/azure/payment_ingestion/recovery_schedule.py
           python -m venv "$RUNNER_TEMP/ingestion"
           py="$RUNNER_TEMP/ingestion/bin/python"
           "$py" -m pip install -r functions/payment_ingestion/requirements.txt

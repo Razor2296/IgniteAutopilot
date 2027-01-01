@@ -105,12 +105,16 @@ extraction export views before deploying desktop or MCP writers.
    [`functions/payment_ingestion/README.md`](../../../functions/payment_ingestion/README.md). The operator commands are:
 
    ```powershell
+   $schedule = python scripts/azure/payment_ingestion/recovery_schedule.py
+   if ($LASTEXITCODE -ne 0 -or !$schedule) { throw "Invalid reconciliation schedule" }
    az deployment group create --resource-group IgniteAutopilot `
      --template-file scripts/azure/payment_ingestion/main.bicep `
      --parameters storageAccountName=<globally-unique-name> `
+       "recoverySchedule=$schedule" `
        functionAppName=<function-app-name> `
        igniteApiUrl=<Ignite-API-base-URL> `
        autopilotUploaderPrincipalId=<Autopilot-managed-identity-principal-id>
+   if ($LASTEXITCODE -ne 0) { throw "Function settings deployment failed" }
 
    Push-Location functions/payment_ingestion
    func azure functionapp publish <function-app-name>

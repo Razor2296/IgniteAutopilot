@@ -6,6 +6,9 @@ param location string = resourceGroup().location
 param storageAccountName string
 @description('Globally unique Linux Function App name.')
 param functionAppName string
+@description('UTC NCRONTAB generated from AUTOPILOT_RECONCILE_TIMES by recovery_schedule.py.')
+@minLength(1)
+param recoverySchedule string
 @description('Name of the existing Key Vault containing runtime secrets.')
 param keyVaultName string = 'kvigniteautopilot'
 @description('Existing Application Insights component in this resource group.')
@@ -131,6 +134,7 @@ resource functionApp 'Microsoft.Web/sites@2024-04-01' = {
         { name: 'AUTOPILOT_BLOB_RAW_CONTAINER', value: rawContainerName }
         { name: 'AUTOPILOT_FUNCTION_MAX_DOCUMENT_BYTES', value: '26214400' }
         { name: 'AUTOPILOT_FUNCTION_RETRY_AFTER_SECONDS', value: '300' }
+        { name: 'AUTOPILOT_FUNCTION_RECOVERY_SCHEDULE', value: recoverySchedule }
         { name: 'AUTOPILOT_FUNCTION_RECOVERY_MAX_ATTEMPTS', value: '5' }
       ]
     }

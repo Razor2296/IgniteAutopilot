@@ -537,8 +537,7 @@ def process_blob_created(event: func.EventGridEvent) -> None:
         raise
 
 
-# Flex Consumption uses UTC. Match the six Lima reconciliation windows (UTC-5).
-@app.timer_trigger(schedule="0 0 0,5,8,13,17,21 * * *", arg_name="timer", use_monitor=True)
+@app.timer_trigger(schedule="%AUTOPILOT_FUNCTION_RECOVERY_SCHEDULE%", arg_name="timer", use_monitor=True)
 def recover_stalled_events(timer: func.TimerRequest) -> None:
     """Retry stale failed Event Grid deliveries from their durable Blob references."""
     del timer
