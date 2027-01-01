@@ -6,6 +6,7 @@ keeps running (watchers, notifications) when the window is closed.
 
 # Import required libraries
 import asyncio
+import hashlib
 import hmac
 import os
 import secrets
@@ -255,7 +256,10 @@ async def get_thread(thread_id: str) -> dict:
     """Return one thread's transcript (Claude messages stay server-side)."""
     if not is_safe_id(thread_id):
         raise HTTPException(status_code=400, detail="invalid thread id")
-    thread = engine.threads.load(thread_id)
+    try:
+        thread = engine.threads.load(thread_id)
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=409, detail=tr("thread_unreadable")) from exc
     return {key: thread.get(key) for key in ("id", "title", "project", "model", "transcript", "updated_at")}
 
 # Endpoint to delete a thread
@@ -270,6 +274,14 @@ async def delete_thread(thread_id: str) -> dict:
 @app.post("/api/runs", dependencies=[Depends(require_token)])
 async def start_run(request: RunRequest) -> dict:
     """Start an agent run in the background and return its ids."""
+    digest = ""
+    if request.request_id:
+        digest = hashlib.sha256(request.model_dump_json().encode()).hexdigest()
+        existing = engine.runs.submitted(request.request_id)
+        if existing:
+            if existing.request_digest != digest:
+                raise HTTPException(status_code=409, detail="Submission ID already used for another request")
+            return existing.summary().model_dump(mode="json")
     thread_id = request.thread_id or new_id("thr")
     if not is_safe_id(thread_id):
         raise HTTPException(status_code=400, detail="invalid thread id")
@@ -278,6 +290,8 @@ async def start_run(request: RunRequest) -> dict:
     if request.model and request.model not in {item["id"] for item in model_catalog()}:
         raise HTTPException(status_code=422, detail=tr("model_unavailable", model=request.model))
     run = engine.runs.create(thread_id)
+    run.request_id = request.request_id
+    run.request_digest = digest
     task = asyncio.create_task(engine.runner.execute(run, request))
     engine.tasks.add(task)
     task.add_done_callback(engine.tasks.discard)
@@ -306,6 +320,7 @@ async def _mcp_upload_file(arguments: dict[str, Any]) -> dict:
 def _task_view(run) -> dict:
     """Return run metadata plus the call ids waiting for the same decision as the Approve button."""
     view = run.summary().model_dump(mode="json")
+    view["history_saved"] = run.history_saved
     view["pending_calls"] = [call_id for call_id, future in run.approvals.items() if not future.done()]
     for event in reversed(run.events):
         if event.data.get("decision_redirect"):

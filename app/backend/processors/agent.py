@@ -190,18 +190,25 @@ class AgentRunner:
 
     async def execute(self, run: Run, request: RunRequest) -> None:
         """Run the full tool-use loop for one request; never raises."""
-        settings = get_settings()
-        thread = self.threads.load(run.thread_id)
-        if request.project:
-            thread["project"] = request.project
-        aliases = await asyncio.to_thread(approval_aliases) if self.owner_resolver and not request._from_mcp else []
-        note = await registry.reviewer_note(self.host, self.owner_resolver, aliases, request, thread)
-        thread["messages"].append({"role": "user", "content": request.text + attachment_note(request.attachments) + note})
-        thread["transcript"].append({
-            "role": "user", "text": request.text, "at": run.started_at.isoformat(), "voice": request.voice,
-            "voice_id": request.voice_id, "voice_seconds": request.voice_seconds,
-            "attachments": [item.model_dump() for item in request.attachments],
-        })
+        try:
+            settings = get_settings()
+            thread = self.threads.load(run.thread_id)
+            if request.project:
+                thread["project"] = request.project
+            aliases = await asyncio.to_thread(approval_aliases) if self.owner_resolver and not request._from_mcp else []
+            note = await registry.reviewer_note(self.host, self.owner_resolver, aliases, request, thread)
+            thread["messages"].append({"role": "user", "content": request.text + attachment_note(request.attachments) + note})
+            thread["transcript"].append({
+                "role": "user", "text": request.text, "at": run.started_at.isoformat(), "voice": request.voice,
+                "voice_id": request.voice_id, "voice_seconds": request.voice_seconds,
+                "attachments": [item.model_dump() for item in request.attachments],
+            })
+        except Exception as exc:
+            logger.exception("Run %s failed during setup", run.run_id)
+            run.state = RunState.FAILED
+            run.emit(EventType.ERROR, text=tr("internal_error", name=type(exc).__name__))
+            run.emit(EventType.DONE, state=run.state.value)
+            return
         actions: list[dict[str, Any]] = []
         final_text = ""
         try:
@@ -220,6 +227,8 @@ class AgentRunner:
                 try:
                     response = await brain.step(model, system, tools, history, settings.max_tokens)
                 except BrainError as exc:
+                    if run.cancelled:
+                        break
                     fallback = fallback_for(provider, model, settings.fallback_model)
                     if fallback is None:
                         raise
@@ -229,12 +238,17 @@ class AgentRunner:
                     thread["model"] = f"{provider}:{model}"
                     run.emit(EventType.STATUS, text="thinking", model=f"{provider}:{model}", fallback=True)
                     response = await brain.step(model, system, tools, history, settings.max_tokens)
+                if run.cancelled:
+                    break
                 if not response.content:
                     logger.warning("Run %s step %d: empty reply (%s); asking the model to continue", run.run_id, step + 1, response.stop_reason)
                     response = await brain.step(model, system, tools, history + [{"role": "user", "content": EMPTY_REPLY_NUDGE}], settings.max_tokens)
-                    if not response.content:
-                        run.emit(EventType.ASSISTANT_TEXT, text=tr("empty_reply"))
+                    if run.cancelled:
                         break
+                    if not response.content:
+                        run.state = RunState.FAILED
+                        run.emit(EventType.ERROR, text=tr("empty_reply"))
+                        return
                 content = response.content
                 thread["messages"].append({"role": "assistant", "content": content})
                 for block in content:
@@ -247,6 +261,11 @@ class AgentRunner:
                     break
                 results = []
                 for index, block in enumerate(tool_uses):
+                    if run.cancelled:
+                        # Pair each unused tool ID so the provider can accept the next turn.
+                        results.extend({"type": "tool_result", "tool_use_id": other["id"], "is_error": True,
+                                        "content": "Cancelled before dispatch."} for other in tool_uses[index:])
+                        break
                     result = await self._run_tool(run, block, request, thread, actions)
                     results.append(result)
                     failure = registry.fatal_error(block["name"], result)
@@ -262,7 +281,9 @@ class AgentRunner:
                 thread["messages"].append({"role": "user", "content": results})
                 logger.info("Run %s step %d: %d tool call(s)", run.run_id, step + 1, len(tool_uses))
             else:
+                run.state = RunState.FAILED
                 run.emit(EventType.ASSISTANT_TEXT, text=tr("max_steps", steps=settings.max_steps))
+                return
             if run.state != RunState.CANCELLED:
                 run.state = RunState.DONE
         except BrainError as exc:
@@ -274,6 +295,8 @@ class AgentRunner:
             run.state = RunState.FAILED
             run.emit(EventType.ERROR, text=tr("internal_error", name=type(exc).__name__))
         finally:
+            if run.cancelled:
+                run.state = RunState.CANCELLED
             await self._finish(run, request, thread, actions, final_text)
 
     async def _run_tool(self, run: Run, block: dict[str, Any], request: RunRequest, thread: dict, actions: list[dict[str, Any]]) -> dict[str, Any]:
@@ -343,6 +366,8 @@ class AgentRunner:
             if (not approved and status != "rejecting") or run.cancelled:
                 status = "denied"
                 text, is_error = "The user denied this action. Do not retry it; continue without it or ask.", True
+        if run.cancelled:
+            status, text, is_error = "denied", "Cancelled before dispatch.", True
         if status not in ("denied", "redirected"):
             text, is_error = await self.host.call(name, arguments)
             status = "error" if is_error else "ok"
@@ -400,7 +425,9 @@ class AgentRunner:
             self.threads.save(thread)
         except (OSError, ValueError) as exc:
             logger.error("Thread %s not saved: %s", run.thread_id, exc)
-        run.emit(EventType.DONE, state=run.state.value)
+            run.emit(EventType.ERROR, text=tr("thread_save_failed"))
+            run.history_saved = False
+        run.emit(EventType.DONE, state=run.state.value, history_saved=run.history_saved)
         if self.activity is None:
             return
         key = RUN_OUTCOME_KEYS.get(run.state.value)

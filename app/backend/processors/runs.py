@@ -21,6 +21,9 @@ SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{6,64}$")
 EVENT_WAIT_SECONDS = module_value("runs", "event_wait_seconds")
 """Long-poll window of `wait_events`."""
 
+FINISHED_RUN_LIMIT = module_value("runs", "finished_run_limit")
+"""Number of terminal runs retained for late pollers, excluding active tasks."""
+
 THREAD_TITLE_CHARS = module_value("runs", "thread_title_chars")
 """Length of the thread title derived from the first message."""
 
@@ -40,6 +43,8 @@ class Run:
 
     def __init__(self, thread_id: str) -> None:
         """Create a running run bound to a thread."""
+        self.request_id = ""
+        self.request_digest = ""
         self.run_id = new_id("run")
         self.thread_id = thread_id
         self.state = RunState.RUNNING
@@ -48,6 +53,7 @@ class Run:
         self.approvals: dict[str, asyncio.Future] = {}
         self.owner_decisions: dict[str, tuple[str, str]] = {}
         self._requested_calls: set[str] = set()
+        self.history_saved: bool | None = None
         self.cancelled = False
         self._changed = asyncio.Event()
 
@@ -119,6 +125,10 @@ class RunStore:
 
     def create(self, thread_id: str) -> Run:
         """Create and register a run."""
+        finished = [key for key, item in self._runs.items()
+                    if item.state not in (RunState.RUNNING, RunState.WAITING_APPROVAL)]
+        for key in finished[:max(0, len(finished) - FINISHED_RUN_LIMIT)]:
+            del self._runs[key]
         run = Run(thread_id)
         self._runs[run.run_id] = run
         logger.info("Run %s created for thread %s", run.run_id, thread_id)
@@ -127,6 +137,10 @@ class RunStore:
     def get(self, run_id: str) -> Run | None:
         """Return a run by id."""
         return self._runs.get(run_id)
+
+    def submitted(self, request_id: str) -> Run | None:
+        """Find a retained submission, including a completed one whose response was lost."""
+        return next((run for run in self._runs.values() if request_id and run.request_id == request_id), None)
 
     def active(self) -> list[Run]:
         """Return the runs that are still executing."""
@@ -154,13 +168,20 @@ class ThreadStore:
     def load(self, thread_id: str) -> dict[str, Any]:
         """Return a thread document (empty skeleton when it does not exist)."""
         path = self._path(thread_id)
-        if not path.is_file():
-            return {"id": thread_id, "title": "", "project": "", "messages": [], "transcript": [], "updated_at": ""}
         try:
-            return json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            logger.error("Thread %s unreadable, starting fresh: %s", thread_id, exc)
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if (not isinstance(data, dict) or data.get("id") != thread_id
+                    or any(not isinstance(data.get(key), list) or any(not isinstance(row, dict) for row in data[key])
+                           for key in ("messages", "transcript"))
+                    or not isinstance(data.get("updated_at", ""), str)):
+                raise ValueError("Invalid thread format")
+            return data
+        except FileNotFoundError:
+            logger.debug("Starting thread %s", thread_id)
             return {"id": thread_id, "title": "", "project": "", "messages": [], "transcript": [], "updated_at": ""}
+        except (OSError, ValueError) as exc:
+            logger.error("Thread %s unreadable, preserving original: %s", thread_id, exc)
+            raise
 
     def save(self, thread: dict[str, Any]) -> None:
         """Write a thread atomically (temp file + replace)."""
@@ -182,8 +203,8 @@ class ThreadStore:
         headers: list[dict[str, Any]] = []
         for path in self.root.glob("*.json"):
             try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError) as exc:
+                data = self.load(path.stem)
+            except (OSError, ValueError) as exc:
                 logger.warning("Skipping unreadable thread %s: %s", path.name, exc)
                 continue
             transcript = data.get("transcript", [])

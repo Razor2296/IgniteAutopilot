@@ -89,3 +89,19 @@ def test_registered_pending_route_keeps_engine_authentication(client, monkeypatc
     response = client.get(route, headers={"X-Autopilot-Token": "t" * 43})
     assert response.status_code == 200 and response.json() == {"proposals": []}
     host.call.assert_awaited_once_with("documents__reconciliation_status", {"pending_only": True, "limit": 20})
+
+
+def test_repeated_desktop_start_returns_original_run(client, monkeypatch):
+    """A lost response can be retried with the same ID but never with different input."""
+    runner = SimpleNamespace(execute=AsyncMock())
+    monkeypatch.setattr(server.engine, "runner", runner, raising=False)
+    monkeypatch.setattr(server.engine, "tasks", set(), raising=False)
+    headers = {"X-Autopilot-Token": "t" * 43}
+    body = {"text": "One action", "request_id": "a" * 32}
+    first = client.post("/api/runs", json=body, headers=headers)
+    assert first.status_code == 200
+    retry = client.post("/api/runs", json=body, headers=headers)
+    assert retry.json() == first.json()
+    conflict = client.post("/api/runs", json={**body, "text": "Another action"}, headers=headers)
+    assert conflict.status_code == 409
+    assert runner.execute.call_count == 1

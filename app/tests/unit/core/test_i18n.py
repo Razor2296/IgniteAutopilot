@@ -147,3 +147,4 @@ async def test_agent_messages_follow_the_language(tmp_path, monkeypatch):
     await runner.execute(run, RunRequest(text="loop"))
     texts = [event.data.get("text") for event in run.events if event.type.value == "assistant_text"]
     assert "I stopped after 1 steps. Tell me if I should continue." in texts
+    assert run.state.value == "failed"

@@ -45,6 +45,9 @@ jobs:
       - name: Ruff
         run: python -m ruff check app
 
+      - name: Desktop task lifecycle
+        run: node --test app/tests/unit/frontend/task_lifecycle.test.cjs
+
       - name: Cloud engine policy
         env:
           AUTOPILOT_DISABLE_VAULT: "1"

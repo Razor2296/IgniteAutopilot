@@ -66,10 +66,15 @@ API: `ignite-autopilot-apim` / `autopilot` (path `/autopilot`). Canonical policy
 
 `scripts/azure/apim-forward-owner-token.policy.xml`
 
-- Requires `X-Autopilot-Token`
+- Requires the engine credential. On `/autopilot/mcp/agent` only, APIM maps `Authorization: Bearer <engine credential>` to `X-Autopilot-Token` when the latter header is absent.
 - Forwards `X-Autopilot-Token` and `X-Autopilot-Owner-Token` to ACA
-- Exclude both credentials from diagnostics / Application Insights
+- Exclude Authorization, engine, subscription and owner credentials from diagnostics / Application Insights.
 - Subscription key remains `AUTOPILOT-APIM-AUTOPILOT-KEY` (not an owner credential)
+
+For a personal Claude remote connector, use `https://ignite-autopilot-apim.azure-api.net/autopilot/mcp/agent`.
+Choose API key and send the service credential as Bearer. Claude adds the prefix.
+Add `Ocp-Apim-Subscription-Key` as the extra header. Keep the personal owner credential in Codex.
+This configuration does not authorize approvals. Other non-approval write tools may still be available.
 
 ## 3. MCP clients (no literals)
 
