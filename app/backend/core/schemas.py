@@ -119,6 +119,8 @@ class RunRequest(BaseModel):
     _from_mcp = PrivateAttr(default=False)
     """Internal transport origin set by the MCP handler, excluded from the public request schema."""
 
+    request_id: str = Field(default="", pattern=r"^(?:[0-9a-f]{32})?$",
+                            description="Optional desktop submission ID reused only to retry the same start.")
     thread_id: str = Field(default="", description="Conversation id; empty starts a new thread.")
     text: str = Field(min_length=1, max_length=20000, description="What the user asks Autopilot to do.")
     project: str = Field(default="", description="Optional workspace folder the run focuses on.")

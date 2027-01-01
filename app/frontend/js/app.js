@@ -7,6 +7,8 @@
 
     const PREFS_KEY = 'autopilot.prefs';
     const STATUS_POLL_MS = 10000;
+    const EVENT_RETRY_MS = [2000, 4000, 8000];
+    const LAST_RUN_KEY = 'autopilot.lastRun';
     const ACCENTS = ['#00a884', '#53bdeb', '#a78bfa', '#f472b6', '#f59e0b', '#ef4444'];
     const ICONS = {
         bolt: '<svg viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>',
@@ -50,9 +52,16 @@
             window.safeJsonParse(localStorage.getItem(PREFS_KEY), {})),
         threads: [],
         threadId: '',
+        navigation: 0,
+        loading: false,
+        starting: false,
+        drafts: new Map(),
+        draft: { attachments: [] },
         project: '',
         status: null,
         run: null,
+        interrupted: null,
+        refreshId: 0,
         stepNodes: {},
         approvalNodes: {},
         typingNode: null,
@@ -225,13 +234,26 @@
 
     // ---------- Theme & personalization ----------
     function applyTheme() {
+        document.body.classList.toggle('hide-history', !!state.prefs.hideHistory);
         document.body.classList.toggle('light', state.prefs.theme === 'light');
         document.body.classList.toggle('show-steps', !!state.prefs.showSteps);
-        document.documentElement.style.setProperty('--accent', state.prefs.accent);
-        document.documentElement.style.setProperty('--accent-soft', state.prefs.accent + '29');
+        const accent = ACCENTS.includes(state.prefs.accent) ? state.prefs.accent : ACCENTS[0];
+        document.documentElement.style.setProperty('--accent', accent);
+        document.documentElement.style.setProperty('--accent-soft', accent + '29');
     }
 
     // ---------- Sidebar ----------
+    function enableKeyboard(node) {
+        node.tabIndex = 0;
+        node.setAttribute('role', 'button');
+        node.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                node.click();
+            }
+        });
+    }
+
     function renderProjects() {
         $('#project-chip-text').textContent = state.project ? baseName(state.project) : t('whole_pc');
         const list = $('#project-list');
@@ -239,11 +261,13 @@
         const roots = (state.status && state.status.workspace_roots) || [];
         const all = [...new Set([...state.prefs.projects, ...roots])];
         const whole = el('li', 'project-item' + (state.project === '' ? ' active' : ''), ICONS.system + `<span>${escapeHtml(t('whole_pc'))}</span>`);
+        enableKeyboard(whole);
         whole.addEventListener('click', () => setProject(''));
         list.appendChild(whole);
         for (const path of all) {
             const item = el('li', 'project-item' + (state.project === path ? ' active' : ''), ICONS.folder + `<span>${escapeHtml(baseName(path))}</span>`);
             item.title = path;
+            enableKeyboard(item);
             item.addEventListener('click', () => setProject(path));
             list.appendChild(item);
         }
@@ -278,17 +302,20 @@
                     <span class="thread-time">${escapeHtml(timeLabel(thread.updated_at))}</span>
                     ${unread ? `<span class="unread">${unread}</span>` : ''}
                 </div>`;
+            enableKeyboard(row);
             row.addEventListener('click', () => openThread(thread.id));
             list.appendChild(row);
         }
     }
 
     async function refreshThreads() {
+        const refresh = ++state.refreshId;
         const result = await api('threads');
+        if (refresh !== state.refreshId) return;
         if (Array.isArray(result)) {
             state.threads = result;
             renderThreads();
-        }
+        } else toast(t('history_unavailable'));
     }
 
     // ---------- Chat rendering ----------
@@ -448,20 +475,22 @@
         onInput();
     }
 
-    function addAttachments(items) {
+    function addAttachments(items, draft = state.draft) {
+        const target = draft === state.draft ? state.attachments : draft.attachments;
         for (const item of items || []) {
-            if (!item || !item.path || state.attachments.some((a) => a.path === item.path)) continue;
-            if (state.attachments.length >= MAX_ATTACHMENTS) { toast(t('max_attachments', { count: MAX_ATTACHMENTS })); break; }
-            state.attachments.push(item);
+            if (!item || !item.path || target.some((a) => a.path === item.path)) continue;
+            if (target.length >= MAX_ATTACHMENTS) { toast(t('max_attachments', { count: MAX_ATTACHMENTS })); break; }
+            target.push(item);
         }
+        if (draft !== state.draft) return;
         renderAttachments();
         $('#input').focus();
     }
 
-    async function attachFrom(request) {
+    async function attachFrom(request, draft = state.draft) {
         const result = await request;
         if (result.error) { toast(result.error); return; }
-        addAttachments(result.attachments || (result.attachment ? [result.attachment] : []));
+        addAttachments(result.attachments || (result.attachment ? [result.attachment] : []), draft);
     }
 
     function readAsDataUrl(file) {
@@ -473,11 +502,11 @@
         });
     }
 
-    async function uploadFiles(files) {
+    async function uploadFiles(files, draft = state.draft) {
         for (const file of files) {
             if (file.size > MAX_UPLOAD_MB * 1024 * 1024) { toast(t('too_big', { name: file.name, mb: MAX_UPLOAD_MB })); continue; }
             try {
-                await attachFrom(api('upload_file', file.name, await readAsDataUrl(file)));
+                await attachFrom(api('upload_file', file.name, await readAsDataUrl(file)), draft);
             } catch (err) {
                 console.warn('[attach] read failed', file.name, err);
                 toast(t('read_failed', { name: file.name }));
@@ -496,12 +525,13 @@
     }
 
     window.autopilotNativeDrop = (items) => {
+        if (state.dropHandled || !state.dropDraft) return;
         state.dropHandled = true;
         const paths = (items || []).filter((item) => item.path).map((item) => item.path);
         const missing = (items || []).filter((item) => !item.path).map((item) => item.name);
-        if (paths.length) attachFrom(api('attach_paths', paths));
+        if (paths.length) attachFrom(api('attach_paths', paths), state.dropDraft);
         const files = state.dropFiles.filter((file) => missing.includes(file.name));
-        if (files.length) uploadFiles(files);
+        if (files.length) uploadFiles(files, state.dropDraft);
     };
 
     function wireAttachments() {
@@ -538,10 +568,13 @@
             ev.preventDefault();
             depth = 0;
             overlay.hidden = true;
-            state.dropFiles = Array.from(ev.dataTransfer.files || []);
+            const files = state.dropFiles = Array.from(ev.dataTransfer.files || []);
+            const draft = state.dropDraft = state.draft;
             state.dropHandled = false;
             setTimeout(() => {
-                if (!state.dropHandled) uploadFiles(state.dropFiles.filter((file) => file.size > 0 || file.type));
+                if (state.dropFiles !== files || state.dropHandled) return;
+                state.dropHandled = true;
+                uploadFiles(files.filter((file) => file.size > 0 || file.type), draft);
             }, NATIVE_DROP_WAIT_MS);
         });
 
@@ -550,9 +583,10 @@
             const files = Array.from((data && data.files) || []);
             if (!files.length && !Array.from((data && data.types) || []).includes('Files')) return;
             ev.preventDefault();
+            const draft = state.draft;
             const paths = await api('clipboard_paths');
-            if (Array.isArray(paths) && paths.length) { attachFrom(api('attach_paths', paths)); return; }
-            uploadFiles(files.map((file) => new File([file], pastedName(file), { type: file.type })));
+            if (Array.isArray(paths) && paths.length) { attachFrom(api('attach_paths', paths), draft); return; }
+            uploadFiles(files.map((file) => new File([file], pastedName(file), { type: file.type })), draft);
         });
     }
 
@@ -1005,7 +1039,8 @@
     }
 
     async function startRecording(opts = {}) {
-        if (state.recorder || state.run) return;
+        if (state.recorder || state.run || state.starting || state.loading) return;
+        const draft = state.draft;
         stopBargeInMonitor();
         window.speechSynthesis && window.speechSynthesis.cancel();
         state.speaking = false;
@@ -1019,6 +1054,7 @@
             if (state.callActive) endCall();
             return;
         }
+        if (draft !== state.draft) { releaseMic(); return; }
         const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
         const recorder = new MediaRecorder(stream, { mimeType: mime });
         const chunks = [];
@@ -1029,7 +1065,7 @@
         ctx.createMediaStreamSource(stream).connect(analyser);
         const buffer = new Float32Array(analyser.fftSize);
         const started = Date.now();
-        const rec = { recorder, ctx, chunks, started, mime, hasSpoken: false, speechRun: 0, lastSound: Date.now() };
+        const rec = { draft, recorder, ctx, chunks, started, mime, hasSpoken: false, speechRun: 0, lastSound: Date.now() };
         $('#rec-wave').replaceChildren();
         rec.tick = setInterval(() => {
             const rms = state.muted ? 0 : rmsOf(analyser, buffer);
@@ -1069,7 +1105,7 @@
         try { rec.recorder.stop(); } catch (err) { console.warn('[voice] stop failed', err); }
         await stopped;
         rec.ctx.close();
-        if (!sendIt) {
+        if (!sendIt || rec.draft !== state.draft) {
             if (!state.callActive) { state.voiceLoop = false; releaseMic(); }
             $('#mic-btn').classList.remove('loop');
             return;
@@ -1086,6 +1122,7 @@
         setCallStatus(t('thinking'));
         const row = appendVoiceBubble(URL.createObjectURL(blob), seconds, null, { ticks: 'sent' });
         const result = await api('transcribe', await blobToBase64(blob), rec.mime);
+        if (rec.draft !== state.draft) return;
         const text = (result && result.text || '').trim();
         if (result.error || !text) {
             row.remove();
@@ -1216,26 +1253,54 @@
     }
 
     // ---------- Threads ----------
-    async function openThread(threadId) {
+    function switchDraft(threadId) {
+        const input = $('#input');
+        if (state.threadId || threadId) {
+            state.drafts.set(state.threadId, Object.assign(state.draft, {
+                text: input.value, attachments: state.attachments, project: state.project,
+            }));
+        }
         state.threadId = threadId;
+        state.draft = state.drafts.get(threadId) || { attachments: [] };
+        state.drafts.delete(threadId);
+        input.value = state.draft.text || '';
+        state.attachments = state.draft.attachments;
+        renderAttachments();
+    }
+
+    async function openThread(threadId) {
+        if (state.starting || state.recorder || state.callActive) return;
+        const navigation = ++state.navigation;
+        state.loading = true;
+        onInput();
+        const data = await api('thread', threadId);
+        if (navigation !== state.navigation) return;
+        state.loading = false;
+        onInput();
+        if (data.error || data.id !== threadId) { toast(data.error || t('load_failed')); return; }
+        switchDraft(threadId);
         delete state.prefs.unread[threadId];
         savePrefs();
         showView('chats');
-        const data = await api('thread', threadId);
-        if (data.error) { toast(data.error); return; }
         $('#chat-header').hidden = false;
         $('#chat-title-text').textContent = data.title || t('task');
         $('#chat-title-text').dataset.placeholder = '0';
         const activeRun = state.run?.threadId === threadId ? state.run : null;
         setHeaderAvatar(activeRun?.model || data.model);
-        setProject(data.project || '');
+        setProject(state.draft.project ?? data.project ?? '');
         renderTranscript(data.transcript);
+        if (activeRun?.pending) appendApproval(activeRun.id, activeRun.pending);
+        renderResumeButton();
         updateHeaderStatus();
         renderThreads();
     }
 
     function newTask() {
-        state.threadId = '';
+        if (state.starting || state.recorder || state.callActive) return;
+        ++state.navigation;
+        state.loading = false;
+        switchDraft('');
+        renderResumeButton();
         $('#chat-header').hidden = true;
         $('#chat-title-text').textContent = t('new_task');
         $('#chat-title-text').dataset.placeholder = '1';
@@ -1248,12 +1313,63 @@
         $('#input').focus();
     }
 
+    function renderResumeButton() {
+        const button = $('#resume-task');
+        const run = state.run || state.interrupted;
+        button.hidden = !run || (!!state.run && run.threadId === state.threadId);
+        button.textContent = t(state.run ? 'return_to_task' : 'reconnect_task');
+        button.title = run?.id || '';
+    }
+
+    function rememberRun(run) {
+        try {
+            if (run) localStorage.setItem(LAST_RUN_KEY, JSON.stringify({ id: run.id, threadId: run.threadId }));
+            else localStorage.removeItem(LAST_RUN_KEY);
+        } catch (error) {
+            console.warn('[task] Cannot store recovery reference', error);
+        }
+    }
+
+    async function resumeTask() {
+        const run = state.run || state.interrupted;
+        if (!run || state.starting || state.loading || state.recorder || state.callActive) return;
+        if (run.threadId !== state.threadId) await openThread(run.threadId);
+        if (state.run || state.interrupted !== run || run.threadId !== state.threadId) return;
+        state.interrupted = null;
+        state.run = run;
+        run.retries = 0;
+        run.reconnecting = false;
+        run.voice = false;
+        if (run.pending && !state.approvalNodes[run.pending.call_id]) appendApproval(run.id, run.pending);
+        renderResumeButton();
+        onInput();
+        updateHeaderStatus();
+        pollRun(run);
+    }
+
+    async function deleteCurrentThread() {
+        if (!state.threadId || state.run || state.loading || state.starting || state.recorder || state.callActive) return;
+        const id = state.threadId;
+        if (state.interrupted?.threadId === id) { toast(t('unknown_outcome')); return; }
+        if (!window.confirm(t('confirm_delete'))) return;
+        state.starting = true;
+        onInput();
+        const result = await api('delete_thread', id);
+        state.starting = false;
+        onInput();
+        if (result.error || !result.deleted) { toast(result.error || t('delete_failed')); return; }
+        newTask();
+        state.drafts.delete(id);
+        refreshThreads();
+    }
+
     function updateHeaderStatus() {
         const sub = $('#chat-sub');
         const running = state.run && state.run.threadId === state.threadId;
         sub.className = 'chat-sub' + (running ? (state.run.waiting ? ' waiting' : ' typing') : '');
         sub.textContent = running ? t(state.run.waiting ? 'waiting_approval' : 'typing') : (state.project ? baseName(state.project) : t('online'));
-        if (running && state.run.fallback && !state.run.waiting) {
+        if (state.offline || state.run?.reconnecting) sub.textContent = t('offline');
+        else if (running && state.run.fallback && !state.run.waiting) {
             sub.textContent = t('using_fallback_model', { model: modelLabel(state.run.model) });
         }
         $('#cancel-run-btn').hidden = !running;
@@ -1267,29 +1383,48 @@
         const voice = typeof voiceText === 'string';
         const attachments = state.attachments.slice();
         const text = (voice ? voiceText.trim() : input.value.trim()) || (attachments.length ? t('attach_default_text') : '');
-        if (!text || state.run) return;
+        if (!text || state.run || state.starting || state.loading) return;
+        if (state.interrupted?.threadId === state.threadId) { toast(t('unknown_outcome')); return; }
+        state.starting = true;
+        const original = input.value;
+        const draft = state.draft;
         window.speechSynthesis && window.speechSynthesis.cancel();
         if (!voice) input.value = '';
         state.attachments = [];
         renderAttachments();
         const userRow = voice && voiceOpts && voiceOpts.userRow ? voiceOpts.userRow : appendBubble('user', text, { ticks: 'sent', attachments });
-        const result = await api('start_run', {
+        const payload = {
             thread_id: state.threadId, text, project: state.project, approve_for_me: $('#approve-for-me').checked, voice,
             model: (selectedModel() || {}).id || '',
             voice_id: (voiceOpts && voiceOpts.voiceId) || '',
             voice_seconds: Math.round(((voiceOpts && voiceOpts.seconds) || 0) * 10) / 10,
             attachments,
-        });
-        if (result.error) {
+        };
+        const signature = JSON.stringify(payload);
+        if (draft.submission?.signature !== signature) {
+            draft.submission = { signature, id: window.crypto.randomUUID().replaceAll('-', '') };
+        }
+        const result = await api('start_run', { ...payload, request_id: draft.submission.id });
+        state.starting = false;
+        if (result.error || !result.run_id || !result.thread_id) {
+            if (!voice && !input.value) input.value = original;
+            for (const item of state.attachments) {
+                if (!attachments.some(a => a.path === item.path)) attachments.push(item);
+            }
             state.attachments = attachments;
+            userRow?.remove?.();
             renderAttachments();
-            appendError(result.error);
+            appendError(result.error || t('unknown_outcome'));
             return;
         }
+        delete draft.submission;
+        draft.attachments = state.attachments;
         setTicks(userRow, 'delivered');
         state.threadId = result.thread_id;
         state.run = { id: result.run_id, threadId: result.thread_id, after: 0, waiting: false, userRow, voice };
         onInput();
+        rememberRun(state.run);
+        renderResumeButton();
         state.phrases = thinkingPhrases(text);
         state.phraseIndex = 0;
         setHeaderAvatar((selectedModel() || {}).id);
@@ -1305,12 +1440,29 @@
     }
 
     async function pollRun(run) {
+        let interrupted = false;
         while (state.run === run) {
             const result = await api('events', run.id, run.after);
             if (result.error) {
-                if (result.offline) { await api('ensure_engine'); await new Promise((r) => setTimeout(r, 2000)); continue; }
-                appendError(result.error);
+                if (result.offline && (run.retries || 0) < EVENT_RETRY_MS.length) {
+                    run.reconnecting = true;
+                    run.retries = (run.retries || 0) + 1;
+                    updateHeaderStatus();
+                    await api('ensure_engine');
+                    await new Promise(resolve => setTimeout(resolve, EVENT_RETRY_MS[run.retries - 1]));
+                    continue;
+                }
+                interrupted = true;
+                if (result.status !== 404) state.interrupted = run;
+                const message = result.error + ' · ' + t('unknown_outcome') + ' ' + run.id;
+                if (run.threadId === state.threadId) appendError(message);
+                else toast(message);
                 break;
+            }
+            if (run.reconnecting) {
+                run.reconnecting = false;
+                run.retries = 0;
+                updateHeaderStatus();
             }
             for (const event of result.events || []) {
                 run.after = event.seq + 1;
@@ -1328,6 +1480,8 @@
                     run.model = event.data.model;
                     run.fallback = !!event.data.fallback;
                 }
+                if (event.type === 'approval_required') { run.pending = event.data; run.waiting = true; }
+                if (event.type === 'approval_resolved') { run.pending = null; run.waiting = false; }
                 if (run.threadId === state.threadId) handleEvent(run, event);
                 else if (event.type === 'assistant_text') state.prefs.unread[run.threadId] = (state.prefs.unread[run.threadId] || 0) + 1;
             }
@@ -1337,16 +1491,21 @@
                 state.stepNodes[run.votePrompt]?.remove();
                 break;
             }
-            if (['done', 'failed', 'cancelled'].includes(result.state)) break;
+            if (['done', 'failed', 'cancelled'].includes(result.state)) {
+                if (result.state === 'done') setTicks(run.userRow, 'read');
+                if (result.state === 'cancelled') toast(t('stopped'));
+                break;
+            }
         }
         removeTyping();
-        setTicks(run.userRow, 'read');
-        if (run.voice && run.threadId === state.threadId) {
+        if (run.voice && !interrupted && run.threadId === state.threadId) {
             if (run.lastText) speak(run.lastText, resumeVoiceLoop);
             else setTimeout(resumeVoiceLoop, 300);
         }
         state.run = null;
         onInput();
+        rememberRun(state.interrupted);
+        renderResumeButton();
         state.phrases = [];
         state.toolPhrase = '';
         savePrefs();
@@ -1398,8 +1557,11 @@
         input.style.height = Math.min(input.scrollHeight, 200) + 'px';
         $('#composer').classList.toggle('has-content', !!input.value.trim() || state.attachments.length > 0);
         if (input.value.trim() && !state.callActive) state.voiceLoop = false;
-        $('#send-btn').disabled = !!state.run;
-        $('#mic-btn').disabled = !!state.run;
+        const busy = !!state.run || state.starting || state.loading;
+        $('#send-btn').disabled = busy;
+        $('#mic-btn').disabled = busy;
+        input.readOnly = state.starting;
+        $('#attach-btn').disabled = state.starting;
     }
 
     // ---------- Views ----------
@@ -1416,7 +1578,10 @@
         const box = $('#activity-list');
         const items = await api('activity');
         box.replaceChildren();
-        if (!Array.isArray(items) || !items.length) { box.appendChild(el('div', 'card-sub', escapeHtml(t('no_activity')))); return; }
+        if (!Array.isArray(items) || !items.length) {
+            box.appendChild(el('div', 'card-sub', escapeHtml(t(Array.isArray(items) ? 'no_activity' : 'unavailable_activity'))));
+            return;
+        }
         state.prefs.lastActivitySeen = Math.max(...items.map((i) => i.id));
         savePrefs();
         $('#activity-badge').hidden = true;
@@ -1436,6 +1601,7 @@
     function renderConnectors() {
         const box = $('#connector-list');
         box.replaceChildren();
+        if (state.offline) { box.textContent = t('offline'); return; }
         const servers = (state.status && state.status.servers) || [];
         if (!servers.length) box.appendChild(el('div', 'card-sub', escapeHtml(t('no_connectors'))));
         for (const server of servers) {
@@ -1465,6 +1631,7 @@
 
     function renderMonitors() {
         const box = $('#monitor-list');
+        if (state.offline) { box.textContent = t('offline'); return; }
         box.replaceChildren();
         const status = state.status || {};
         const health = status.health || {};
@@ -1589,6 +1756,8 @@
         for (const color of ACCENTS) {
             const sw = el('button', 'swatch' + (color === state.prefs.accent ? ' active' : ''));
             sw.style.background = color;
+            sw.setAttribute('aria-label', t('accent') + ' ' + color);
+            sw.setAttribute('aria-pressed', String(color === state.prefs.accent));
             sw.addEventListener('click', () => { state.prefs.accent = color; savePrefs(); applyTheme(); renderSettings(); });
             swatches.appendChild(sw);
         }
@@ -1602,6 +1771,18 @@
         });
         stepsRow.appendChild(stepsToggle);
         box.appendChild(stepsRow);
+        const history = el('label', 'approve-toggle');
+        const toggle = el('input');
+        toggle.type = 'checkbox';
+        toggle.checked = !!state.prefs.hideHistory;
+        toggle.addEventListener('change', () => {
+            state.prefs.hideHistory = toggle.checked;
+            savePrefs();
+            applyTheme();
+        });
+        history.append(toggle, el('span', 'toggle-track', '<span class="toggle-thumb"></span>'),
+            el('span', '', escapeHtml(t('hide_history'))));
+        box.appendChild(history);
         box.appendChild(el('div', 'card-sub', t('settings_note')));
     }
 
@@ -1609,7 +1790,12 @@
     async function refreshStatus() {
         const status = await api('status');
         const dot = $('#engine-dot');
+        state.offline = !!status.error;
+        updateHeaderStatus();
         if (status.error) {
+            $('#tools-chip').textContent = t('offline');
+            if (document.querySelector('#view-connectors.active')) $('#connector-list').textContent = t('offline');
+            if (document.querySelector('#view-monitors.active')) $('#monitor-list').textContent = t('offline');
             dot.className = 'engine-dot offline';
             dot.title = status.error;
             if (status.offline) api('ensure_engine');
@@ -1633,6 +1819,7 @@
             badge.textContent = unseen > 99 ? '99+' : String(unseen);
         }
         if (document.querySelector('#view-monitors.active')) renderMonitors();
+        if (document.querySelector('#view-connectors.active')) renderConnectors();
     }
 
     // ---------- Wiring ----------
@@ -1669,13 +1856,14 @@
         $('#new-task-btn').addEventListener('click', newTask);
         $('#pending-reconciliations').addEventListener('click', showProposals);
         $('#thread-search').addEventListener('input', renderThreads);
-        $('#cancel-run-btn').addEventListener('click', () => { if (state.run) api('cancel', state.run.id); });
-        $('#delete-thread-btn').addEventListener('click', async () => {
-            if (!state.threadId || state.run) return;
-            await api('delete_thread', state.threadId);
-            newTask();
-            refreshThreads();
+        $('#cancel-run-btn').addEventListener('click', async () => {
+            const run = state.run;
+            if (!run || run.threadId !== state.threadId) return;
+            const result = await api('cancel', run.id);
+            if (state.run === run) toast(result.error || t('stopping'));
         });
+        $('#delete-thread-btn').addEventListener('click', deleteCurrentThread);
+        $('#resume-task').addEventListener('click', resumeTask);
         $('#theme-btn').addEventListener('click', () => { state.prefs.theme = state.prefs.theme === 'light' ? 'dark' : 'light'; savePrefs(); applyTheme(); });
         document.querySelectorAll('.rail-btn[data-view]').forEach((btn) => btn.addEventListener('click', () => showView(btn.dataset.view)));
         const addFolder = async () => {
@@ -1688,6 +1876,10 @@
         };
         $('#add-project-btn').addEventListener('click', addFolder);
         $('#project-chip').addEventListener('click', addFolder);
+        $('#approve-for-me').addEventListener('change', () => {
+            $('#auto-warning').hidden = !$('#approve-for-me').checked;
+        });
+        $('#auto-warning').hidden = !$('#approve-for-me').checked;
         wireAttachments();
         wireSetup();
         document.addEventListener('click', (ev) => { if (ev.target && ev.target.id === 'empty-project') addFolder(); });
@@ -1700,6 +1892,11 @@
         renderTtsButton();
         onInput();
         renderEmptyTitle();
+        const last = window.safeJsonParse(localStorage.getItem(LAST_RUN_KEY), null);
+        if (/^run_[a-f0-9]{20}$/.test(last?.id) && /^[a-zA-Z0-9_-]{6,64}$/.test(last?.threadId)) {
+            state.interrupted = { id: last.id, threadId: last.threadId, after: 0 };
+            renderResumeButton();
+        }
         await refreshStatus();
         await refreshThreads();
         checkSetup(false);

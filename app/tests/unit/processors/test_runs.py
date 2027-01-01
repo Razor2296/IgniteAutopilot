@@ -7,7 +7,7 @@ import time
 import pytest
 
 from backend.core.schemas import EventType, RunState
-from backend.processors.runs import Run, ThreadStore, is_safe_id
+from backend.processors.runs import Run, RunStore, ThreadStore, is_safe_id
 
 logger = logging.getLogger(__name__)
 
@@ -89,3 +89,30 @@ def test_thread_store_rejects_unsafe_ids(tmp_path):
     store = ThreadStore(tmp_path / "threads")
     with pytest.raises(ValueError):
         store.load("../../evil")
+
+
+def test_run_retention_keeps_active_and_waiting(monkeypatch):
+    """Eviction cannot discard an active task, a pending prompt or the latest finished run."""
+    monkeypatch.setattr("backend.processors.runs.FINISHED_RUN_LIMIT", 1)
+    store = RunStore()
+    active = store.create("thr_active")
+    waiting = store.create("thr_waiting")
+    waiting.state = RunState.WAITING_APPROVAL
+    old = store.create("thr_finished")
+    old.state = RunState.DONE
+    recent = store.create("thr_recent")
+    recent.state = RunState.FAILED
+    store.create("thr_next")
+    assert store.get(old.run_id) is None
+    assert all(store.get(run.run_id) is run for run in (active, waiting, recent))
+
+
+@pytest.mark.parametrize("body", ["{", "null", "[]", '{"id":"thr_broken","messages":[],"transcript":[null]}'])
+def test_bad_thread_never_overwritten(tmp_path, body):
+    """Do not substitute an empty conversation for an unreadable one."""
+    store = ThreadStore(tmp_path)
+    path = tmp_path / "thr_broken.json"
+    path.write_text(body, encoding="utf-8")
+    with pytest.raises(ValueError):
+        store.load("thr_broken")
+    assert not store.list() and path.read_text(encoding="utf-8") == body

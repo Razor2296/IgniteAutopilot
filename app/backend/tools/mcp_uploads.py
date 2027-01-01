@@ -4,6 +4,7 @@ import base64
 import binascii
 import hashlib
 import os
+import shutil
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -12,13 +13,18 @@ from azure.identity import DefaultAzureCredential
 from azure.storage.blob import ContainerClient
 
 from backend.core.logging_setup import get_logger
+from backend.core.module_config import module_value
 from backend.core.settings import get_settings
-from backend.processors.attachments import MAX_UPLOAD_BYTES, AttachmentError, decode_upload, safe_name, save_upload_bytes
+from backend.processors.attachments import MAX_UPLOAD_BYTES, AttachmentError, decode_upload, safe_name, save_upload_bytes, uploads_dir
 
 logger = get_logger("mcp_uploads")
 
 MCP_UPLOAD_CONTAINER_ENV = "AUTOPILOT_MCP_UPLOAD_CONTAINER"
 """Private Blob container reserved for explicit MCP uploads."""
+
+
+UPLOAD_RESERVE_BYTES = module_value("attachments", "upload_reserve_bytes")
+"""Minimum local space left for reports and task history after staging an upload batch."""
 
 
 def _storage() -> tuple[DefaultAzureCredential, ContainerClient]:
@@ -111,15 +117,24 @@ def materialize_uploads(upload_ids: list[str]) -> list[dict]:
     attachments = []
     try:
         with credential, storage:
+            batch = []
+            total = 0
             for key in keys:
                 blob = storage.get_blob_client(key)
                 properties = blob.get_blob_properties()
                 if properties.size > MAX_UPLOAD_BYTES:
                     raise AttachmentError("The staged file exceeds the upload limit.")
                 name = base64.b64decode(properties.metadata["filename"], validate=True).decode()
-                data = blob.download_blob(offset=0, length=MAX_UPLOAD_BYTES + 1).readall()
+                total += properties.size
+                batch.append((blob, name, properties.size))
+            if total + UPLOAD_RESERVE_BYTES > shutil.disk_usage(uploads_dir()).free:
+                raise AttachmentError("Insufficient local storage for the staged files.")
+            for blob, name, expected in batch:
+                data = blob.download_blob(offset=0, length=expected + 1).readall()
+                if len(data) != expected:
+                    raise AttachmentError("A staged file changed while being retrieved.")
                 attachments.append(save_upload_bytes(name, data))
-    except (AzureError, KeyError, UnicodeError, binascii.Error) as exc:
+    except (AzureError, OSError, KeyError, UnicodeError, binascii.Error) as exc:
         logger.warning("MCP staged attachment could not be read (%s)", type(exc).__name__)
         raise AttachmentError("A staged file could not be retrieved.") from exc
     return attachments

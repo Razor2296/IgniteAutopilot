@@ -364,8 +364,8 @@ async def test_empty_reply_after_a_tool_is_nudged_once_then_explained(tmp_path):
     runner, _claude, _host = make_runner(tmp_path, script, {"system__system_health": Risk.READ})
     run = Run("thr_agent10")
     await runner.execute(run, RunRequest(text="mejora el documento"))
-    assert run.state is RunState.DONE and EventType.ERROR not in types_of(run)
-    assert any(event.type is EventType.ASSISTANT_TEXT and event.data.get("text") == tr("empty_reply") for event in run.events)
+    assert run.state is RunState.FAILED and types_of(run)[-1] is EventType.DONE
+    assert any(event.type is EventType.ERROR and event.data.get("text") == tr("empty_reply") for event in run.events)
 
 
 @pytest.mark.asyncio
@@ -431,3 +431,83 @@ def test_trim_history_starts_on_a_plain_user_turn():
     messages.append({"role": "assistant", "content": [{"type": "text", "text": "a"}]})
     trimmed = trim_history(messages, limit=10)
     assert trimmed[0] == {"role": "user", "content": "q1"}
+
+
+@pytest.mark.asyncio
+async def test_stop_in_batch_preserves_paired_history_and_allows_followup(tmp_path):
+    """Keep the dispatched result, skip later writes and let the next turn use paired history."""
+    name = "files__write"
+    batch = [tool_use(key, name, {"name": key}) for key in ("first", "second")]
+    runner, brain, host = make_runner(tmp_path, [(batch, "tool_use"), ([text("Follow-up")], "end_turn")], {name: Risk.WRITE})
+    run = Run("thr_batch")
+    dispatched = host.call
+
+    async def stop_during_call(tool, arguments):
+        """Simulate a stop while the first write is in progress."""
+        run.cancel()
+        return await dispatched(tool, arguments)
+
+    host.call = stop_during_call
+    await runner.execute(run, RunRequest(text="Two actions"))
+    assert run.state is RunState.CANCELLED
+    assert host.calls == [(name, {"name": "first"})]
+    assert types_of(run)[-1] is EventType.DONE
+    followup = Run(run.thread_id)
+    await runner.execute(followup, RunRequest(text="What happened?"))
+    assert followup.state is RunState.DONE
+    results = brain.requests[-1]["messages"][-2]["content"]
+    assert [(item["tool_use_id"], item["is_error"]) for item in results] == [("first", False), ("second", True)]
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_response_ignores_late_reply(tmp_path):
+    """A late model result must not turn cancellation into success."""
+    runner, brain, host = make_runner(tmp_path, [([text("late")], "end_turn")], {})
+    run = Run("thr_cancel")
+    original = brain.step
+
+    async def respond(*args):
+        """Cancel before control returns to the agent."""
+        run.cancel()
+        return await original(*args)
+
+    brain.step = respond
+    await runner.execute(run, RunRequest(text="Stop soon"))
+    assert run.state is RunState.CANCELLED and not host.calls
+    assert EventType.ASSISTANT_TEXT not in types_of(run)
+    assert run.events[-1].data["state"] == RunState.CANCELLED.value
+
+
+@pytest.mark.asyncio
+async def test_setup_failure_preserves_history_and_allows_recovery(tmp_path):
+    """A malformed history terminates polling, preserves evidence and does not block other tasks."""
+    runner, brain, _ = make_runner(tmp_path, [([text("ok")], "end_turn")], {})
+    run = Run("thr_malformed")
+    path = runner.threads.root / "thr_malformed.json"
+    path.write_text("{}", encoding="utf-8")
+    await runner.execute(run, RunRequest(text="Read"))
+    assert run.state is RunState.FAILED and not brain.requests
+    assert types_of(run) == [EventType.ERROR, EventType.DONE]
+    assert path.read_text(encoding="utf-8") == "{}"
+    healthy = Run("thr_healthy")
+    await runner.execute(healthy, RunRequest(text="Read"))
+    assert [item["id"] for item in runner.threads.list()] == [healthy.thread_id]
+
+
+@pytest.mark.asyncio
+async def test_failed_history_save_does_not_repeat_completed_action(tmp_path, monkeypatch):
+    """Report the persistence failure independently of an already completed action."""
+    name = "files__write"
+    runner, _, host = make_runner(tmp_path, [([tool_use("one", name, {})], "tool_use"),
+                                              ([text("saved")], "end_turn")], {name: Risk.WRITE})
+
+    def disk_full(_thread):
+        """Represent a full local disk."""
+        raise OSError("disk full")
+
+    monkeypatch.setattr(runner.threads, "save", disk_full)
+    run = Run("thr_disk")
+    await runner.execute(run, RunRequest(text="Save"))
+    assert len(host.calls) == 1 and run.state is RunState.DONE
+    assert types_of(run)[-2:] == [EventType.ERROR, EventType.DONE]
+    assert run.events[-1].data["history_saved"] is False

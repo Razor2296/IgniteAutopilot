@@ -6,7 +6,7 @@
     --main-bg: #0b141a;
     --panel-bg: #1d1f1f;
     --text: #e9edef;
-    --muted: #8b8c8c;
+    --muted: #a1aaae;
     --border: rgba(255, 255, 255, 0.07);
     --hover: rgba(255, 255, 255, 0.06);
     --active: rgba(255, 255, 255, 0.10);
@@ -32,7 +32,7 @@ body.light {
     --main-bg: #efeae2;
     --panel-bg: #ffffff;
     --text: #111b21;
-    --muted: #667781;
+    --muted: #53646e;
     --border: #e9edef;
     --hover: #f5f6f6;
     --active: rgba(11, 20, 26, 0.08);

@@ -4,6 +4,7 @@ import base64
 import logging
 from types import SimpleNamespace
 from unittest.mock import MagicMock
+from uuid import uuid4
 
 import pytest
 
@@ -57,3 +58,29 @@ def test_upload_id_cannot_point_outside_staging():
     """Reject a URL or path before accessing Blob Storage."""
     with pytest.raises(AttachmentError, match="Invalid MCP upload ID"):
         mcp_uploads.materialize_uploads(["https://example.invalid/raw-documents/invoice.pdf"])
+
+
+def test_preflight_counts_all_unique_uploads_before_download(monkeypatch):
+    """Reject a batch that would consume the configured reserve before writing any files."""
+    storage = MagicMock()
+    monkeypatch.setattr(mcp_uploads, "_storage", lambda: (MagicMock(), storage))
+    blob = storage.get_blob_client.return_value
+    blob.get_blob_properties.return_value = SimpleNamespace(size=5, metadata={"filename": "YS50eHQ="})
+    monkeypatch.setattr(mcp_uploads.shutil, "disk_usage", lambda _: SimpleNamespace(free=mcp_uploads.UPLOAD_RESERVE_BYTES + 8))
+    first, second = str(uuid4()), str(uuid4())
+    with pytest.raises(AttachmentError, match="Insufficient"):
+        mcp_uploads.materialize_uploads([first, first, second])
+    assert blob.get_blob_properties.call_count == 2
+    blob.download_blob.assert_not_called()
+
+
+def test_staged_file_size_change_fails_before_use(monkeypatch):
+    """A changed staged file cannot silently become a truncated attachment."""
+    storage = MagicMock()
+    monkeypatch.setattr(mcp_uploads, "_storage", lambda: (MagicMock(), storage))
+    blob = storage.get_blob_client.return_value
+    blob.get_blob_properties.return_value = SimpleNamespace(size=5, metadata={"filename": "YS50eHQ="})
+    blob.download_blob.return_value.readall.return_value = b"longer"
+    with pytest.raises(AttachmentError, match="changed"):
+        mcp_uploads.materialize_uploads([str(uuid4())])
+    assert not list(mcp_uploads.uploads_dir().iterdir())
