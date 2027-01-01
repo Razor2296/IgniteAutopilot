@@ -127,3 +127,43 @@ def test_apim_check_requires_ready_main(monkeypatch):
             check(settings)
     revision["image"] = settings["ACR_LOGIN_SERVER"] + "/" + settings["IMAGE_NAME"] + ":current"
     assert check(settings) == "current"
+
+
+@pytest.mark.parametrize("name", ["deploy-aca.yml", "deploy-cloudrun.yml"])
+def test_deploys_only_follow_container_inputs(name):
+    """Keep manual releases available and skip Function, docs and desktop-only pushes."""
+    workflow = (WORKFLOWS / name).read_text(encoding="utf-8")
+    push, manual, _ = workflow.partition("  workflow_dispatch:")
+    assert manual and "branches: [main]" in push
+    paths = re.findall(r'^      - "([^"]+)"$', push, re.MULTILINE)
+    assert paths[:4] == ["app/**", "!app/tests/**", "!app/frontend/**", "!app/desktop/**"]
+    assert {"Dockerfile", "requirements-server.txt", ".dockerignore", f".github/workflows/{name}"} <= set(paths)
+    assert all(path.startswith(("scripts/ci/", ".github/workflows/")) for path in paths[7:])
+
+
+def test_apim_check_accepts_only_latest_release_after_skipped_push(monkeypatch):
+    """A docs-only merge may keep the latest published SHA, never an older image."""
+    script = runpy.run_path(str(REPO_DIR / "scripts/check_apim_mcp.py"))
+    check = script["verify_revision"]
+    settings = script["deployment"]()
+    prefix = settings["ACR_LOGIN_SERVER"] + "/" + settings["IMAGE_NAME"] + ":"
+    revision = {"ready": "a", "latest": "a", "mode": "Single", "image": prefix + "a" * 40}
+
+    def git(args, **kwargs):
+        """Return a remote main head and its most recent deployable first-parent change."""
+        if args[1] == "ls-remote":
+            return "b" * 40 + " refs/heads/main"
+        if args[1] == "fetch":
+            return b""
+        if args[1] == "show":
+            return (WORKFLOWS / "deploy-aca.yml").read_text(encoding="utf-8")
+        assert args[1] == "log" and "--first-parent" in args
+        assert ":(exclude,glob)app/tests/**" in args and ":(glob)app/**" in args
+        return "a" * 40
+
+    monkeypatch.setattr(script["subprocess"], "check_output", git)
+    monkeypatch.setitem(check.__globals__, "azure", lambda *a: json.dumps(revision))
+    assert check(settings) == "a" * 40
+    revision["image"] = prefix + "c" * 40
+    with pytest.raises(RuntimeError, match="current main"):
+        check(settings)

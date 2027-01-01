@@ -12,7 +12,7 @@ from backend.core.schemas import ActivityRecord
 from backend.core.settings import get_settings
 from backend.integrations.activity import ActivityLog
 from backend.processes import registry
-from backend.tools.mcp_host import NO_OUTPUT, MCPHost
+from backend.tools.mcp_host import NO_OUTPUT, MCPHost, timeout_prefix
 
 if TYPE_CHECKING:
     from backend.integrations.watchers import WatchState
@@ -68,6 +68,7 @@ class ScheduledRoutine:
         at = spec.get("at") or []
         self.times = parse_times(registry.schedule_times(at) if isinstance(at, str) else at)
         self.steps = [str(step) for step in spec.get("steps") or []]
+        self.no_retry_on_timeout = set(spec.get("no_retry_on_timeout") or [])
         self.catch_up = bool(spec.get("catch_up", True))
         self.title = str(spec.get("title") or name)
         self.description = str(spec.get("description") or "")
@@ -100,6 +101,9 @@ class ScheduledRoutine:
                 if not is_error:
                     return (text if text.strip() and text != NO_OUTPUT else ""), True
                 detail = text[:300]
+                if step in self.no_retry_on_timeout and text.startswith(timeout_prefix(step)):
+                    logger.warning("Scheduled step %s exceeded its deadline, skipping replay for this slot", step)
+                    break
             logger.warning("Scheduled step %s failed (try %d/%d): %s", step, attempt, SCHEDULE_STEP_ATTEMPTS, detail)
             if attempt < SCHEDULE_STEP_ATTEMPTS:
                 await asyncio.sleep(SCHEDULE_RETRY_SECONDS)

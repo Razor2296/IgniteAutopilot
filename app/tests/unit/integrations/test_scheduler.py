@@ -128,6 +128,22 @@ async def test_scheduled_reconciliation_logs_review_without_duplicate_notice(tmp
 
 
 @pytest.mark.asyncio
+async def test_reconciliation_timeout_does_not_repeat_or_publish(tmp_path, monkeypatch):
+    """A dispatched reconciliation may continue after the desktop stops waiting."""
+    monkeypatch.setattr(scheduler, "SCHEDULE_RETRY_SECONDS", 0)
+    step = "documents__reconcile_flow"
+    host = _StepHost({step: [(f"Tool {step} timed out after 900s", True)]})
+    routine = scheduler.ScheduledRoutine(
+        _FakeActivity(), host, WatchState(tmp_path / "state.json"), "payments",
+        {"at": ["00:00"], "steps": [step, "mirror__publish_reconciliation_mirrors"], "no_retry_on_timeout": [step]},
+    )
+    assert await routine.poll_once() == 1
+    assert "timed out" in routine.activity.records[0].detail
+    assert await routine.poll_once() == 0
+    assert host.calls == [step]
+
+
+@pytest.mark.asyncio
 async def test_scheduled_step_stops_dependents_after_retries_are_exhausted(tmp_path, monkeypatch):
     """A failed intake is retried, then reconciliation is skipped to avoid running on stale inputs."""
     monkeypatch.setattr(scheduler, "SCHEDULE_RETRY_SECONDS", 0)

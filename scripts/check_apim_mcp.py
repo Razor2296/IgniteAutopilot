@@ -32,8 +32,25 @@ def azure(*args):
     return subprocess.check_output([az, *args, "--only-show-errors"], text=True, timeout=60).strip()
 
 
+def latest_release(sha):
+    """Find the latest first-parent main commit that changed ACA deployment inputs."""
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise RuntimeError("Invalid main SHA.")
+    subprocess.check_output(["git", "fetch", "--quiet", "--no-tags", "origin", sha], cwd=ROOT, timeout=60)
+    workflow = subprocess.check_output(
+        ["git", "show", f"{sha}:.github/workflows/deploy-aca.yml"], cwd=ROOT, text=True, timeout=15,
+    )
+    filters = re.findall(r'^      - "([^"]+)"$', workflow.split("  workflow_dispatch:", 1)[0], re.MULTILINE)
+    if "app/**" not in filters or "Dockerfile" not in filters:
+        raise RuntimeError("Cannot verify the current main deployment filters.")
+    paths = [":(exclude,glob)" + item[1:] if item.startswith("!") else ":(glob)" + item for item in filters]
+    return subprocess.check_output(
+        ["git", "log", "--first-parent", "-1", "--format=%H", sha, "--", *paths], cwd=ROOT, text=True, timeout=30,
+    ).strip()
+
+
 def verify_revision(env):
-    """Require the main SHA on the ready, single-revision Container App."""
+    """Require the latest main release on the ready, single-revision Container App."""
     sha = subprocess.check_output(
         ["git", "ls-remote", "--exit-code", "origin", "refs/heads/main"], cwd=ROOT, text=True, timeout=30,
     ).split()[0]
@@ -43,10 +60,14 @@ def verify_revision(env):
         "--query", "properties.{ready:latestReadyRevisionName,latest:latestRevisionName,"
         "mode:configuration.activeRevisionsMode,image:template.containers[0].image}", "-o", "json",
     ))
-    image = f"{env['ACR_LOGIN_SERVER']}/{env['IMAGE_NAME']}:{sha}"
-    if (deployed["mode"] != "Single" or not deployed["ready"] or deployed["ready"] != deployed["latest"]
-            or deployed["image"] != image):
+    prefix = f"{env['ACR_LOGIN_SERVER']}/{env['IMAGE_NAME']}:"
+    if deployed["mode"] != "Single" or not deployed["ready"] or deployed["ready"] != deployed["latest"]:
         raise RuntimeError("Container Apps is not serving the current main image.")
+    if deployed["image"] != prefix + sha:
+        tag = deployed["image"].removeprefix(prefix)
+        if not deployed["image"].startswith(prefix) or not re.fullmatch(r"[0-9a-f]{40}", tag) or tag != latest_release(sha):
+            raise RuntimeError("Container Apps is not serving the current main image.")
+        return tag
     return sha
 
 

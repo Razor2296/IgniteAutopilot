@@ -4,6 +4,17 @@ name: Deploy Ignite Autopilot ACA (PAYG)
 on:
   push:
     branches: [main]
+    paths:
+      - "app/**"
+      - "!app/tests/**"
+      - "!app/frontend/**"
+      - "!app/desktop/**"
+      - "Dockerfile"
+      - ".dockerignore"
+      - "requirements-server.txt"
+      - "scripts/ci/azure-login-gh.sh"
+      - "scripts/ci/deploy-autopilot-aca.sh"
+      - ".github/workflows/deploy-aca.yml"
   workflow_dispatch:
     inputs:
       image_tag:

@@ -4,6 +4,17 @@ name: Deploy Ignite Autopilot Cloud Run (GCP)
 on:
   push:
     branches: [main]
+    paths:
+      - "app/**"
+      - "!app/tests/**"
+      - "!app/frontend/**"
+      - "!app/desktop/**"
+      - "Dockerfile"
+      - ".dockerignore"
+      - "requirements-server.txt"
+      - "scripts/ci/cloudrun-health.sh"
+      - "scripts/ci/deploy-autopilot-cloudrun.sh"
+      - ".github/workflows/deploy-cloudrun.yml"
   workflow_dispatch:
 
 permissions:

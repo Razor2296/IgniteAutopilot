@@ -63,6 +63,7 @@
       "description": "A las horas de AUTOPILOT_RECONCILE_TIMES despierta la nube para leer los correos nuevos con adjuntos (descarta spam, dañados, con virus o que no son de pago) y extraerlos con Ignite API, concilia en tu PC contra tus fuentes locales y publica el panel desde la nube (identidad administrada); si la PC estaba apagada, lo hace al prenderla.",
       "at": "reconcile_times",
       "catch_up": true,
+      "no_retry_on_timeout": ["documents__reconcile_flow"],
       "steps": ["payments__process_payment_inbox", "documents__reconcile_flow", "mirror__publish_reconciliation_mirrors"]
     }
   }
